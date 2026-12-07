@@ -2,25 +2,25 @@
   "default": {
     "provider": "vieneu",
     "mode": "preset",
-    "voice": "Hải Đăng",
+    "voice": "YOUR_VOICE_PRESET",
     "temperature": 0.4,
     "apply_watermark": false,
     "sample_rate": 48000,
-    "description": "Default documentary narration preset (Hải Đăng, 48 kHz)"
+    "description": "Default local neural TTS preset placeholder (48 kHz)"
   },
   "documentary": {
     "provider": "vieneu",
     "mode": "preset",
-    "voice": "Hải Đăng",
+    "voice": "YOUR_VOICE_PRESET",
     "temperature": 0.4,
     "apply_watermark": false,
     "sample_rate": 48000,
-    "description": "Deep cinematic documentary narrator preset"
+    "description": "Documentary narration preset placeholder (48 kHz)"
   },
   "custom_clone": {
     "provider": "vieneu",
     "mode": "clone",
-    "ref_audio": null,
+    "ref_audio": "assets/voices/YOUR_REF_AUDIO.wav",
     "sample_rate": 48000,
     "description": "Generic zero-shot voice cloning template"
   }

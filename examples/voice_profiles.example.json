@@ -1,27 +1,28 @@
 {
-  "explainer_english": {
+  "zero_shot_clone_example": {
     "provider": "f5-tts",
     "mode": "clone",
-    "voice": "f5-tts-latest",
-    "ref_audio": "assets/voices/my_voice_sample.wav",
-    "ref_text": "Transcript of the reference audio sample goes here for zero-shot voice cloning.",
+    "voice": "YOUR_VOICE_ID",
+    "ref_audio": "assets/voices/YOUR_REF_AUDIO.wav",
+    "ref_text": "Transcript of your reference audio sample goes here for zero-shot voice cloning.",
     "speed": 1.0,
     "target_rms": 0.1,
-    "description": "Crisp English narration via local F5-TTS zero-shot voice cloning"
+    "description": "Local zero-shot voice cloning template (F5-TTS)"
   },
-  "documentary_vietnamese": {
+  "local_preset_example": {
     "provider": "vieneu",
     "mode": "preset",
-    "voice": "Hải Đăng",
+    "voice": "YOUR_VOICE_PRESET",
     "temperature": 0.4,
     "apply_watermark": false,
     "sample_rate": 48000,
-    "description": "Warm documentary narrator via local VieNeu-TTS v3 Turbo"
+    "description": "Local neural TTS preset template (VieNeu-TTS v3 Turbo, 48 kHz)"
   },
   "default": {
     "provider": "f5-tts",
     "mode": "clone",
-    "ref_audio": "assets/voices/my_voice_sample.wav",
+    "voice": "YOUR_VOICE_ID",
+    "ref_audio": "assets/voices/YOUR_REF_AUDIO.wav",
     "speed": 1.0
   }
 }

@@ -1,0 +1,130 @@
+{
+  "$schema": "https://raw.githubusercontent.com/ziafu000/VideoGenEngine/main/examples/storyboards/schema_v2.json",
+  "project_name": "${PROJECT_SLUG}",
+  "title": "${SHORT_TITLE_WITH_HASHTAGS}",
+  "description": "${SHORT_DESCRIPTION_WITH_HASHTAGS}",
+  "version": "2.0",
+  "channel": "${YOUTUBE_CHANNEL_ID_OR_ALIAS}",
+  "aspect_ratio": "9:16",
+  "hardsub": false,
+
+  "geometry": {
+    "aspect_ratio": "9:16",
+    "resolution": "1080p"
+  },
+
+  "timeline": {
+    "shots_count": 4,
+    "duration_per_shot_sec": 10,
+    "total_duration_sec": 40
+  },
+
+  "voice": {
+    "provider": "${TTS_PROVIDER:f5-tts|vieneu|elevenlabs}",
+    "profile": "${VOICE_PROFILE_ID}",
+    "ref_audio": "assets/voices/YOUR_REF_AUDIO.wav",
+    "speed": 1.0,
+    "language": "${LANGUAGE_CODE:en|vi}",
+    "target_density_wps": "${TARGET_WORDS_PER_SECOND}",
+    "settings": {
+      "speed": 1.0,
+      "studio_eq": true
+    }
+  },
+
+  "visuals": {
+    "engine": "flow_video",
+    "pacing": "motion_video",
+    "style": "${VISUAL_STYLE}"
+  },
+
+  "subtitles": {
+    "enabled": false,
+    "hardsub": false
+  },
+
+  "audio_mix": {
+    "voice_volume": 1.0,
+    "sfx_volume": 0.25,
+    "bgm_path": "assets/YOUR_BGM.mp3",
+    "bgm_volume": 0.15
+  },
+
+  "youtube": {
+    "channel": "${YOUTUBE_CHANNEL_ID_OR_ALIAS}",
+    "title": "${SHORT_TITLE_WITH_HASHTAGS}",
+    "description": "${SHORT_DESCRIPTION_WITH_HASHTAGS}",
+    "visibility": "private"
+  },
+
+  "shots": [
+    {
+      "id": "shot_01",
+      "duration": 10,
+      "duration_sec": 10,
+      "strategy": "HOOK",
+      "palette": "${SHOT_01_PALETTE}",
+      "text": "${SHOT_01_NARRATION_TEXT}",
+      "voice": {
+        "speaker": "narrator",
+        "text": "${SHOT_01_NARRATION_TEXT}",
+        "voice_delay_sec": 0.1
+      },
+      "audio": {
+        "voiceover": "${SHOT_01_NARRATION_TEXT}"
+      },
+      "flow_prompt": "Vertical 9:16 ${VISUAL_STYLE} sequence set in ${SHOT_01_SETTING}. [0.0s - 3.0s]: ${SEGMENT_1_ACTION}. [3.0s - 6.5s]: ${SEGMENT_2_ACTION}. [6.5s - 10.0s]: ${SEGMENT_3_ACTION}. CLEAN FOOTAGE ONLY. STRICTLY NO VOICE. NO SPEECH. NO DIALOGUE. NO TEXT. NO SUBTITLES. NO CAPTIONS. NO WATERMARK. NO LOGO. AUDIO: SFX ONLY. ${TIME_SYNCED_SFX}."
+    },
+    {
+      "id": "shot_02",
+      "duration": 10,
+      "duration_sec": 10,
+      "strategy": "LITERAL",
+      "palette": "${SHOT_02_PALETTE}",
+      "text": "${SHOT_02_NARRATION_TEXT}",
+      "voice": {
+        "speaker": "narrator",
+        "text": "${SHOT_02_NARRATION_TEXT}",
+        "voice_delay_sec": 0.1
+      },
+      "audio": {
+        "voiceover": "${SHOT_02_NARRATION_TEXT}"
+      },
+      "flow_prompt": "Vertical 9:16 ${VISUAL_STYLE} sequence set in ${SHOT_02_SETTING}. [0.0s - 3.0s]: ${SEGMENT_1_ACTION}. [3.0s - 6.5s]: ${SEGMENT_2_ACTION}. [6.5s - 10.0s]: ${SEGMENT_3_ACTION}. CLEAN FOOTAGE ONLY. STRICTLY NO VOICE. NO SPEECH. NO DIALOGUE. NO TEXT. NO SUBTITLES. NO CAPTIONS. NO WATERMARK. NO LOGO. AUDIO: SFX ONLY. ${TIME_SYNCED_SFX}."
+    },
+    {
+      "id": "shot_03",
+      "duration": 10,
+      "duration_sec": 10,
+      "strategy": "METAPHOR",
+      "palette": "${SHOT_03_PALETTE}",
+      "text": "${SHOT_03_NARRATION_TEXT}",
+      "voice": {
+        "speaker": "narrator",
+        "text": "${SHOT_03_NARRATION_TEXT}",
+        "voice_delay_sec": 0.1
+      },
+      "audio": {
+        "voiceover": "${SHOT_03_NARRATION_TEXT}"
+      },
+      "flow_prompt": "Vertical 9:16 ${VISUAL_STYLE} sequence set in ${SHOT_03_SETTING}. [0.0s - 3.0s]: ${SEGMENT_1_ACTION}. [3.0s - 6.5s]: ${SEGMENT_2_ACTION}. [6.5s - 10.0s]: ${SEGMENT_3_ACTION}. CLEAN FOOTAGE ONLY. STRICTLY NO VOICE. NO SPEECH. NO DIALOGUE. NO TEXT. NO SUBTITLES. NO CAPTIONS. NO WATERMARK. NO LOGO. AUDIO: SFX ONLY. ${TIME_SYNCED_SFX}."
+    },
+    {
+      "id": "shot_04",
+      "duration": 10,
+      "duration_sec": 10,
+      "strategy": "POSE_CHURN",
+      "palette": "${SHOT_04_PALETTE}",
+      "text": "${SHOT_04_NARRATION_TEXT}",
+      "voice": {
+        "speaker": "narrator",
+        "text": "${SHOT_04_NARRATION_TEXT}",
+        "voice_delay_sec": 0.1
+      },
+      "audio": {
+        "voiceover": "${SHOT_04_NARRATION_TEXT}"
+      },
+      "flow_prompt": "Vertical 9:16 ${VISUAL_STYLE} sequence set in ${SHOT_04_SETTING}. [0.0s - 3.0s]: ${SEGMENT_1_ACTION}. [3.0s - 6.5s]: ${SEGMENT_2_ACTION}. [6.5s - 10.0s]: ${SEGMENT_3_ACTION}. CLEAN FOOTAGE ONLY. STRICTLY NO VOICE. NO SPEECH. NO DIALOGUE. NO TEXT. NO SUBTITLES. NO CAPTIONS. NO WATERMARK. NO LOGO. AUDIO: SFX ONLY. ${TIME_SYNCED_SFX}."
+    }
+  ]
+}
