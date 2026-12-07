@@ -1,152 +1,126 @@
-# VideoGen: Automated Video Production Workflow
+# VideoGenEngine — Technical Pipeline Reference
 
-Production-grade automated system for creating cinema-quality faceless YouTube Shorts, explainer videos, and story-driven animated series using **Google Flow** (Google Omni 1.1 / Veo 3.1), **VieNeu-TTS v3 Turbo** (local 48 kHz neural TTS), and **ElevenLabs** via browser automation (0 API token cost).
+Technical reference for the **VideoGenEngine** open-source video production backend, covering browser CDP automation (Google Flow & ElevenLabs), local neural TTS (`vieneu`, `f5-tts`), Timeline Prompting, FFmpeg single-pass compositing, Director's Visual Review Board, and multi-platform CDP uploaders.
 
-> **IP Protection Notice:** This workflow is a generic engine guide. All series-specific storyboards, character names, voice calibrations, and plotlines are stored privately in each user's `storyboards/` directory (gitignored) and are never part of this public repository.
+> **Core Backend vs. User Channel Workspace Boundary:** VideoGenEngine is a 100% generic, parameter-driven backend. All private channel IDs, channel aliases, storyboards, scripts, voice samples, BGM tracks, logos, art-style guides, and `.env` configurations live exclusively in your gitignored local workspace (`storyboards/`, `assets/`, `.env`) and are never tracked in this repository.
 
 ---
 
 ## 1. System Components & Architecture
 
-### 1.1. Visual & Sound Effects Engine (Google Flow)
-- Operated via Chrome DevTools Protocol (CDP) through Windows Chrome profile `AutomationProfile`.
-- Uses **Omni 1.1 Flash** (10-second clips, Cloud AI 1080p Full HD upscale & download).
-- Generates natural ambient SFX embedded in the video stream.
+### 1.1. Visual & Sound Effects Engine (Google Flow via CDP)
+- Operated via Chrome DevTools Protocol (CDP) using a dedicated Chrome automation profile.
+- **Video Mode:** Supports `Omni 1.1 Flash` and `Veo 3.1` variants (4s / 6s / 8s / 10s clips, 16:9 or 9:16), optional Video → Ingredients (`flow_mode: "ingredients"`) with exact `@Character` chip matching, and Cloud AI 1080p Super-Resolution (with 720p direct CDN fallback).
+- **Image Mode:** Supports zero-credit static frame generation (`Nano Banana Pro`) with automated UI preflight settings lock (`ensureFlowSettings` in `engine/flow.js`), in-browser Base64 extraction over CDP (preserving session cookies), and MD5 deduplication against duplicate generations.
+- **Audio Separation:** Prompts instruct Flow to produce pure diegetic sound effects (`AUDIO: SFX ONLY`) with zero speech or burned-in text.
 
 ### 1.2. Multi-Engine Voiceover Architecture
-VideoGen supports three high-performance voice generation engines:
-- **Mode A (Local Neural TTS — Vietnamese):** Powered by **VieNeu-TTS v3 Turbo** (`engine/vieneu_engine.py`), synthesizing **48 kHz studio-grade** voiceover directly on local GPU/CPU in ~3.5s per shot. Zero API tokens, zero credit consumption.
-  - **Temperature Tuning:** Set sampling temperature to **`0.4`–`0.5`** (default 0.8 causes slurring/lisping; lowering ensures sharp, crisp consonant articulation).
-  - **Watermark Off:** Set `apply_watermark = False` to eliminate high-frequency sizzling artifacts from sibilant sounds.
-  - **Phonetic Transliteration:** Transliterate foreign proper nouns/locations into natural Vietnamese phonetics (e.g. "Ô-rê-gơn", "Tho", "ba-dan", "ki-lô-gam").
-  - **Presets & Profiles:** Presets "Hải Đăng" (conversational natural), "Thiện Minh" (warm documentary narrator), and "Minh Đức" (broadcast news). Custom profiles loaded dynamically from gitignored `assets/voice_profiles.json`.
-- **Mode B (Local Neural TTS — English Zero-Shot Clone):** Powered by **F5-TTS** (`engine/f5_engine.py`), synthesizing **broadcast studio-grade** English narration via zero-shot voice cloning directly on local CUDA GPU. Zero API tokens, 100% free offline.
-  - **Zero-Shot Voice Cloning & Persona:**
-    * Clone reference: `assets/voices/f5_tts_latest_ref.wav` (Voice: `f5-tts-latest`, articulate, punchy, dynamic inflection, keyword emphasis).
-    * Model architecture: F5-TTS DiT with Vocos 24 kHz vocoder.
-  - **Dead-Silence Trimming:** Automatically trims trailing silence down to 2-tier natural pauses:
-    * Intra-sentence clause padding: **0.08s (80ms)**.
-    * Sentence-end breath pause: **0.22s (220ms)**.
-    * Micro fade-in (**5ms**) / fade-out (**10ms**) to eliminate boundary clicks.
-  - **Broadcast Studio EQ Chain:** High-pass filter at **70 Hz**, warmth EQ at **250 Hz (+1.2 dB)**, presence clarity at **3.5 kHz (+1.5 dB)**, and high-shelf air at **10 kHz (+2.0 dB)**.
-  - **Windows FFmpeg UNC Pathing:** Automatically resolves paths to `//wsl.localhost/Ubuntu-24.04/...` via `config.toWinPath()` for Windows `ffmpeg.exe` compatibility.
-- **Mode C (Browser CDP):** Operated via CDP directly on the active ElevenLabs Text-to-Speech tab (`engine/tts.js`). Auto-downloads MP3 files to `audio/<project_id>/`.
-  - **Anti-Voice Doubling Assertion:** Guarded against ElevenLabs History API 2–5s indexing delays via `previousHistoryId` checks and strict MD5 checksum assertions in `engine/compositor.js`.
+VideoGenEngine supports three interchangeable TTS engines configured via `voice.provider` (or `tts_provider`) in storyboard JSON. Each provider reads its voice configuration from its own runtime source (private voice assets and storyboards remain in gitignored `assets/` and `storyboards/`):
 
-### 1.3. Post-Production, Motion Stills & Audio Mixing (FFmpeg)
-- Stitches all scenes sequentially into a master video (`engine/compositor.js`).
-- **2D Static Hard Cuts (Pure Ink Explainer Aesthetic):** For educational explainer animations, the engine assembles static illustrations using crisp hard cuts (0 Ken Burns pan/zoom or latency) via FFmpeg `ffconcat version 1.0` demuxer, matching dynamic ~1.0s image pacing. Multi-image semantic clause mapping allows a single voice clause (2.5s–4.5s) to be paired with 2–4 sequential static images describing each micro-phrase ("Voice reading to where the image pops up"). (Ken Burns motion remains available as an opt-in flag for documentary still photo sequences).
-- **Anti-Frozen-Video Concat Filter vs Demuxer Timebase Drift:** When stitching video clips generated by Google Flow, **FFmpeg Concat Demuxer (`-c copy`) is strictly prohibited**. Flow clips contain variable containers and timebases (`mp42 90k tbn` vs `isom 12288 tbn`); copying streams causes Non-monotonic DTS errors that freeze the video at shot 1 while audio continues. `engine/compositor.js` enforces **FFmpeg Concat Filter** (`filter_complex "...concat=n=X:v=1:a=1[v][a]" -map "[v]" -map "[a]" -c:v libx264 -preset ultrafast -crf 17 -c:a aac`) to decode frames and resynchronize Presentation Timestamps (PTS) to a unified timebase, eliminating frozen frames forever.
-- Dynamically scales voiceover speed (`atempo`) or aligns voice onset delay (`adelay`).
-- Balances audio levels: Voiceover at 100% volume, background ambient SFX at 20–25% volume, background music (BGM) at 12–15% volume.
-- **Strictly No BGM Rule (Minimalist Explainer Series):** For hand-drawn explainer animations (Ink Explainer style), set `"bgm_volume": 0` or `"bgm": "none"`. The BGM track is completely omitted, leaving a pure, intimate monologue with punchy SFX.
-- Performs mandatory MD5 checksum verification across all video and audio clips to prevent duplicate shots or repeated voices.
+- **Mode A — Local Neural TTS (`vieneu`, `engine/vieneu_engine.py`):**
+  - Synthesizes **48 kHz** audio locally on GPU/CPU with zero API cost.
+  - **Sampling Temperature:** Lowering `temperature` to `0.4`–`0.5` (from the higher default) sharpens consonant articulation and steadies cadence.
+  - **Watermark Toggle:** Setting `apply_watermark: false` removes high-frequency sibilant artifacts.
+  - **Pronunciation & Phonetics:** Custom phonetic overrides for loanwords, abbreviations, or technical terms can be supplied in your private script or pronunciation dictionary.
+  - **Profile Resolution Order (VieNeu only):** `assets/voice_profiles.json` (private, gitignored) → `engine/voice_profiles.json` (private, gitignored) → `engine/voice_profiles.example.json` (runtime stock fallback).
+
+- **Mode B — Local Zero-Shot Voice Cloning (`f5-tts`, `engine/f5_engine.py`):**
+  - Powered by F5-TTS DiT + Vocos 24 kHz vocoder running offline on local CUDA GPU (zero API cost).
+  - **Reference Audio & Transcript:** Configured via storyboard `voice.ref_audio` / `voice.ref_text` / `voice.speed` when run through `engine/tts.js` (`./videogen voice`), or via `F5_REF_AUDIO` / `F5_REF_TEXT` / `F5_SPEED` environment variables when invoking `engine/f5_engine.py` directly (`f5-tts` does not read `assets/voice_profiles.json`).
+  - **Speed & Trailing Dead-Silence Trimming:** Supports configurable playback speed (`speed` parameter) and 2-tier natural pause padding after silence trimming:
+    - Intra-sentence clause padding: **0.08s (80ms)**.
+    - Sentence-end breath pause: **0.22s (220ms)**.
+    - Micro fade-in (**5ms**) / fade-out (**10ms**) to prevent boundary clicks.
+  - **Pronunciation Dictionary:** Optional private `assets/pronunciation_dict.json` (see `examples/pronunciation_dict.example.json`) expands abbreviations and symbols before synthesis.
+  - **Broadcast Studio EQ Chain:** Optional EQ chain with high-pass filter at **70 Hz**, warmth at **250 Hz (+1.2 dB)**, presence clarity at **3.5 kHz (+1.5 dB)**, and high-shelf air at **10 kHz (+2.0 dB)**.
+  - **Exact Audio Duration Measurement:** `engine/explainer.js` and `engine/tts.js` probe generated audio clips with `ffprobe` to synchronize visual cut durations to the millisecond.
+
+- **Mode C — Cloud Browser CDP (`elevenlabs`, `engine/tts.js`):**
+  - Operates directly on an authenticated ElevenLabs Text-to-Speech browser tab, reading inline per-speaker calibration maps (`voice`, `stability`, `similarity`, `style`, `speed`) from `storyboard.voice_profiles` (does not read `assets/voice_profiles.json`), with non-blocking `quota-axi` preflight telemetry.
+  - **Anti-Voice-Doubling Guard:** Guards against History API indexing latency by recording `previousHistoryId` before generation and waiting for a new matching history item before downloading. `engine/compositor.js` additionally enforces a strict MD5 uniqueness assertion across all voice files and halts assembly on any duplicate hash.
+
+### 1.3. Post-Production & Audio Mixing (FFmpeg / HyperFrames)
+- **Single-Pass Video Compositor (`engine/compositor.js`):** Stitches Flow video clips using the FFmpeg Concat Filter (re-indexing PTS across divergent MP4 timebases), scales to target resolution, mixes multi-track audio, and burns optional `libass` hardsubs in a single pass.
+- **Static Image-Cut Assembly (`assembleStaticCuts`):** Compiles timed static frames via FFmpeg Concat Demuxer (`ffconcat version 1.0`) with zero Ken Burns pan/zoom latency for sub-second assembly synchronized to master narration audio.
+- **Silent-Cinema Mode (`mode: "cinema_silent"` or `tts: false`):** Skips TTS, stitches clips with configurable `xfade_duration` transitions, mixes Flow SFX + BGM, and renders optional Unicode `title_card` (with optional transparent RGBA PNG `logo_path`, `logo_height`, `logo_gap`, and translucent `scrim` / `scrim_opacity`) and `closing_card` overlays.
+- **9:16 Clip & HyperFrames Motion Overlay (`engine/podcast_clipper.js`):** Crops any source video into 1080×1920 segments and renders a clean ASS variant and/or a data-driven HyperFrames motion-overlay variant driven strictly by `spec.scenes`.
+- **Integrity Verification:** Mandatory MD5 checksum assertions reject duplicate video clips or duplicate voice tracks prior to master output.
 
 ### 1.4. System One AI Decider (TypeSafe Jev)
-- Powered by `browser-jev` CLI / python module `browser_jev` connecting to TypeSafe API (`jev-latest`).
-- **Pre-flight Prompt Screening:** Uses `noul` primitive to evaluate policy risk before prompt submission.
-- **Fast-Fail Early Detection:** Uses `choice` primitive to detect Google Flow policy refusal in 5–10s instead of hanging 180–240s.
-- **Cloud 1080p Monitoring:** Uses `classify` primitive to detect upscale queue errors in ~70ms and trigger immediate 720p fallback.
-- **TTS Error Detection:** Detects ElevenLabs quota exhaustion or synthesis failure within ~3s.
+- Integrates TypeSafe Jev (`jev-latest`, `engine/jev.js`) with graceful DOM heuristic fallbacks when `TYPESAFE_API_KEY` is unset:
+  - **Pre-flight Prompt Screening (`noul`):** Evaluates policy risk before submission.
+  - **Fast Policy Refusal Exit (`choice`):** Detects Google Flow refusals in 5–10s instead of waiting out 180–240s timeouts.
+  - **Cloud 1080p Upscale Monitoring (`classify`):** Detects upscale queue errors in ~70ms and triggers clean 720p CDN fallback.
+  - **Upload Metadata Verification:** Validates titles/descriptions before submission.
 
 ---
 
 ## 2. Environment Setup & Browser Bridge (Cross-Platform)
 
-VideoGen is a **100% pure Node.js engine** that runs natively across **Windows Native (PowerShell / CMD)**, **Linux / WSL2**, and **macOS (`darwin`)** (WSL2 is strictly optional). To bypass Cloudflare / Google bot protections, the system attaches to the user's authentic Chrome browser via remote debugging.
+VideoGenEngine is a **100% pure Node.js engine** supporting **Windows Native (PowerShell / CMD)**, **macOS (`darwin`)**, **Linux Native**, and **WSL2** (WSL2 is strictly optional).
 
-### 2.0. Prerequisites & Tooling Requirements (3 Supported Environments)
-- **Runtime:** Node.js v20+ (Node.js v24 recommended) & FFmpeg with `libass` and `freetype` support:
-  1. **Windows Native (PowerShell / CMD — No WSL required):**
-     - Node.js v20+ + FFmpeg for Windows in `PATH` (`winget install Gyan.FFmpeg`) + Chrome on port `9222`.
-     - Execute CLI commands directly with `node videogen <command>` (or `videogen <command>` after `npm link`).
-  2. **Linux Native / WSL2:**
-     - Node.js v20+ + `sudo apt-get install -y ffmpeg` + Chrome bridge (`9222` or `9223`).
-     - Execute CLI commands with `./videogen <command>`.
-  3. **macOS (`darwin`):**
-     - Node.js v20+ + `brew install ffmpeg` + Google Chrome on port `9222`.
-     - Execute CLI commands with `./videogen <command>` or `node videogen <command>`.
-- **Recommended Visual Studio Tools (`lavish-axi` & `quota-axi`):**
-  Install the official productivity toolchain globally via npm:
+### 2.1. Prerequisites
+- **Node.js:** v20+ (v22/v24 recommended).
+- **FFmpeg & FFprobe** (compiled with `libass` and `freetype`):
+  - **Windows Native:** `winget install Gyan.FFmpeg` (run `node videogen <command>` or `videogen <command>` after `npm link`).
+  - **Linux Native / WSL2:** `sudo apt-get update && sudo apt-get install -y ffmpeg` (run `./videogen <command>`).
+  - **macOS (`darwin`):** `brew install ffmpeg` (run `./videogen <command>` or `node videogen <command>`).
+- **Optional Axi Tooling:**
   ```bash
   npm install -g lavish-axi quota-axi
   ```
-  - `lavish-axi`: Visual Web UI studio for interactive storyboard reviews, prompt inspection, and shot-by-shot debugging.
-  - `quota-axi`: API quota preflight telemetry for ElevenLabs and AI platforms.
-  - *Standalone Fallback:* Users without `lavish-axi` can seamlessly view and interact with the review board via the standalone browser fallback (`file://.../.lavish/director_board.html`).
 
-### 2.1. Port Architecture
-- **Windows Native / macOS / Linux Native:** Connects directly to local Chrome launched with `--remote-debugging-port=9222` (`http://127.0.0.1:9222` or `http://127.0.0.1:9223`).
-- **WSL2 (Optional):** Windows Chrome runs on `127.0.0.1:9222`, and `engine/cdp_proxy.js` forwards `9223 -> 9222` so the WSL client accesses CDP at `http://$WIN_HOST:9223`.
+### 2.2. Port Architecture & Starting the Bridge
+- **Windows Native / macOS / Linux Native:** Connects directly to Chrome on `http://127.0.0.1:9222` (or `9223`).
+- **WSL2 (Optional):** Windows Chrome binds `--remote-debugging-address=127.0.0.1 --remote-debugging-port=9222`, and `engine/cdp_proxy.js` forwards port `9223 -> 9222` strictly restricted to loopback (`127.0.0.1`, `::1`) and WSL (`172.16.0.0/12`). `config.toWinPath()` translates paths transparently when invoking Windows executables from WSL2 and returns native paths on `win32`/`darwin`/native Linux.
 
-### 2.2. Starting the Bridge
 ```bash
 # macOS / Linux / WSL2:
 ./videogen bridge
+./videogen bridge status
 
 # Windows Native (PowerShell / CMD):
 node videogen bridge
+node videogen bridge status
 ```
-Runs automatically at session start or whenever a browser disconnect is detected.
 
 ---
 
-## 3. ⚠️ Resolution Mode Selection (REQUIRED at Every Render Session)
+## 3. Resolution Mode Selection
 
-**Before executing any render workflow, the agent MUST ask the user to choose their download resolution for this session.** Never silently default to either mode.
+Before rendering video clips from Google Flow, select the target download resolution:
 
-```
-Which download resolution do you want for this render session?
+1. **1080p Full HD (`./videogen render <sb>` — default):** Triggers Google Cloud AI Super-Resolution after clip generation (~8.4 Mbps, 1920×1080). Automatically falls back to 720p direct CDN if Jev detects a cloud upscale error.
+2. **720p Direct CDN (`./videogen render <sb> --720p`):** Downloads directly from Google's signed CDN (~0.8s per clip, zero cloud upscale queue dependency). Recommended for drafts and fast iteration.
 
-  [1] 🎬 1080p Full HD  (Cloud AI Super-Resolution)
-      Quality:   1920×1080, ~8.4 Mbps per clip — highest visual fidelity.
-      Mechanism: Google Cloud queues each clip for AI upscaling after generation.
-      ⚠️  Risk: Dependent on Google's cloud queue. Can crash or time out if:
-          - The cloud queue is overloaded or rate-limited.
-          - The browser session loses connection mid-upscale.
-          - The Windows Chrome process is interrupted.
-          Engine has automatic 70ms Jev-monitored safe fallback to 720p on error.
-      Command:   ./videogen render <storyboard.json>  (default)
-
-  [2] ⚡ 720p  (Direct CDN Download)
-      Quality:   1280×720, ~3–4 Mbps per clip — fast and perfectly stable.
-      Mechanism: Pulls directly from Google's signed CDN URL (~0.8s per clip).
-      ✅ Zero cloud dependency. Recommended for draft previews or fast iterations.
-      Command:   ./videogen render <storyboard.json> --720p
-
-Enter 1 for 1080p or 2 for 720p:
-```
-
-Propagate the user's selection:
-- **1080p selected:** use `./videogen render <sb>` or `./videogen run <sb>`.
-- **720p selected:** use `./videogen render <sb> --720p` or `./videogen run <sb> --720p`.
+You can also set top-level `resolution` or `project.resolution` in the storyboard JSON (CLI `--720p` always takes precedence; `VIDEOGEN_RESOLUTION` in `.env` applies only when `engine/flow.js` is called without an explicit `resolution` option).
 
 ---
 
 ## 4. Storyboard Specification (SSOT)
 
-The storyboard JSON file is the **Single Source of Truth** (SSOT) for every production. Create it in your private `storyboards/<project_id>.json`:
+Every production is driven by a single declarative JSON storyboard inside your private `storyboards/<project_id>.json` directory (copy `examples/storyboards/universal_template.json` or `examples/storyboards/template_short_9x16.json` as a starting point):
 
 ```json
 {
   "project": {
-    "id": "my_series_ep01",
-    "title": "My Series — Episode 1: The Beginning",
-    "series": "My Original Series",
+    "id": "sample_project_01",
+    "title": "Sample Production Title",
+    "series": "Sample Series",
     "aspect_ratio": "16:9",
     "model": "Omni 1.1 Flash",
     "duration_per_clip": 10
   },
   "voice_profiles": {
-    "Hero": {
-      "voice": "YourChosenVoiceModel",
+    "Character_A": {
+      "voice": "YOUR_VOICE_ID",
       "speed": 1.0,
       "stability": 40,
       "similarity": 80,
       "style": 15
     },
     "Narrator": {
-      "voice": "YourNarratorVoiceModel",
+      "voice": "YOUR_NARRATOR_VOICE_ID",
       "speed": 0.95,
       "stability": 85,
       "similarity": 85,
@@ -156,506 +130,212 @@ The storyboard JSON file is the **Single Source of Truth** (SSOT) for every prod
   "shots": [
     {
       "id": "shot_01",
-      "characters": ["Hero"],
+      "characters": ["Character_A"],
       "dialogue_tier": "A",
-      "speaker": "Hero",
-      "dialogue_vi": "Character dialogue or narration text here.",
-      "prompt": "Widescreen 16:9 cinematic tracking shot: ... AUDIO: SFX ONLY — ambient sounds. NO MUSIC."
+      "speaker": "Character_A",
+      "dialogue": "Narration or character dialogue for shot 01.",
+      "prompt": "Widescreen 16:9 medium tracking shot: [0.0s - 3.0s]: Opening action. [3.0s - 6.5s]: Focal shift. [6.5s - 10.0s]: Closing beat. AUDIO: SFX ONLY — ambient room tone and footsteps. NO MUSIC. CLEAN FOOTAGE ONLY. STRICTLY NO ON-SCREEN TEXT. NO SUBTITLES. NO CAPTIONS."
     }
   ]
 }
 ```
 
-**Storyboard JSON fields reference:**
+### Core Storyboard Fields Reference
 
 | Field | Description |
 | :--- | :--- |
-| `project.aspect_ratio` | `"16:9"` for series/long-form, `"9:16"` for Shorts |
-| `project.model` | `"Omni 1.1 Flash"` (default) or `"Veo 3.1"` variants |
-| `project.resolution` / `resolution` | Optional: `"1080p"` or `"720p"` — used unless overridden by CLI `--720p` |
-| `flow_project_url` | Optional Google Flow project URL to open automatically before rendering or character creation |
-| `flow_mode` | Optional: `"ingredients"` enables Google Flow Video → Ingredients (`Thành phần`) mode with exact character chip matching |
-| `characters` | Optional array of character asset definitions (`name`, `portrait_prompt`, optional `body_prompt`, `description`, `reference_character`) created on Flow `/character` via `./videogen character` |
-| `mode` / `tts` | Set `mode: "cinema_silent"` or `tts: false` (top-level or under `project`) for silent-cinema mode: skips TTS, assembles with `xfade_duration` (default `0.35s`), mixes Flow SFX + BGM, and renders optional Unicode `title_card` (supporting optional transparent PNG `logo_path`, `logo_height`, `logo_gap`, and translucent `scrim` / `scrim_opacity`) and `closing_card` overlays |
-| `voice_profiles` | Map of character name → ElevenLabs slider calibration presets |
-| `shots[].characters` | Array of character names to attach as `@Character` chips |
-| `shots[].dialogue_tier` | `"A"` = bottom-center subtitle, `"B"` = top-center HUD subtitle |
-| `shots[].prompt` | Full Google Flow prompt (follow `skills/omni-video-prompts.md`) |
+| `geometry` / `project.aspect_ratio` | `"16:9"`, `"9:16"`, `"1:1"`, or `"4:5"` |
+| `geometry.resolution` / `resolution` | `"1080p"` (Cloud Super-Resolution) or `"720p"` (Direct CDN) |
+| `project.model` / `visuals.engine` | `"Omni 1.1 Flash"`, `"Veo 3.1"`, `"flow_video"`, or `"nano_banana_pro"` |
+| `flow_project_url` | Optional Google Flow project URL opened before rendering or character creation |
+| `flow_mode` | Optional `"ingredients"` to enable Video → Ingredients mode with exact `@Character` chip matching |
+| `characters[]` | Optional character asset specs (`name`, `portrait_prompt`, `body_prompt`, `description`, `reference_character`) created via `./videogen character` |
+| `mode` / `tts` | Set `mode: "cinema_silent"` or `tts: false` to skip TTS and assemble with `xfade_duration`, SFX/BGM mix, and Unicode/logo `title_card` / `closing_card` overlays |
+| `voice` / `voice_profiles` | Provider (`vieneu`, `f5-tts`, `elevenlabs`); `vieneu` reads `voice.profile` from `assets/voice_profiles.json`, `f5-tts` reads `voice.ref_audio`/`ref_text`/`speed`/`studio_eq`, and `elevenlabs` reads inline `voice_profiles` per-speaker slider maps |
+| `subtitles` / `hardsub` | `hardsub: false` for clean footage, or `hardsub: true` with `bouncy_neon` / `dual_zone_cinema` presets |
+| `audio_mix` | Independent bus gains (`voice_volume`, `sfx_volume`, `bgm_path`, `bgm_volume`); set `bgm_volume: 0` to disable BGM |
+| `youtube` / `facebook` | Target channel alias/ID (`youtube.channel`), title, description, caption, visibility (defaults to `unlisted` in direct `./videogen upload`, `private` in `./videogen run` / `./videogen loop`), and schedule (`DD/MM/YYYY HH:mm`) |
+| `shots[]` | Ordered shot definitions (`id`, `duration`, `characters`, `dialogue_tier`, `voice`, `prompt` / `flow_prompt` / `image_prompt`, `strategy`, `palette`) |
 
 ---
 
-## 5. VideoGen Unified Engine v2.0 & CLI Reference (`./videogen`)
+## 5. CLI Command Reference (`./videogen`)
 
-See the authoritative [CLI Command Reference in README.md](README.md#-cli-command-reference-videogen) (or run `./videogen --help`) for the full list of commands and flags.
-
----
-
-## 6. End-to-End Production Workflow & Operational Phases (v2.0)
-
-VideoGen structures production into distinct, standardized operational phases. The central human-in-the-loop review milestone occurs immediately after storyboard creation:
-
-### Phase 1: Storyboard Authoring & Semantic Segmentation (SSOT)
-- **Authoring:** Create `storyboards/<project>.json` following the declarative schema (or copy `examples/storyboards/universal_template.json`).
-- **Automated Clause Segmentation:** For explainers, run `./videogen explainer <transcript.txt>` to automatically segment narration into 1.5s–2.5s semantic visual clauses with cognitive strategy tags (`LITERAL`, `METAPHOR`, `TITLE_CARD`, `SPLIT_SCREEN`, `POSE_CHURN`).
-- Defines all 6 dimensions of the parameter matrix (geometry, timeline, voice, visuals, subtitles, audio mix).
+See the [CLI Command Reference in README.md](README.md#-cli-command-reference-videogen) or run `./videogen --help` for the complete list of commands and flags.
 
 ---
 
-### Phase 2: The Visual UI Layer & Human-in-the-Loop Gate (Director's Visual Review Board)
-Before rendering entire sequences or consuming batch compute/credits, the Director or Agent inspects the production plan through **Director's Visual Review Board**:
+## 6. End-to-End Pipeline Phases & Lavish Director's Board Gate
 
-#### (a) Launching the Review Board
+### Phase 1: Storyboard Authoring & Clause Segmentation (SSOT)
+- Create `storyboards/<project>.json` from `examples/storyboards/universal_template.json` or `examples/storyboards/template_short_9x16.json`.
+- For static image-cut explainers, `./videogen explainer <transcript.txt>` segments a transcript into semantic clauses, applies multi-cut pacing (`applyMultiImagePacing` in `engine/explainer.js`), and assigns visual strategy tags (`HOOK`, `LITERAL`, `METAPHOR`, `TITLE_CARD`, `SPLIT_SCREEN`, `POSE_CHURN`).
+
+### Phase 2: Lavish Director's Board Visual UI Gate (`./videogen board`)
+Before triggering batch generation, inspect the storyboard in the interactive Director's Visual Review Board:
+
 ```bash
-# Generate the Director's Board and automatically open in Lavish Visual Studio:
+# Generate and open in Lavish Visual Studio (falls back to system browser if lavish-axi is absent)
 ./videogen board storyboards/<project>.json --open
 
-# Or generate the HTML artifact without auto-launching:
-./videogen board storyboards/<project>.json
-```
-The engine compiles a responsive, cinema-grade dashboard in `.lavish/board_<project>.html` and mirrors it to the canonical `.lavish/director_board.html`.
-
-#### (b) Studio Cutting Room Architecture & Hot-DOM In-Place Polling
-- **Single Warm Studio Palette (Zero AI-Slop):** Unified warm dark cutting room aesthetic (`#1c1917` body background, `#292524` cards/panels, `#44403c` tech borders, `#f59e0b` amber hover accents). Completely eliminates extraneous theme switchers and cold blue templates for focused editorial review.
-- **Enlarged Typography Hierarchy:** Spoken narration clauses boosted to **`16.5px` (font-semibold)** in warm cream `#fffbeb`; prompt blueprints rendered in **`13px` (font-mono)** in warm sand `#e2d6c3`; shot timecode headers in **`15px` (font-bold)** in warm amber `#fbbf24`.
-- **Centered Modal Lightbox:** Fixed overlay centered dead-center in the viewport (`fixed inset-0 z-50 flex items-center justify-center my-auto`), with clean backdrop blur, backdrop click / `Esc` to close, keyboard arrows (`←`/`→`) to navigate cuts, and `C` to copy prompts.
-- **Zero Full-Page Reloads & In-Place Polling:** Full-page reloads (`location.reload()`) are strictly banned. Background poller tests pending shot cards via `new Image()` probes every 2.5s. As soon as a rendered PNG appears in `renders/<project>/`, the placeholder card transforms in-place to the rendered illustration, flips the status badge to `Ready`, and ticks the dynamic tab title `[X/315 · Y%]`.
-- **6 Cognitive Strategy Semantic Badges:** Visually color-coded across all cards: `HOOK` (rose), `METAPHOR` (purple), `POSE_CHURN` (amber/orange), `SPLIT_SCREEN` (emerald), `TITLE_CARD` (yellow), and `LITERAL` (warm amber).
-- **Keyboard Shortcuts:**
-  * `Space`: Zoom into selected card / open lightbox.
-  * `←` / `→`: Navigate to previous / next shot cut inside modal.
-  * `C`: One-click copy prompt blueprint to clipboard.
-  * `Esc`: Close lightbox modal.
-- **Syntax-Safe Metadata Map:** Shot data is encapsulated in a client-side map `const SHOTS_MAP = {...}`, and zoom click handlers use `openLightboxFor(this.dataset.shotId)` with `data-shot-id`, eliminating quote-escaping conflicts and runtime syntax crashes.
-- **Live Floating Status Pill:** A floating badge in the bottom-right corner (`🟢 Live Hot-Sync: X/Y ready`) displays real-time progress and includes an on/off toggle switch.
-
-#### (c) Storyboard Inspection Criteria
-The Director evaluates 5 vital quality indicators across the interactive card grid:
-1. **WPS (Words-Per-Second) Pacing & Speech Density:**
-   - Each card displays its calculated word count and real-time WPS badge.
-   - *Documentary Shorts (9:16):* Calibrated to **36–39 words per 10s shot** (~3.8 wps). Shots > 4.2 wps risk hurried narration; shots < 2.5 wps indicate dead air.
-   - *Minimalist Stickman Explainers (16:9):* Calibrated to the **flexible 3-tier contextual pacing matrix (0.8s to 3.5s)**:
-     * **70% Fast ~1.0s Dominance:** Rapid ~0.8s–1.2s cuts dominate the majority of shots (~70%), **especially in the opening seconds (0–4s)** where high visual velocity is mandatory to hook viewers from second 0. E.g. a 4-second opening segment is dynamically paired with 4 sequential images (~1.0s each): `0–1s` stickman enters puzzled -> `1–2s` insomnia eyes -> `2–3s` sweating reaction -> `3–4s` giant visual metaphor/diagram pops up.
-     * **Purposeful Slower Tiers:** Standard narrative runs at **~1.5s–2.0s**, while complex diagrams, anatomical cross-sections, and comedic punchlines use **~2.5s–3.5s** (~15–20% of cuts) to give viewers time to absorb intricate details.
-     * **Multi-Image Clause Mapping:** Each spoken voice clause/sentence (2.5s–4.5s) is paired with 2–4 sequential static images illustrating each micro-phrase in real time (*"Voice reading to where the image pops up"*).
-2. **Prompt Hygiene & Cleanliness Guardrails:**
-   - Verify camera dynamics, lighting, and environmental context.
-   - Confirm mandatory negative constraints are present: `AUDIO: SFX ONLY. STRICTLY NO VOICE. NO SPEECH. NO DIALOGUE. CLEAN FOOTAGE ONLY. STRICTLY NO ON-SCREEN TEXT. NO SUBTITLES. NO CAPTIONS.`
-3. **Character Chips (`@Character`):**
-   - Confirm character asset chips are accurately attached.
-   - Verify the **Zero Physical Descriptors Rule**: when `@Character` is attached, the prompt text must not repeat hair/eye/clothing descriptors.
-4. **Color Palettes & Visual Strategies:**
-   - Verify visual strategy badges (`LITERAL`, `METAPHOR`, `TITLE_CARD`, `SPLIT_SCREEN`, `POSE_CHURN`).
-   - Check contextual background wash tags (`dark_vignette`, `clean_diagram`, `prehistoric`, `ice_age`, `interior_cozy`, `clean_card`) for color harmony.
-5. **Video & Image Previews:**
-   - Completed clips display direct thumbnail and video previews directly inside each shot card (`renders/<project>/<shot_id>.mp4` or `.png`).
-   - Clicking any card opens a full-screen lightbox for in-depth inspection and one-click prompt copying.
-
-#### (d) Targeted Single-Shot Re-rendering & Direct Iteration
-If a shot requires aesthetic iteration or prompt adjustment, re-render only the affected shot without regenerating the entire timeline:
-```bash
-# 1. Edit the prompt in storyboards/<project>.json
-# 2. Re-render only the specific shot:
-./videogen render storyboards/<project>.json shot_03
-
-# Or re-render multiple target shots:
-./videogen render storyboards/<project>.json shot_01 shot_04
-
-# 3. Refresh the Director's Board to verify updated visuals:
+# Generate HTML artifacts without auto-opening
 ./videogen board storyboards/<project>.json
 ```
 
-#### (e) Standalone Browser Fallback (Zero-Dependency Mode)
-Users or headless environments without `lavish-axi` installed can seamlessly use the review board:
-- Open `.lavish/director_board.html` directly in any web browser (`file:///absolute/path/to/.lavish/director_board.html`).
-- Built with CDN-backed Tailwind CSS v4 and DaisyUI v5 (Luxury theme), the board requires **zero local build tools, web servers, or dependencies**.
-- If `--open` is passed and `lavish-axi` is not found, `./videogen board` automatically prints the clickable `file://` URI, attempts to launch your default system browser (`google-chrome` or `xdg-open`), and provides a friendly installation tip (`npm install -g lavish-axi`).
+Outputs `.lavish/board_<project>.html` and mirrors to `.lavish/director_board.html`.
+
+#### Board Architecture (`engine/board.js`)
+- **Warm Studio Cutting-Room Palette:** Unified dark studio theme (`#1c1917` canvas, `#292524` cards, `#44403c` borders, `#f59e0b` amber accents) built on Tailwind CSS v4 & DaisyUI v5.
+- **Typography Hierarchy:** Narration clauses at `16.5px` (`#fffbeb`), prompt blueprints at `13px` monospace (`#e2d6c3`), shot timecodes at `15px` bold (`#fbbf24`).
+- **Centered Modal Lightbox & Shortcuts:** Fixed viewport-centered lightbox with backdrop blur (`Space` to open, `←`/`→` to step between shots, `C` to copy prompt, `Esc` to close).
+- **Hot-DOM In-Place Polling (Zero Full-Page Reloads):** Polls `renders/<project>/` every 2.5s via `new Image()` probes, upgrading pending placeholders in-place to rendered previews, flipping badges to `Ready`, and updating the tab title `[X/Y · Z%]` and floating status pill without calling `location.reload()`.
+- **Syntax-Safe Metadata Map:** Encapsulates shot metadata in an XSS-escaped `SHOTS_MAP` bound via `data-shot-id` (`openLightboxFor(this.dataset.shotId)`).
+- **Standalone Zero-Dependency Fallback:** Open `.lavish/director_board.html` directly via `file://...` in any modern browser if `lavish-axi` is not installed.
+
+#### Pre-Render Inspection Checklist
+1. **WPS Pacing & Cut Density:** Verify each shot card's word count and WPS badge match your target narration cadence (for example, ~3.5–4.0 wps for steady 10s documentary shots, ~2.5–3.0 wps for brisk explainers, or multi-cut sub-second/1–3.5s pacing for static-cut sequences).
+2. **Prompt Cleanliness Guardrails:** Confirm negative constraints (`AUDIO: SFX ONLY. STRICTLY NO VOICE... CLEAN FOOTAGE ONLY. STRICTLY NO ON-SCREEN TEXT...`) appear on every video prompt.
+3. **Character Chips (`@Character`):** When chips are attached, confirm the prompt obeys the **Zero Physical Descriptors Rule** (no redundant hair/clothing/facial feature text).
+4. **Targeted Single-Shot Re-Render:** Iterate on any single shot before batching:
+   ```bash
+   ./videogen render storyboards/<project>.json shot_03 --force
+   ./videogen board storyboards/<project>.json
+   ```
+
+### Phase 3: Visual Rendering (`./videogen render` / `./videogen character`)
+- Auto-creates `characters[]` on Flow `/character` if declared.
+- Locks Flow UI settings, runs Jev safety screening, downloads verified media (`ffprobe` validated for video, MD5 deduplicated for images) into `renders/<project>/`.
+
+### Phase 4: Voiceover Synthesis (`./videogen voice`)
+- Runs configured provider (`vieneu`, `f5-tts`, or `elevenlabs`), applies silence trimming/EQ where configured, and outputs per-shot or clause audio into `audio/<project>/`.
+
+### Phase 5: Subtitle Generation (`./videogen subs`)
+- Compiles Dual-Zone ASS or Kinetic Shorts ASS when `hardsub: true`; skipped when `hardsub: false`.
+
+### Phase 6: Master Assembly & Visual QA (`./videogen assemble`, `./videogen verify`)
+- Validates unique MD5 checksums across video and audio inputs, composites master MP4 into `output/`, and extracts verification frames with `./videogen verify <video> [timestamps...]`.
+
+### Phase 7: Publishing & Archival (`./videogen upload`, `facebook`, `tiktok`, `archive`)
+- Publishes or schedules via CDP and optionally archives assets out of the repo working tree.
 
 ---
 
-### Phase 3: Visual Generation & AI Rendering (Google Flow / Nano Banana Pro)
-- **Resolution Mode:** Agent prompts user to choose **1080p Cloud Super-Resolution** (highest fidelity) or **720p Direct CDN** (high-speed draft).
-- **Google Flow Automation:** Configures aspect ratio, attaches `@Character` chips, runs TypeSafe Jev policy pre-flight, and pulls Full HD media into `renders/`.
-- **Minimalist Explainer Stills:** Generates 🍌 Nano Banana Pro 16:9 images with in-browser Base64 extraction and MD5 deduplication (0 credits consumed).
+## 7. The 6-Dimensional Parameter Matrix
 
----
-
-### Phase 4: Studio Voiceover Synthesis & Calibration (VieNeu-TTS / F5-TTS / ElevenLabs)
-- **Vietnamese Voice (Mode A):** VieNeu-TTS v3 Turbo 48 kHz (temp 0.4, watermark off, phonetic loanword transliteration).
-- **English Voice (Mode B):** F5-TTS Zero-Shot Studio Clone at 0.90x speed with 2-tier dead-silence trimming (80ms intra-clause, 220ms sentence-end). Measures exact durations via `ffprobe` for frame-accurate video synchronization.
-- **Global Acting (Mode C):** ElevenLabs CDP slider calibration and synthesis with quota preflight via `quota-axi`.
-
----
-
-### Phase 5: Subtitles & Cinema Typography (Dual-Zone ASS / Dynamic Shorts)
-- **Cinema Dual-Zone ASS:** Tier A dialogue (bottom 34px Arial) + Tier B tech HUD (top 28px Consolas cyan).
-- **Dynamic Shorts ASS:** Animated yellow-neon micro-chunks (2–3 words/chunk) synchronized to speech cadence.
-
----
-
-### Phase 6: Master Assembly, Audio Mixing & Compositing (FFmpeg)
-- **Video Concatenation:** Standardized FFmpeg concat filter re-indexes timestamps to prevent frame freezes across divergent timebases.
-- **Audio Mixing Bus:** 3-channel mix (Voice 100%, SFX 20–25%, BGM 12–15%). For Minimalist Explainers, BGM is strictly muted (`bgm_volume: 0`).
-- **Integrity Assertion:** Mandatory MD5 hash check prevents duplicate shots or repeated voice files.
-- **Verification QA:** Extracts high-resolution verification keyframes for visual review (`./videogen verify`).
-
----
-
-### Phase 7: Multi-Platform Publishing & Archival
-- **Publishing Order:** YouTube Studio (Unlisted / Scheduled) -> Meta Business Suite (Facebook Reels) -> TikTok Studio.
-- **Dialog & Navigation Hygiene:** Auto-bypasses `ytcp-prechecks-warning-dialog` and handles `beforeunload` events.
-- **Archival:** `./videogen archive` migrates masters and assets to external drives (`DEST_ORIGINAL`, `DEST_FINAL`) and purges temp directories.
-
----
-
-### Quick Production Execution Reference
-- **Single Command Autonomous Run (A→Z):**
-  ```bash
-  ./videogen run storyboards/<project>.json           # 1080p (default)
-  ./videogen run storyboards/<project>.json --720p    # 720p draft mode
-  ```
-- **Step-by-Step Interactive Workflow:**
-  ```bash
-  ./videogen bridge                                  # 1. Connect browser bridge
-  ./videogen board storyboards/<project>.json --open # 2. Review Director's Board (Lavish)
-  ./videogen render storyboards/<project>.json       # 3. Render visuals
-  ./videogen voice storyboards/<project>.json        # 4. Synthesize voiceover
-  ./videogen subs storyboards/<project>.json         # 5. Generate subtitles
-  ./videogen assemble storyboards/<project>.json     # 6. Stitch & mix master
-  ./videogen upload storyboards/<project>.json       # 7. Publish / schedule
-  ```
-
----
-
-## 7. The 6-Dimensional Parameter Matrix (Universal Declarative Architecture)
-
-VideoGen is a **zero-hardcoding, parameter-driven video production engine**. Rather than locking users into rigid formats, any video format—across any genre, aspect ratio, duration, or platform—is defined by declaring values across 6 orthogonal parameter dimensions in the storyboard JSON:
+Every video format is composed from 6 orthogonal parameter dimensions in storyboard JSON:
 
 ```
 ┌────────────────────────────────────────────────────────────────────────┐
 │                   UNIVERSAL PARAMETER MATRIX (6D)                      │
 ├────────────────────────────────────────────────────────────────────────┤
-│ 1. GEOMETRY    : aspect_ratio ("9:16" | "16:9" | "1:1") · resolution  │
-│ 2. TIMELINE    : shots_count (N) · duration_per_shot (4s, 6s, 8s, 10s) │
-│ 3. VOICE       : provider (vieneu | elevenlabs) · wps density · temp   │
-│ 4. VISUALS     : model (omni_flash | veo) · character chips · guards   │
-│ 5. SUBTITLES   : hardsub (true | false) · style (clean | bouncy | dual)│
-│ 6. AUDIO MIX   : 3-bus volume balance (voice, ambient sfx, bgm)        │
+│ 1. GEOMETRY    : aspect_ratio ("9:16"|"16:9"|"1:1"|"4:5") · resolution │
+│ 2. TIMELINE    : shots_count (N) · duration_per_shot (4s|6s|8s|10s)    │
+│ 3. VOICE       : provider (vieneu|f5-tts|elevenlabs) · wps · tuning    │
+│ 4. VISUALS     : engine (flow_video|nano_banana_pro) · chips · guards  │
+│ 5. SUBTITLES   : hardsub (true|false) · style (clean|bouncy|dual_zone) │
+│ 6. AUDIO MIX   : 3-bus gain balance (voice_volume, sfx_volume, bgm)    │
 └────────────────────────────────────────────────────────────────────────┘
 ```
 
-### 7.1. Dimension 1: Geometry
-- `aspect_ratio`: `"9:16"` (Shorts, Reels, TikTok) or `"16:9"` (Standard YouTube, cinema widescreen), `"1:1"` (square feeds).
-- `resolution`: `"1080p"` (native upscale via Google Cloud Super-Resolution) or `"720p"` (direct CDN download).
-
-### 7.2. Dimension 2: Timeline & Pacing
-- `shots_count`: Number of distinct visual scenes (e.g. 3, 4, 6, 30).
-- `duration_per_shot_sec`: Native duration in Google Flow (`4`, `6`, `8`, or `10` seconds).
-- `total_duration_sec`: `shots_count × duration_per_shot_sec`. Control internal scene pacing using Timeline Prompting (2–3 micro-scenes per clip).
-
-### 7.3. Dimension 3: Voice & Pacing Calibration
-- `provider`: `"vieneu"` (local 48 kHz neural TTS, Vietnamese), `"f5-tts"` (local zero-shot studio clone, English), or `"elevenlabs"` (browser CDP).
-- `target_density_wps`: Words-per-second speech density:
-  - **Documentary Narrative Pacing:** ~3.8–4.0 wps. For a 10s shot, write exactly **36–39 words** (~8.5s–9.5s audio duration) to naturally fill the cut without dead air.
-  - **Stickman Explainer Pacing (16:9 Ink Explainer):** Flexible 3-tier contextual matrix (0.8s to 3.5s) where fast ~1.0s cuts dominate the majority of the production (~70%), especially in the opening seconds (0–4s) to capture viewer retention. Standard narrative progresses at ~1.5s–2.0s, while complex infographics and punchlines use ~2.5s–3.5s. A single voice clause/sentence (2.5s–4.5s) is dynamically paired with **2–4 sequential static images** matching spoken micro-phrases (*"Voice reading to where the image pops up"*). E.g., across a 4s opening clip, 4 rapid images pop up sequentially (~1.0s each) to hook viewer attention from second 0.
-  - **Rapid Social Explainer Pacing:** ~2.75–3.0 wps. Approximately 80–85 words per 30 seconds.
-- `settings`:
-  - `temperature`: `0.4`–`0.5` (prevents slurring and consonant lisping in VieNeu).
-  - `watermark`: `false` (eliminates high-frequency sibilant sizzle).
-  - `voice_id` / `profile`: e.g. `"documentary"` (VieNeu Hải Đăng/Thiện Minh) or `"f5-tts-latest"` (F5-TTS Studio Clone at 0.90x speed).
-
-### 7.4. Dimension 4: Visuals & Guardrails
-- `model`: `"omni_flash"` (Omni 1.1 Flash, 15 credits / 10s clip) or `"veo"` (Veo 3.1).
-- `characters`: Array of character chips (e.g. `["@CharacterName"]`).
-  - **Zero Physical Descriptor Rule:** When chips are attached, prompt text must omit physical appearance and focus exclusively on action, camera, lighting, and sound.
-- `negative_prompt_guard`: Prompts must terminate with:
-  `AUDIO: SFX ONLY. STRICTLY NO VOICE. NO SPEECH. NO DIALOGUE. CLEAN FOOTAGE ONLY. STRICTLY NO ON-SCREEN TEXT. NO SUBTITLES. NO CAPTIONS.`
-
-### 7.5. Dimension 5: Subtitles & Typography
-- `enabled`: `false` for clean footage without burned-in text; `true` for hardsubbed output.
-- `style`:
-  - `"clean"`: No subtitles burned (`hardsub: false`).
-  - `"bouncy_neon"`: Animated yellow-neon micro-chunks (2–3 words/chunk) for high-retention vertical Shorts.
-  - `"dual_zone_cinema"`: Advanced 2-tier typography (Tier A bottom white dialogue 34px + Tier B top cyan tech HUD 28px).
-
-### 7.6. Dimension 6: Audio Mixing Bus
-Three-channel independent volume matrix:
-- `voice_volume`: 0.0 – 1.0 (default `1.0`).
-- `sfx_volume`: 0.0 – 1.0 (default `0.20`–`0.25`).
-- `bgm_path`: Path to background music (e.g. `assets/bgm.mp3`).
-- `bgm_volume`: 0.0 – 1.0 (default `0.12`–`0.15`, with automatic 2s fade-out at end).
+1. **Geometry:** `aspect_ratio` (`"9:16"`, `"16:9"`, `"1:1"`, `"4:5"`) and `resolution` (`"1080p"` or `"720p"`).
+2. **Timeline:** `shots_count` × `duration_per_shot_sec` for video clips, or variable per-cut durations (`duration`) for static image-cut sequences (supporting rapid opening hooks, standard narrative cuts, and longer diagram/detail holds).
+3. **Voice & Calibration:** `provider` (`"vieneu"`, `"f5-tts"`, `"elevenlabs"`), provider-specific voice config (`profile` from private `assets/voice_profiles.json` for `vieneu`; storyboard `voice.ref_audio`/`ref_text` or direct-CLI env vars for `f5-tts`; inline `storyboard.voice_profiles` for `elevenlabs`), `target_density_wps`, and engine settings (`temperature`, `watermark`, `speed`, `studio_eq`).
+4. **Visuals & Guardrails:** `engine` (`"flow_video"` / `"omni_flash"` / `"veo"` vs `"nano_banana_pro"`), optional `@Character` chips, and mandatory clean-footage negative guardrails.
+5. **Subtitles & Typography:** `hardsub: false` (`clean`), `bouncy_neon` (micro-chunked kinetic Shorts ASS), or `dual_zone_cinema` (Tier A bottom dialogue 34px + Tier B top HUD 28px).
+6. **Audio Mixing Bus:** `voice_volume` (default `1.0`), `sfx_volume` (default `0.20`–`0.25`), `bgm_path` (private asset in `assets/`), and `bgm_volume` (`0.12`–`0.15` with automatic fade-out, or `0` to omit BGM completely).
 
 ---
 
-## 8. Reference Presets, Production Recipes & Dual Channels
+## 8. Technical Architecture Standards
 
-The repository maintains **only one universal declarative template** (`examples/storyboards/universal_template.json`) using format-agnostic `${...}` placeholders. The 4 canonical production recipes below are instantiated purely by filling those parameters:
+### 8.1. Universal Timeline Prompting Architecture (Google Flow 10s Video SOP)
+To eliminate static, repetitive AI shots, 10-second Google Flow video prompts should divide the clip into **3 to 4 sequential micro-scenes** with explicit time markers (validated with a pre-flight warning in `engine/flow.js`):
 
-### 8.1. Multi-Channel Coexistence Overview
-VideoGen powers multiple independent production channels running in parallel:
-1. **Vertical Shorts Channel:** World exploration, science mysteries, and natural wonders (Recipe 8.2 — 9:16 Shorts, Omni 1.1 video, VieNeu-TTS Vietnamese voice, BGM).
-2. **Widescreen Explainer Channel:** History, human curiosity, and educational storytelling via hand-drawn stickman animations (Recipe 8.4 / 8.6 — 16:9 2D Motion Stills, Nano Banana Pro, F5-TTS English voice at 0.90x, Strictly NO BGM).
-
----
-
-### 8.2. Recipe 1: Clean Documentary Shorts (40s Clean Master — Vertical 9:16)
-- **Geometry:** `9:16` vertical, `1080p` Cloud Super-Resolution (or `720p` Direct CDN).
-- **Timeline:** 4 shots × 10s = 40s (60 Google Flow credits).
-- **Visuals:** Model `Omni 1.1 Flash` via Google Flow.
-- **Voice:** Provider `vieneu`, profile `documentary`, 36–39 words/shot (~3.8 wps), temperature `0.4`, watermark `false`.
-- **Subtitles:** `hardsub: false` (100% clean footage, zero on-screen text).
-- **Audio Mix:** Voice 100%, Ambient SFX 25%, BGM 15%.
-- **Publishing:** YouTube Studio (Vertical Channel) + Meta Business Suite (Facebook Reels).
-
-### 8.3. Recipe 2: Kinetic Explainer Shorts (30s–60s)
-- **Geometry:** `9:16` vertical.
-- **Timeline:** 3–6 shots × 10s.
-- **Visuals:** High-contrast AI video with action cues.
-- **Voice:** Rapid pacing (~3.0 wps).
-- **Subtitles:** `hardsub: true`, style `bouncy_neon` (animated yellow-neon micro-chunks).
-- **Audio Mix:** Voice 100%, SFX 30%, BGM 12%.
-
-### 8.4. Recipe 3: Minimalist Hand-Drawn Explainer (16:9 Static Micro-Shot Cuts)
-- **Geometry:** `16:9` widescreen, 1920×1080 Full HD.
-- **Timeline & Flexible 3-Tier Contextual Pacing (0.8s to 3.5s):**
-  * **~70% High-Tempo Velocity (~0.8s–1.2s, avg ~1.0s):** Fast ~1.0s cuts dominate the majority of cuts (~70%), **especially across opening seconds (0–4s)** to hook audience attention from second 0.
-  * **Concrete Opening Hook Blueprint:** Instead of holding 1 static image across a 4-second opening voice clip (which causes boredom and viewer drop-off), that 4-second segment is dynamically paired with 4 sequential images (~1.0s each): e.g., `0–1s`: stickman enters puzzled -> `1–2s`: close-up insomnia eyes -> `2–3s`: sweating reaction -> `3–4s`: giant visual metaphor/diagram pops up.
-  * **Standard Narrative Flow (~1.5s–2.0s):** Conversational visual progression matching standard sentences.
-  * **Complex Infographics & Punchlines (~2.5s–3.5s):** Deliberate minority (~15–20% of cuts) allowing viewers time to absorb complex anatomical cutaways or let a punchline breathe.
-- **Multi-Image Semantic Clause Mapping:** A single voice clause/sentence (**2.5s – 4.5s**) is dynamically paired with **2–4 sequential static images** describing each micro-phrase in the spoken sentence (*"Voice reading to where the image pops up"*).
-- **Visuals:** Google Flow Image Mode with 🍌 **Nano Banana Pro in 16:9** (0 credits consumed, 100% free, unlimited batch capacity). In-browser Base64 fetch via Chrome CDP, MD5 deduplication guard against Flow duplicate image generation, and Tesseract OCR screening to ensure 0% watermark/channel text leaks. Authentic Ink Explainer aesthetic: pure white round cartoon head (`#ffffff`), bold clean black ink contours, expressive meme eyes, and contextual color palettes (dark olive/charcoal for night & danger, pale ice-blue for cold, clean cream parchment for everyday diagrams, warm indoors for modern scenes).
-- **Motion & Assembly:** **100% Pure Static Hard Cuts (Strictly 0 pan/zoom or Ken Burns latency)** via FFmpeg concat demuxer (`ffconcat version 1.0`) in ~0.5s for maximum visual punch and authentic comic-book pacing.
-- **Voice & Rhythm Standardization (Snappy Explainer Pacing):** Provider `f5-tts` (or `f5`), voice `f5-tts-latest`, speed `1.0`.
-  * **Mandatory Dead-Silence Trimming:** Engine strictly strips dead silence with 2-tier micro-pauses.
-  * **2-Tier Micro-Pauses:** 
-    - **Intra-sentence clause padding:** Exactly **0.08s (80ms)** between comma/semicolon/dash clauses.
-    - **Sentence-end pause:** Exactly **0.22s (220ms)** for terminal punctuation (`.`, `?`, `!`, `...`).
-    - **Boundary click suppression:** 5ms linear fade-in and 10ms linear fade-out applied to all voice slices.
-  * **Pacing Result:** A ~930-word 5-act explainer compresses into an energetic ~4m30s–4m45s runtime with continuous narrative momentum.
-  * **Batch synthesis:** Accelerated batch pipeline (`--batch-json`) synthesizes entire episodes in a single GPU pass.
-- **Subtitles:** Optional / clean footage.
-- **Audio Mix:** Voice 100%, Foley SFX (pops, whooshes, rock taps), **STRICTLY NO BGM** (`bgm_volume: 0`).
-- **Assembly:** Rapid 1-pass FFmpeg Concat Demuxer (`ffconcat version 1.0`) in ~0.5s via `./videogen assemble`.
-- **Publishing:** YouTube Studio (Widescreen Channel).
-
-### 8.5. Recipe 4: Story-Driven Cinematic Series (16:9 Widescreen)
-- **Geometry:** `16:9` widescreen.
-- **Timeline:** Multi-shot timeline (e.g. 30 shots × 10s = 5 minutes).
-- **Visuals:** Character asset consistency via `@Character` chips.
-- **Voice:** Multi-voice casting via ElevenLabs or local profiles.
-- **Subtitles:** `hardsub: true`, style `dual_zone_cinema` (Tier A bottom white dialogue 34px + Tier B top cyan tech HUD 28px).
-- **Audio Mix:** Voice 100%, Ambient SFX 25%, BGM 15%.
-
----
-
-### 8.6. Recipe 5: Minimalist Explainer Production Workflow (Authentic Ink Explainer / Before Civilization Style)
-- **Geometry:** `16:9` widescreen (1920×1080).
-- **Engine:** Google Flow 🍌 **Nano Banana Pro** (Image mode, 0 Flow credits, 100% free).
-- **Pacing:** Flexible 3-tier contextual pacing matrix (0.8s to 3.5s) where fast ~1.0s cuts dominate ~70% of the video (especially opening hooks 0–4s), standard narrative flows at ~1.5s–2.0s, and complex diagrams/punchlines use ~2.5s–3.5s. 100% static hard cuts via FFmpeg concat demuxer (`ffconcat version 1.0`) with strictly 0 pan/zoom or Ken Burns latency in ~0.5s.
-- **Audio Mix:** Voice 100%, Strictly NO BGM (`bgm_volume: 0`).
-- **Voice:** Local F5-TTS (English, `f5-tts-latest`, speed `0.90x`, micro-pauses ~0.15s).
-- **Core Visual DNA (Learned directly from Before Civilization Reference & @Inkexplainer96 Benchmark):**
-  1. **Minimalist Stick Figure Mascot:**
-     - Round white head (`#ffffff`) with clean, bold black comic ink contours.
-     - Solid white bean body or single ink line torso, stick limbs, 3–4 finger cartoon mitten hands.
-     - Expressive meme facial features: black dot/oval cartoon eyes, worried curved eyebrows, comically wide gaping mouth, unblinking insomnia paralysis eyes with dilated pupils, blue sweat drops.
-     - 100% flat 2D vector graphic novel art with authentic hand-drawn ink contours (strictly 0 3D, 0 photorealism, 0 gradient shading).
-  2. **Contextual Watercolor Washes & Educational Environments:**
-     - *Dark Vignette (Signature Ink Explainer):* Deep charcoal slate watercolor wash vignette framing a bright circular warm spotlight halo in the center on subtle cream paper texture.
-     - *Clean Diagram (Infographic / Chalkboard / Anatomy):* Stark clean cream-white parchment paper (`#fbf9f5`) with subtle texture, generous negative space, dotted guide lines, and indicator arrows.
-     - *Prehistoric Savanna:* Warm apricot and terracotta watercolor wash arch with minimalist dry cracked earth ground line and delicate acacia silhouettes.
-     - *Ice Age / Cold Threat:* Pale slate-blue watercolor wash vignette (`#a0c0d0`), black-and-white snowflake doodles, flat jagged white ice ground line.
-     - *Modern Interior (Office, Bedroom, Living Room):* Muted olive and tan flat walls, horizontal wooden plank floorboards, minimalist black-line furniture.
-     - *Clean Card (Punchline / Title Card):* Stark clean cream-white parchment paper with soft warm spotlight, 80%+ negative breathing space.
-  3. **"Voice Gì Thị Giác Đó" — Direct 1-to-1 Semantic Mapping:**
-     - Never draw generic standing stick figures. Every scene literally and humorously illustrates the spoken science, anatomy, daily life, or metaphor.
-     - Full visual grammar support for cutaway anatomical diagrams (kidneys with adrenal glands, lungs expanding, liver dumping glucose, heart tachometer at 200 BPM), chalkboards (`7 + 5 = ?`), pointer sticks, labeled props (e.g. `CLOSED` lock), comic impact starbursts, and matrix bullet dodging.
-  4. **Negative Prompt:**
-     ```text
-     NO 3D, NO CGI, NO PHOTOREALISM, NO REALISTIC TEXTURES, NO GRADIENT MESH, NO WATERMARK, NO LOGO, NO BLURRY ARTIFACTS, NO STOCK PHOTO.
-     ```
-  5. **Standardized Prompt Blueprint:**
-     ```text
-     An authentic Ink Explainer style 2D comic illustration. SCENE: [SCENE_DESCRIPTION]. CHARACTERS: Expressive minimalist white stickman mascot with round white head (#ffffff), solid white limbs, clean bold black comic ink contours, big expressive cartoon meme eyes, interacting directly with the scene. ENVIRONMENT: [SELECTED_PALETTE_BG]. STYLE: High-contrast educational graphic novel explainer, bold black ink line art, flat vibrant color accents on focal elements, clean paper texture, comic motion lines and indicator arrows. NO 3D, NO CGI, NO PHOTOREALISM, NO REALISTIC TEXTURES, NO GRADIENT MESH, NO WATERMARK, NO LOGO, NO BLURRY ARTIFACTS, NO STOCK PHOTO.
-     ```
-- **Clause-Locked Semantic Workflow (`./videogen explainer`):**
-  1. **Segment Transcript & Multi-Image Semantic Clause Mapping:** Splits voiceover into clauses/sentences (2.5s–4.5s), and dynamically pairs each clause with 2–4 sequential static images (~1.0s average duration) illustrating spoken micro-phrases (*"Voice reading to where the image pops up"*). E.g., across a 4s opening clip, 4 rapid images are mapped (`0–1s`: stickman enters puzzled -> `1–2s`: insomnia eyes -> `2–3s`: sweating reaction -> `3–4s`: giant visual metaphor/diagram pops up).
-  2. **Classify Visual Strategy:** Assigns each clause one of 4 pure visual strategies (no text injection):
-     - `LITERAL`: Direct physical depiction (alarm clock at night, sweating in bed, clutching churning stomach, trembling fingers).
-     - `METAPHOR`: Meme / symbolic visual gag (stickman lifting giant cartoon minivan, floating in mid-air with sunglasses and golden halo, brain control room with panic button).
-     - `SPLIT_SCREEN`: Visual contrast (baffled modern stickman vs rugged caveman ancestor).
-     - `POSE_CHURN`: Rapid sequential emotion / posture changes against consistent watercolor backdrop.
-  3. **Contextual Color Palettes:** Routes scenes to `ice_age` (`pale slate-blue wash #a0c0d0`), `prehistoric` (`warm apricot and terracotta gradient wash`), `interior_cozy` (`muted olive/tan flat walls`), or `clean_card` (`stark clean pure cream-white parchment paper wash`).
-  4. **Execution Commands:**
-     ```bash
-     ./videogen explainer transcript.txt --title="Episode Title" --series="series_name" --ep="ep01"
-     ./videogen render storyboards/series_name_ep01.json
-     ./videogen voice storyboards/series_name_ep01.json
-     ./videogen assemble storyboards/series_name_ep01.json
-     ```
-  5. **High-CTR Thumbnail SOP (Golden Hook & Visual Paradox — Standardized from EP01):**
-     - **Aspect Ratio:** `16:9` widescreen (1920×1080 / 1376×768 native Flow).
-     - **The Top Golden Hook Text:**
-       * A single line of giant, massive comic hook text across the very top in bold bright golden-yellow typography with thick black outlines and slight dynamic tilt: `ADRENALINE?`, `WHY STUPID?`, `SUPERHUMAN?`, `BRAIN OFF?`.
-       * Flow Prompt Syntax: `At the very top, one single line of giant, massive comic hook text in bold bright golden-yellow typography with thick black outlines reads exactly: "<HOOK_TEXT>?".`
-     - **Extreme Visual Paradox (2-Way Conflict):**
-       * **Feat (Superhuman):** Stickman casually lifting a heavy pickup truck overhead with one hand (`RUMBLE`), bending steel, or outrunning a missile.
-       * **Failure (Utter Stupidity):** Stickman sweating cold bullets, wide derpy cartoon eyes, facing a kindergarten chalkboard (`7 + 5 = ?` with bright red `???`), utterly baffled and unable to solve simple logic.
-     - **Environment & Palettes:**
-       * Warm apricot and terracotta gradient watercolor wash vignette on cream parchment paper (`#fbf9f5`), comic screentone halftone dot textures, dynamic motion lines, educational indicator arrows.
-     - **Negative Guards for Thumbnail:**
-       * Strictly use: `STRICTLY NO WATERMARK, NO LOGO, NO 3D, NO CGI, NO PHOTOREALISM.`
-       * Do NOT include `NO TITLE BANNER` or `NO TOP HEADER` in thumbnail prompts, as it suppresses the desired top golden hook line.
-     - **Standardized Thumbnail Prompt Blueprint:**
-       ```text
-       A high-contrast 2D comic YouTube thumbnail. SCENE: At the very top, one single line of giant, massive comic hook text in bold bright golden-yellow typography with thick black outlines reads exactly: "[HOOK_TEXT]?". Below the text, on the left, an expressive white stickman mascot effortlessly lifting an entire heavy pickup truck overhead with ONE HAND like a superhero. On the right, floating next to his head is a simple kindergarten math chalkboard showing "7 + 5 = ?" with red question marks, and the stickman has wide derpy cartoon eyes and a sweat drop, completely incapable of simple math. ENVIRONMENT: Warm apricot and terracotta gradient watercolor wash vignette on subtle cream parchment paper, educational indicator arrows. STYLE: High-contrast educational graphic novel illustration, bold black ink line art, flat vibrant color accents, clean paper texture. STRICTLY NO WATERMARK, NO LOGO, NO 3D, NO CGI, NO PHOTOREALISM.
-       ```
-
----
-
-### 8.7. Vertical 9:16 Shorts Extraction from 16:9 Master
-To extract and render viral vertical Shorts from a completed 16:9 master episode:
-```bash
-./videogen shorts storyboards/<project>.json output/<project>_Master_1080p.mp4
-```
-- **Option B — Cinematic Blur Overlay:** Canvas 1080×1920 with blurred master background (`boxblur=25:5`), centered 16:9 video at 1080×608 with drop shadow and gold separator accents (`#D4AF37`).
-- **Kinetic Micro-Subtitles:** Subtitle phrases are split into **1.2s–1.8s chunks** with yellow keyword highlights (`&H0000FFFF`).
-- **Outro Audio Fade:** Applied via `afade=t=out:st=<dur-0.25>:d=0.25` to cleanly cut trailing dialogue.
-
----
-
-### 8.8. Authoring Custom Recipes via `universal_template.json`
-To build any format, copy `examples/storyboards/universal_template.json` into your private `storyboards/` directory, replace the `${PLACEHOLDER}` values, and run:
-```bash
-./videogen run storyboards/my_custom_video.json
-```
-
----
-
-### 8.9. Universal Explainer Series (16:9 Minimalist 2D Ink Explainer)
-An ultra-fast, zero-API-cost format for educational and narrative explainer videos (Casually Explained / Kurzgesagt style).
-- **Configuration:** Authored via `examples/storyboards/universal_template.json` with `aspect_ratio: "16:9"`, `engine: "nano_banana_pro"`, `pacing: "static_cuts"`, `tts_provider: "f5-tts"`, and `bgm_volume: 0`.
-- **Visual Engine:** Google Flow Nano Banana Pro in 16:9 (`1376x768` native upscaled to `1080p`).
-  * **Automated Flow Settings Preflight & Lock (`ensureFlowSettings`):** `engine/flow.js` automatically preflights the Flow settings trigger, locking the interface into Image mode, 16:9 (`crop_16_9`), and `Nano Banana Pro` prior to dispatching prompts, completely eliminating model drift during batch runs.
-- **Pacing & Editing:** 100% Static Cuts with flexible 3-tier contextual pacing (0.8s to 3.5s).
-  * **Hardcoded Multi-Image Semantic Clause Mapping (`applyMultiImagePacing`):** Automatically hardcoded in `engine/explainer.js`. Clauses >1.8s are split into 2 visual cuts (~0.9s–1.5s: Setup + Reaction), clauses >3.2s into 3 visual cuts (~1.0s–1.4s: Setup Context + Key Metaphor + Meme Consequence), and the opening 4 seconds strictly enforce a 4-cut Golden Hook (~1.0s/cut), guaranteeing ~70% fast cuts (<=1.5s) on any transcript automatically.
-  * **1-Pass FFmpeg Concat Demuxer:** Pure static hard cuts (0 Ken Burns pan/zoom latency), rendered in < 2 seconds via `ffconcat version 1.0` muxed with master voiceover.
-- **Audio Hygiene (Strictly No BGM):** Set `bgm_volume: 0`. The entire audio spectrum remains pristine for local F5-TTS studio narration at `0.90x` speed with natural micro-pauses.
-- **Scene Prompt Hygiene (Zero-Banner Rule):**
-  * Do NOT include the words `"Ink Explainer"` or `"Minimalist Stick Figure"` in the positive prompt, as image generators mistake them for titles and render huge header banners.
-  * Positive Prompt Formula: `2D comic illustration of [SCENE_DESCRIPTION]. CHARACTERS: Expressive minimalist white stickman mascot with round white head (#ffffff), solid white limbs, clean bold black comic ink contours, big expressive cartoon meme eyes, interacting directly with the scene. ENVIRONMENT: [SELECTED_PALETTE_BG]. STYLE: High-contrast educational graphic novel illustration, bold black ink line art, flat vibrant color accents, clean paper texture.`
-  * Mandatory Negative Prompt: `STRICTLY NO TITLE BANNER, NO TOP HEADER, NO "INK EXPLAINER" TEXT, NO "MINIMALIST" TEXT, NO CHANNEL NAME, NO WATERMARK, NO LOGO, NO 3D, NO CGI, NO PHOTOREALISM, NO REALISTIC TEXTURES, NO GRADIENT MESH, NO BLURRY ARTIFACTS, NO STOCK PHOTO.`
-  * *Thumbnail Exception:* Do NOT include `NO TITLE BANNER` on thumbnail prompts, as it suppresses the desired top golden hook text (`WIZARDS?`).
-- **High-CTR Thumbnail Formula (Top Golden Hook & Visual Paradox):**
-  * **Top Golden Hook:** A single line of giant, massive comic hook text in bold bright golden-yellow typography with thick black outlines at the very top: `At the very top, one single line of giant, massive comic hook text in bold bright golden-yellow typography with thick black outlines reads exactly: "<HOOK_QUESTION>?".`
-  * **Visual Paradox:** Superhuman/extreme feat on the left vs complete kindergarten logic failure on the right.
-  * **Background:** Warm apricot and terracotta gradient watercolor wash vignette on cream parchment paper with educational indicator arrows.
-  * **Negative Guard:** Include `STRICTLY NO WATERMARK, NO LOGO, NO 3D, NO CGI, NO PHOTOREALISM.` (Never include `NO TITLE BANNER` on thumbnails to avoid stripping the golden hook text).
-
----
-
-### 8.10. Universal Timeline Prompting Specification (Google Flow 10s Video SOP)
-To maximize cinematic value and eliminate static, boring AI shots, every 10-second video prompt generated on Google Flow (Omni 1.1 Flash / Veo) **must strictly follow Timeline Prompting**. Instead of a single static descriptive paragraph, the prompt is divided into **3 to 4 sequential micro-scenes** with explicit second markers:
-
-#### 1. Canonical Timeline Prompt Formula
 ```text
 [Scene Overview & Primary Subject]
 [0.0s - 3.0s]: [Opening framing, establishing shot, camera movement, initial subject action]
-[3.0s - 6.5s]: [Camera transition, close-up details, dynamic subject reaction, lighting or environmental shift]
-[6.5s - 10.0s]: [Camera pull-back or crane elevation, visual climax/crescendo, atmospheric resolution]
-CLEAN FOOTAGE ONLY. STRICTLY NO VOICE. NO SPEECH. NO DIALOGUE. NO TEXT. NO WATERMARK.
-AUDIO: SFX ONLY. [Synchronized sound design across the timeline beats].
+[3.0s - 6.5s]: [Camera transition, focal shift or close-up detail, subject reaction, lighting shift]
+[6.5s - 10.0s]: [Camera pull-back or crane elevation, visual resolution]
+CLEAN FOOTAGE ONLY. STRICTLY NO VOICE. NO SPEECH. NO DIALOGUE. NO TEXT. NO SUBTITLES. NO CAPTIONS. NO WATERMARK.
+AUDIO: SFX ONLY. [Synchronized diegetic sound effects across beats]. NO MUSIC.
 ```
 
-#### 2. Key Choreography Principles
-1. **Camera Dynamics Across Beats:**
-   - **Beat 1 (0.0s–3.0s):** Establish spatial scale (wide drone glide, low-angle tracking, sweeping arc).
-   - **Beat 2 (3.0s–6.5s):** Shift focal plane (push in, tilt down, macro focus on geological/character details).
-   - **Beat 3 (6.5s–10.0s):** Broaden perspective or resolve motion (crane upward, pull back, cinematic reveal).
-2. **Audio SFX Synchronization:**
-   - Always enforce `AUDIO: SFX ONLY.` with dedicated sound layers (wind, water trickling, cracking ice, environmental ambiance).
-   - **Never prompt character speech** inside Google Flow; voice is handled 100% by TTS engines (VieNeu-TTS / F5-TTS) to prevent audio clash.
-3. **Negative Constraint Hygiene:**
-   - Always conclude with: `CLEAN FOOTAGE ONLY. STRICTLY NO VOICE. NO SPEECH. NO DIALOGUE. NO TEXT. NO WATERMARK.`
+- **Camera Choreography:** Progress from establishing scale (Beat 1) → focal shift / detail (Beat 2) → perspective reveal / resolution (Beat 3).
+- **Audio Separation:** Always enforce `AUDIO: SFX ONLY` in Flow prompts; all speech is synthesized exclusively by the TTS layer.
+- **Zero Physical Descriptors with `@Character` Chips:** When attaching character ingredient chips, omit fixed physical attributes (hair color, facial structure, fixed outfit details) from the text prompt and focus strictly on action, expression, camera framing, lighting, and SFX.
+
+### 8.2. FFmpeg Concat Filter Anti-Freeze Standard
+- **The Timebase Drift Problem:** Raw MP4 clips downloaded from AI video models frequently carry heterogeneous container profiles and timebases (e.g., `mp42` at `90,000 tbn` mixed with `isom` at `12,288 tbn`).
+- **Why `-c copy` Fails:** Naive FFmpeg Concat Demuxer (`-f concat -c copy`) produces non-monotonic DTS packet errors at cut boundaries, causing hardware/browser players to freeze on Shot 1 while audio keeps playing.
+- **Standardized Single-Pass Concat Filter:** `engine/compositor.js` strictly avoids `-c copy` on Flow video clips and composes all clips in a single-pass FFmpeg filtergraph (`concat=n=N:v=1:a=1[v][a]`), decoding frames and re-indexing PTS into a unified timebase before encoding H.264/AAC directly to the master file (with zero intermediate `raw_master.mp4` write).
+
+### 8.3. Static Image-Cut Pipeline (`ffconcat` & Multi-Image Pacing)
+- **Automated Flow Settings Lock:** `ensureFlowSettings` in `engine/flow.js` verifies and locks Google Flow into Image mode, target aspect ratio, and `Nano Banana Pro` before each prompt batch.
+- **Multi-Image Clause Pacing (`applyMultiImagePacing` in `engine/explainer.js`):** Automatically splits longer spoken clauses into multiple sequential visual cuts (`<= 1.8s` kept as 1 cut, `> 1.8s` split into 2 cuts, `> 3.2s` split into 3 cuts, and opening 4s segmented into rapid hook cuts), while ensuring TTS synthesizes only once per unique clause (`isContinuationSubCut` in `engine/tts.js`).
+- **1-Pass Static Assembly (`assembleStaticCuts`):** Compiles timed still frames via `ffconcat version 1.0` muxed directly with the master voiceover WAV, with deterministic `finally`-block cleanup of temporary concat manifests.
+
+### 8.4. Vertical 9:16 Shorts Extraction (`./videogen shorts`)
+Extracts vertical highlight clips from a 16:9 master video (`engine/shorts.js`):
+- **Cinematic Blur Canvas (1080×1920):** Blurred full-bleed background (`boxblur=luma_radius=35:luma_power=3`), centered 16:9 foreground (`1080×608`) with accent separators, and ASS overlays for top badge/hook titles and bottom CTA banners.
+
+### 8.5. Thumbnail Generation Hygiene (`./videogen thumb`)
+- Generates 16:9 candidate thumbnails via Google Flow Image Mode (`engine/thumbnail.js`) and upscales outputs to 1080p.
+- **Negative Prompt Distinction:** Keep watermark/logo/artifact exclusions (`NO WATERMARK, NO LOGO`) in all prompts, while omitting `NO TITLE BANNER` / `NO TOP HEADER` on thumbnail prompts if your custom channel thumbnail prompt intentionally includes headline typography.
 
 ---
 
-### 8.11. Robust Video Stitching & Anti-Freeze Architecture (Concat Filter SOP)
-- **The Frozen Video Problem:** Raw video clips downloaded from AI video engines like Google Flow often contain divergent MP4 container profiles and mismatched timebases across scenes (e.g. Shot 1 encoded with `mp42` at `90,000 tbn`, while Shots 2–4 use `isom` at `12,288 tbn`).
-- **The `-c copy` Pitfall:** Using naive FFmpeg concat demuxer (`-f concat -i video_concat.txt -c copy`) causes catastrophic Non-monotonic DTS packet timestamp errors at scene transitions. Video decoders (including YouTube, Chrome, and iOS players) abort video decoding at the boundary (e.g. second 10), freezing playback on the last frame of Shot 1 for the remainder of the runtime while audio continues playing.
-- **The Standardized Concat Filter Solution:** In `engine/compositor.js`, stitching is handled exclusively via the **FFmpeg Concat Filter**:
-  ```bash
-  ffmpeg -y -i shot_01.mp4 -i shot_02.mp4 -i shot_03.mp4 -i shot_04.mp4 \
-    -filter_complex "[0:v][0:a][1:v][1:a][2:v][2:a][3:v][3:a]concat=n=4:v=1:a=1[v][a]" \
-    -map "[v]" -map "[a]" -c:v libx264 -preset ultrafast -crf 17 -c:a aac raw_master.mp4
-  ```
-  Decodes raw frames and re-indexes all presentation timestamps (PTS) into a unified timebase, guaranteeing 100% continuous, fluid video playback across all shots.
+## 9. Multi-Platform CDP Uploader Contract, Batch Loop & Archival
 
----
-
-## 9. Multi-Platform Publishing, CDP Hygiene & Continuous Batch Loop
-
-### 9.1. Publishing Sequence & Posture
+### 9.1. Supported Uploaders & Invocation
 ```bash
-# Upload and schedule on YouTube Studio (Unlisted / Scheduled)
-./videogen upload storyboards/<project>.json
+# YouTube Studio (fail-closed channel ID verification; direct upload defaults to unlisted unless youtube.visibility or --schedule is set; run/loop default to private)
+./videogen upload storyboards/<project>.json [--channel <id_or_alias>] [--schedule "DD/MM/YYYY HH:mm"]
 
-# Upload and schedule on Meta Business Suite (Facebook Reels)
-./videogen facebook storyboards/<project>.json
+# Meta Business Suite (Facebook Reels)
+./videogen facebook storyboards/<project>.json [--draft] [--schedule "DD/MM/YYYY HH:mm"]
 
-# Save as Facebook Draft for review
-./videogen facebook storyboards/<project>.json --draft
+# TikTok Studio
+./videogen tiktok storyboards/<project>.json [thumbnail.jpg] ["caption"] [--schedule "DD/MM/YYYY HH:mm"]
 ```
-- **Order:** Always schedule **YouTube Studio first**, then **Meta Business Suite**. Skip TikTok unless explicitly enabled.
 
-### 9.2. CDP Navigation & Dialog Hygiene
-- Upload pages maintain dirty form state. Automated navigation triggers native Chrome `beforeunload` dialogs ("Leave site?") or platform modals.
-- The automation listens to `Page.javascriptDialogOpening` and immediately calls `Page.handleJavaScriptDialog({ accept: true })` or clicks the platform Confirm/Leave button.
-- If a flow appears stalled, capture a screenshot via CDP (`Page.captureScreenshot`) for visual diagnosis rather than timing out.
-- **YouTube Prechecks Warning Dialog Auto-Bypass:** When publishing videos rapidly, YouTube Studio's preliminary content checks may still be running when the Save/Publish button (`#done-button`) is clicked. This triggers the modal `ytcp-prechecks-warning-dialog` ("Chúng tôi vẫn đang kiểm tra nội dung của bạn" / "We are still checking your content"). The automation in `engine/youtube_uploader.js` automatically waits 3.5s after clicking `#done-button` and clicks `#secondary-action-button` ("Vẫn xuất bản" / "Publish anyway") to prevent the video from being stalled in Draft state.
+### 9.2. Strict YouTube Channel Routing & Fail-Closed Lock
+- Navigating to bare `https://studio.youtube.com` can redirect to a Google account's default personal channel instead of the target brand channel.
+- **Contract (`engine/config.js` & `engine/youtube_uploader.js`):**
+  1. Target channels are specified via storyboard (`youtube.channel` / `youtube.channel_id` / top-level `channel`) or CLI (`--channel <id_or_alias>`), and aliases are resolved via private `.env` `YOUTUBE_CHANNELS_JSON='{"alias":"UC..."}'` in `engine/config.js` (`resolveChannelUrl`).
+  2. The uploader navigates explicitly to `https://studio.youtube.com/channel/${channelId}` and verifies `curUrl.includes(targetCid)` before opening the upload modal.
+  3. **Fail-Closed:** If the browser URL does not match `targetCid` after navigation, the uploader aborts with an error rather than uploading to the wrong channel.
+  4. **Positive Completion Verification:** Both YouTube and Facebook uploaders require positive post-publish confirmation (`finalUrl` + `videoId` on YouTube; `confirmed: true` on Facebook) before reporting success.
 
-### 9.3. Continuous Batch Production Loop (`./videogen loop`)
-Run fully automated, continuous batch video production across multiple storyboards:
+### 9.3. CDP Navigation, Dialog Hygiene & Prechecks Bypass
+- **Dirty-State Dialogs:** Uploaders listen for `Page.javascriptDialogOpening` and accept `beforeunload` confirmation prompts when navigating away from dirty upload forms.
+- **Diagnostic Screenshots:** Unexpected modals trigger `captureDiagnosticScreenshot` (CDP `Page.captureScreenshot` with `chrome-devtools-axi` fallback, respecting `CHROME_DEVTOOLS_AXI_SESSION`).
+- **YouTube Prechecks Warning Auto-Bypass:** After clicking `#done-button`, `engine/youtube_uploader.js` waits for `ytcp-prechecks-warning-dialog` (shown when preliminary checks are still running) and clicks `#secondary-action-button` ("Publish anyway") so uploads do not stall in Draft state.
+- **Daily Upload Quota:** New YouTube channels may hit daily upload limits; when encountered, schedule remaining uploads after the 24-hour quota reset or enable Advanced Features verification in YouTube Studio.
+
+### 9.4. Continuous Batch Production Loop (`./videogen loop`)
 ```bash
-# Process specific storyboard files in sequence
-./videogen loop storyboards/short_01.json storyboards/short_02.json
+# Process specific storyboards sequentially
+./videogen loop storyboards/proj_01.json storyboards/proj_02.json
 
 # Process all storyboards in storyboards/*.json
 ./videogen loop
-```
 
----
-
-### 9.4. Strict YouTube Channel Routing & Lock Guard
-- **The Channel Drift Problem:** Navigating to `https://studio.youtube.com` without an explicit channel ID causes Google to automatically redirect to the Google Account's primary default/personal channel rather than the intended brand channel.
-- **Strict Channel Lock Architecture:**
-  1. `engine/config.js` always maps channel aliases to explicit studio URLs: `https://studio.youtube.com/channel/${channelId}`.
-  2. `engine/youtube_uploader.js` verifies `curUrl.includes(targetCid)` before triggering the upload modal. If the browser is on a different channel, it actively navigates to the target channel URL.
-  3. **Fail-Closed Assertion:** If the current URL fails to match `targetCid` after navigation, the uploader immediately throws a critical error and aborts the upload, preventing any video from leaking onto the wrong channel.
-  4. In multi-channel environments, specify the target channel via `--channel <name_or_id>` or set `DEFAULT_CHANNEL_NAME` / `YOUTUBE_CHANNEL_ID` in `.env`.
-
-# Draft mode / no-upload
-./videogen loop --draft
+# Production-only (render + voice + assemble, skip publishing)
 ./videogen loop --no-upload
-```
 
-### 9.4. Post-Production Archival & Storage Policy
-Configure external archive destinations in `.env`:
-```bash
-DEST_ORIGINAL=/mnt/d/YourPath/File video original
-DEST_FINAL=/mnt/d/YourPath/File video after edit
+# Save uploads as drafts
+./videogen loop --draft
 ```
-Then run:
+Batch execution reports `success: false` if any requested publication step fails, and marks items `productionOnly: true` when `--no-upload` is specified.
+
+### 9.5. Post-Production Archival & Workspace Hygiene (`./videogen archive`)
+Configure external archive destinations in your local `.env`:
+```bash
+DEST_ORIGINAL=/path/to/archive/original
+DEST_FINAL=/path/to/archive/final
+```
+Run:
 ```bash
 ./videogen archive storyboards/<project>.json
 ```
-Migrates raw clips, voice files, and storyboard backups to external storage and purges temporary working directories (`renders/`, `audio/`, `output/`).
-
-### 9.5. Mobile Dispatch Notification Bridge (Zalo Bot)
-For instant notification upon video completion or schedule verification:
-```bash
-~/.local/bin/zalo-notify "🎬 [VideoGen] Video đã được xuất bản và lên lịch thành công: https://youtu.be/..."
-```
-Delivers notifications directly to the operator's mobile Zalo via the local OpenClaw gateway.
-
-
-
+Migrates raw clips, synthesized voiceovers, storyboard backups, and final master videos to external storage and cleans temporary local directories (`renders/`, `audio/`, `output/`).
