@@ -93,7 +93,7 @@ Before rendering video clips from Google Flow, select the target download resolu
 1. **1080p Full HD (`./videogen render <sb>` — default):** Triggers Google Cloud AI Super-Resolution after clip generation (~8.4 Mbps, 1920×1080). Automatically falls back to 720p direct CDN if Jev detects a cloud upscale error.
 2. **720p Direct CDN (`./videogen render <sb> --720p`):** Downloads directly from Google's signed CDN (~0.8s per clip, zero cloud upscale queue dependency). Recommended for drafts and fast iteration.
 
-You can also set `project.resolution` (or top-level `resolution`) in the storyboard JSON or `VIDEOGEN_RESOLUTION` in `.env`; CLI `--720p` always takes precedence.
+You can also set top-level `resolution` or `project.resolution` in the storyboard JSON (CLI `--720p` always takes precedence; `VIDEOGEN_RESOLUTION` in `.env` applies only when `engine/flow.js` is called without an explicit `resolution` option).
 
 ---
 
@@ -276,7 +276,7 @@ AUDIO: SFX ONLY. [Synchronized diegetic sound effects across beats]. NO MUSIC.
 
 ### 8.4. Vertical 9:16 Shorts Extraction (`./videogen shorts`)
 Extracts vertical highlight clips from a 16:9 master video (`engine/shorts.js`):
-- **Cinematic Blur Canvas (1080×1920):** Blurred full-bleed background (`boxblur=25:5`), centered 16:9 foreground (`1080×608`) with accent separators, optional top title/badge and bottom CTA overlays, kinetic micro-chunked ASS subtitles, and a clean `0.25s` audio outro fade (`afade=t=out`).
+- **Cinematic Blur Canvas (1080×1920):** Blurred full-bleed background (`boxblur=luma_radius=35:luma_power=3`), centered 16:9 foreground (`1080×608`) with accent separators, and ASS overlays for top badge/hook titles and bottom CTA banners.
 
 ### 8.5. Thumbnail Generation Hygiene (`./videogen thumb`)
 - Generates 16:9 candidate thumbnails via Google Flow Image Mode (`engine/thumbnail.js`) and upscales outputs to 1080p.
@@ -301,7 +301,7 @@ Extracts vertical highlight clips from a 16:9 master video (`engine/shorts.js`):
 ### 9.2. Strict YouTube Channel Routing & Fail-Closed Lock
 - Navigating to bare `https://studio.youtube.com` can redirect to a Google account's default personal channel instead of the target brand channel.
 - **Contract (`engine/config.js` & `engine/youtube_uploader.js`):**
-  1. Target channel aliases are resolved exclusively from private `.env` variables (`YOUTUBE_CHANNEL_ID`, `YOUTUBE_CHANNELS_JSON='{"alias":"UC..."}'`, `DEFAULT_CHANNEL_NAME`) or CLI `--channel <id_or_alias>`.
+  1. Target channels are specified via storyboard (`youtube.channel` / `youtube.channel_id` / top-level `channel`) or CLI (`--channel <id_or_alias>`), and aliases are resolved via private `.env` `YOUTUBE_CHANNELS_JSON='{"alias":"UC..."}'` in `engine/config.js` (`resolveChannelUrl`).
   2. The uploader navigates explicitly to `https://studio.youtube.com/channel/${channelId}` and verifies `curUrl.includes(targetCid)` before opening the upload modal.
   3. **Fail-Closed:** If the browser URL does not match `targetCid` after navigation, the uploader aborts with an error rather than uploading to the wrong channel.
   4. **Positive Completion Verification:** Both YouTube and Facebook uploaders require positive post-publish confirmation (`finalUrl` + `videoId` on YouTube; `confirmed: true` on Facebook) before reporting success.
