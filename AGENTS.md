@@ -19,7 +19,7 @@ Self-contained engineering and operational instructions for coding agents workin
   Every video format is declared purely through 6 orthogonal parameter dimensions in storyboard JSON:
   1. **Geometry:** `aspect_ratio` (`9:16`, `16:9`, `1:1`, `4:5`) & `resolution` (`1080p` Cloud Super-Res vs. `720p` Direct CDN).
   2. **Timeline:** `shots_count` × `duration_per_shot_sec` (4s, 6s, 8s, 10s) for video clips, or variable per-cut durations for static image-cut sequences.
-  3. **Voice & Calibration:** `provider` (`vieneu`, `f5-tts`, `elevenlabs`), private `profile` from `assets/voice_profiles.json`, `target_density_wps`, and engine parameters (`temperature`, `watermark`, `speed`, `studio_eq`).
+  3. **Voice & Calibration:** `provider` (`vieneu`, `f5-tts`, `elevenlabs`), provider-specific voice config (`assets/voice_profiles.json` for `vieneu`, storyboard `voice.ref_audio`/`ref_text` or direct-CLI env vars for `f5-tts`, inline `storyboard.voice_profiles` for `elevenlabs`), `target_density_wps`, and engine parameters (`temperature`, `watermark`, `speed`, `studio_eq`).
   4. **Visuals & Guardrails:** `engine` / `model` (`Omni 1.1 Flash`, `Veo 3.1`, `flow_video`, `nano_banana_pro`), optional `@Character` ingredient chips (`flow_mode: "ingredients"`), and prompt cleanliness guardrails.
   5. **Subtitles & Typography:** `hardsub` (`true` vs. `false`) and presets (`clean`, `bouncy_neon`, `dual_zone_cinema`), or data-driven HyperFrames overlays via `./videogen podcast-short`.
   6. **Audio Mixing Bus:** 3-channel independent gain matrix (`voice_volume`, `sfx_volume`, `bgm_path`, `bgm_volume`; set `bgm_volume: 0` to omit BGM).
@@ -46,7 +46,7 @@ VideoGen/
 │   ├── tts.js                # Multi-engine TTS coordinator (VieNeu, F5-TTS, ElevenLabs CDP)
 │   ├── vieneu_engine.py      # Local VieNeu-TTS v3 Turbo neural engine (48 kHz)
 │   ├── f5_engine.py          # Local F5-TTS zero-shot voice cloning engine
-│   ├── voice_profiles.example.json # Placeholder fallback profile schema for local TTS
+│   ├── voice_profiles.example.json # Runtime stock fallback profile map for VieNeu-TTS
 │   ├── thumbnail.js          # Google Flow image-mode 16:9 thumbnail generator & 1080p scaler
 │   ├── subtitles.js          # Subtitle generator (Dual-Zone ASS & Kinetic Shorts ASS)
 │   ├── compositor.js         # FFmpeg Concat Filter, static-cut ffconcat, silent-cinema & mixing
@@ -109,15 +109,16 @@ node videogen bridge [status]
    - Verify WPS density, negative prompt hygiene, `@Character` chip assignments, and test targeted single-shot iterations (`./videogen render <sb> <shot_id> --force`) prior to full batch runs.
 
 ### 3.3. Multi-Engine TTS Technical Protocols
-Configured via `voice.provider` (`vieneu`, `f5-tts`, `elevenlabs`) with private profiles loaded from gitignored `assets/voice_profiles.json`:
+Configured via `voice.provider` (`vieneu`, `f5-tts`, `elevenlabs`), each reading its own configuration source:
 1. **Local VieNeu-TTS (`vieneu` — `engine/vieneu_engine.py`):**
    - 48 kHz local neural synthesis. Recommended tuning: `temperature: 0.4`–`0.5` for crisp articulation, `apply_watermark: false` to avoid sibilant artifacts.
-   - Resolution priority: `assets/voice_profiles.json` → `engine/voice_profiles.json` → `engine/voice_profiles.example.json` (keep `engine/voice_profiles.example.json` placeholder-only and valid JSON).
+   - Profile resolution priority (only `vieneu` reads `assets/voice_profiles.json`): `assets/voice_profiles.json` → `engine/voice_profiles.json` → `engine/voice_profiles.example.json` (keep `engine/voice_profiles.example.json` valid JSON with runtime-safe stock fallback defaults; keep placeholder-only templates in `examples/voice_profiles.example.json`).
 2. **Local F5-TTS (`f5-tts` — `engine/f5_engine.py`):**
-   - Zero-shot voice cloning from private reference audio (`assets/voices/YOUR_REF_AUDIO.wav` configured in `assets/voice_profiles.json`, storyboard, or `.env` `F5_REF_AUDIO` / `F5_REF_TEXT`).
+   - Zero-shot voice cloning from private reference audio configured via storyboard `voice.ref_audio` / `voice.ref_text` / `voice.speed` (via `engine/tts.js`) or `F5_REF_AUDIO` / `F5_REF_TEXT` / `F5_SPEED` env vars when invoking `engine/f5_engine.py` directly (does not read `assets/voice_profiles.json`).
    - Supports configurable `speed`, trailing dead-silence trimming with 2-tier padding (`80ms` intra-clause, `220ms` sentence-end, `5ms`/`10ms` micro-fades), optional `assets/pronunciation_dict.json`, and broadcast EQ chain (70 Hz HPF, 250 Hz +1.2 dB, 3.5 kHz +1.5 dB, 10 kHz +2.0 dB).
    - `ffprobe` measures exact generated clip durations to synchronize static-cut timelines.
 3. **Cloud Browser CDP (`elevenlabs` — `engine/tts.js`):**
+   - Reads inline per-speaker voice/slider maps from `storyboard.voice_profiles` (does not read `assets/voice_profiles.json`).
    - Preflights quotas via `quota-axi` (non-blocking fallback when unconfigured).
    - **Anti-Voice-Doubling Guard:** Captures `previousHistoryId` before synthesis and waits for a new matching history item; `engine/compositor.js` enforces an MD5 uniqueness assertion across all voice files and aborts on duplicate hashes.
 
@@ -141,7 +142,7 @@ Configured via `voice.provider` (`vieneu`, `f5-tts`, `elevenlabs`) with private 
 - **Configurable Audio Bus & MD5 Guard:** Independent `voice_volume`, `sfx_volume`, `bgm_path`, `bgm_volume` (`0` omits BGM), isolated per-invocation scratch directories, and mandatory MD5 uniqueness assertions on video and audio inputs.
 
 ### 3.6. Multi-Platform CDP Uploaders (`youtube_uploader.js`, `facebook_uploader.js`, `tiktok_uploader.js`)
-- **Fail-Closed Channel Lock:** `engine/youtube_uploader.js` navigates explicitly to `https://studio.youtube.com/channel/${targetCid}` and aborts if `curUrl` does not match `targetCid`. Visibility defaults safely to `private` unless explicitly overridden.
+- **Fail-Closed Channel Lock & Visibility Defaults:** `engine/youtube_uploader.js` navigates explicitly to `https://studio.youtube.com/channel/${targetCid}` and aborts if `curUrl` does not match `targetCid`. Direct `./videogen upload`, `engine/youtube.js`, and `engine/youtube_uploader.js` default visibility to `unlisted` unless `youtube.visibility` or `--schedule` is set, whereas `./videogen run` and `./videogen loop` (`engine/pipeline_loop.js`) default to `private`.
 - **Positive Confirmation:** Uploaders must verify positive completion signals (`finalUrl` + `videoId` on YouTube; `confirmed: true` on Facebook) before reporting success; `engine/pipeline_loop.js` propagates upload failures into batch results (`success: false`).
 - **Navigation & Dialog Hygiene:** Listen for `Page.javascriptDialogOpening` to accept `beforeunload` prompts, auto-bypass `ytcp-prechecks-warning-dialog` (`#secondary-action-button`) after clicking `#done-button`, and capture diagnostic screenshots via `captureDiagnosticScreenshot` on unexpected UI states.
 

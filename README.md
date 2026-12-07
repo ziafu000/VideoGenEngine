@@ -97,8 +97,8 @@ VideoGenEngine is architected with a **100% hard boundary** between the open-sou
    - **Custom Formats:** Copy `examples/storyboards/universal_template.json` or `examples/storyboards/template_short_9x16.json` into `storyboards/` and fill in your own workspace parameters and visual style.
 4. 🎙️ **Multi-Engine Audio Architecture (`vieneu`, `f5-tts`, `elevenlabs`):**
    - **Local Neural TTS (`vieneu` — `engine/vieneu_engine.py`):** 48 kHz local neural synthesis with configurable sampling temperature (`0.4`–`0.5` recommended for crisp articulation), optional watermark toggle (`apply_watermark: false`), and private profiles loaded from gitignored `assets/voice_profiles.json`.
-   - **Local Zero-Shot Voice Cloning (`f5-tts` — `engine/f5_engine.py`):** Offline CUDA zero-shot voice cloning using your private reference audio (`assets/voices/YOUR_REF_AUDIO.wav`), configurable playback speed, automatic trailing dead-silence trimming with 2-tier clause/sentence padding, optional pronunciation dictionary (`assets/pronunciation_dict.json`), broadcast EQ chain, and exact `ffprobe` duration measurement for audio-visual sync.
-   - **Browser CDP Synthesis (`elevenlabs` — `engine/tts.js`):** Automated voice/slider calibration (Stability, Similarity, Style, Speed) with `quota-axi` preflight and `previousHistoryId` polling.
+   - **Local Zero-Shot Voice Cloning (`f5-tts` — `engine/f5_engine.py`):** Offline CUDA zero-shot voice cloning using your private reference audio configured via storyboard `voice.ref_audio` / `voice.ref_text` (or `F5_REF_AUDIO` / `F5_REF_TEXT` env vars when invoking `engine/f5_engine.py` directly; does not read `assets/voice_profiles.json`), configurable playback speed, automatic trailing dead-silence trimming with 2-tier clause/sentence padding, optional pronunciation dictionary (`assets/pronunciation_dict.json`), broadcast EQ chain, and exact `ffprobe` duration measurement for audio-visual sync.
+   - **Browser CDP Synthesis (`elevenlabs` — `engine/tts.js`):** Reads inline `storyboard.voice_profiles` for automated voice/slider calibration (Stability, Similarity, Style, Speed) with `quota-axi` preflight and `previousHistoryId` polling (does not read `assets/voice_profiles.json`).
    - **Strict Anti-Voice-Doubling Guard:** Mandatory MD5 checksum verification across all audio and video clips in `engine/compositor.js` halts assembly immediately if any duplicate media is detected.
    - **Configurable 3-Channel Audio Bus:** Independent `voice_volume`, `sfx_volume`, and `bgm_volume` (set `bgm_volume: 0` to omit background music completely). Prompts enforce `AUDIO: SFX ONLY` so Flow supplies clean diegetic sound effects without voice clashes.
 5. 🔤 **Dual-Zone & Kinetic Subtitle Engine (`.ass` via `libass`):**
@@ -144,7 +144,7 @@ VideoGenEngine is architected with a **100% hard boundary** between the open-sou
 │  4. VOICEOVER SYNTHESIS (`engine/tts.js`, `vieneu_engine.py`, `f5_engine.py`)
 │     ├── Local neural TTS (`vieneu` 48 kHz / `f5-tts` zero-shot clone)  │
 │     ├── Cloud browser CDP (`elevenlabs` + `quota-axi` preflight)       │
-│     └── Profiles loaded from private `assets/voice_profiles.json`      │
+│     └── Config: `assets/voice_profiles.json` (vieneu), storyboard/env  │
 │                                                                        │
 │  5. SUBTITLES & OVERLAYS (`engine/subtitles.js`, `podcast_hyperframes/`)│
 │     ├── Kinetic Shorts ASS, Dual-Zone Cinema ASS, or Clean Footage     │
@@ -194,7 +194,7 @@ npm run prepare
 # Optional: Link CLI globally
 npm link
 
-# Initialize private local environment & voice profile config (gitignored)
+# Initialize private local environment & VieNeu-TTS voice profile config (gitignored)
 cp .env.example .env
 mkdir -p storyboards assets/voices renders audio output
 cp examples/voice_profiles.example.json assets/voice_profiles.json
@@ -226,14 +226,14 @@ Or launch Chrome manually with `--remote-debugging-port=9222 --user-data-dir="<A
 | `./videogen explainer <transcript.txt \| "text">` | **Clause Storyboard Builder** | Segments a transcript into timed visual clauses, assigns visual strategies (`LITERAL`, `METAPHOR`, `TITLE_CARD`, `SPLIT_SCREEN`, `POSE_CHURN`), and builds a static-cut storyboard JSON. |
 | `./videogen character <sb> [--force]` | **Character Assets** | Automates character creation on Google Flow's `/character` route from `storyboard.characters`. Skips exact-name matches unless `--force` is set. |
 | `./videogen render <sb> [shots...] [--720p] [--force]` | **Render Visuals** | Controls Google Flow: locks settings (Video / Ingredients / Image mode), attaches exact `@Character` chips, submits prompts, and downloads 1080p (or `--720p`). Skips `ffprobe`-valid clips unless `--force` is set. |
-| `./videogen voice <sb> [shots...]` | **Voiceover** | Synthesizes narration via `vieneu`, `f5-tts`, or `elevenlabs` CDP using profiles from private `assets/voice_profiles.json`. |
+| `./videogen voice <sb> [shots...]` | **Voiceover** | Synthesizes narration via `vieneu` (`assets/voice_profiles.json`), `f5-tts` (storyboard `voice.ref_audio`/`ref_text` or direct-CLI env vars), or `elevenlabs` CDP (inline `storyboard.voice_profiles`). |
 | `./videogen subs <sb>` | **Subtitles** | Generates Dual-Zone ASS or Kinetic Shorts ASS subtitles. |
 | `./videogen assemble <sb>` | **Compositor** | Stitches video clips (single-pass Concat Filter) or static cuts (`ffconcat`), mixes audio tracks, burns optional hardsubs, or runs silent-cinema mode (`xfade` + Unicode/logo cards). |
 | `./videogen verify <video> [ts...]` | **Visual QA** | Extracts high-resolution keyframes at specified timestamps for visual verification. |
 | `./videogen shorts <sb> [video]` | **Shorts Extraction** | Extracts 9:16 vertical highlight clips from a 16:9 master using cinematic blur framing and kinetic subtitles. |
 | `./videogen thumb <sb> [prompt]` | **Thumbnails** | Generates 16:9 thumbnails via Google Flow image mode and upscales to 1080p. |
 | `./videogen archive <sb>` | **Archival** | Migrates raw clips, audio, and final video to external paths (`DEST_ORIGINAL`, `DEST_FINAL`) and purges temp folders. |
-| `./videogen upload <sb> [--channel <id_or_alias>] [--schedule "DD/MM/YYYY HH:mm"]` | **YouTube Studio** | Uploads/schedules master video via CDP with fail-closed channel ID verification and prechecks warning bypass. |
+| `./videogen upload <sb> [--channel <id_or_alias>] [--schedule "DD/MM/YYYY HH:mm"]` | **YouTube Studio** | Uploads/schedules master video via CDP with fail-closed channel ID verification and prechecks warning bypass (defaults to `unlisted`; `run`/`loop` default to `private`). |
 | `./videogen facebook <sb> [video] [--draft] [--schedule "DD/MM/YYYY HH:mm"]` | **Facebook Reels** | Uploads/schedules 9:16 video to Meta Business Suite via CDP (`--draft` saves for review). |
 | `./videogen tiktok <sb \| video.mp4> [thumb.jpg] ["caption"] [--schedule "DD/MM/YYYY HH:mm"]` | **TikTok Studio** | Uploads/schedules 9:16 video to TikTok Studio via CDP. |
 | `./videogen podcast-short <clip_spec.json> [--style=both\|clean\|motion] [--voice=original\|dub] [--out-dir=dir]` | **9:16 Clip & Motion Overlay** | Cuts a 1080×1920 clip using framing crops and renders a clean ASS variant and/or a HyperFrames motion-overlay variant driven purely by `spec.scenes`. |
@@ -330,7 +330,7 @@ VideoGen/
 │   ├── tts.js                # Multi-engine TTS coordinator (VieNeu, F5-TTS, ElevenLabs CDP)
 │   ├── vieneu_engine.py      # Local VieNeu-TTS v3 Turbo engine (48 kHz)
 │   ├── f5_engine.py          # Local F5-TTS zero-shot voice cloning engine
-│   ├── voice_profiles.example.json # Placeholder fallback profile schema for local TTS
+│   ├── voice_profiles.example.json # Runtime stock fallback profile map for VieNeu-TTS
 │   ├── thumbnail.js          # Google Flow image-mode 16:9 thumbnail generator & 1080p scaler
 │   ├── subtitles.js          # Dual-Zone ASS & Kinetic Shorts ASS subtitle generator
 │   ├── compositor.js         # FFmpeg Concat Filter, static-cut `ffconcat`, silent-cinema & mixing

@@ -99,7 +99,7 @@ Mọi prompt gửi lên Flow BẮT BUỘC kết thúc bằng chỉ thị âm tha
   3. Video clip xuất xưởng luôn là footage sạch sẽ (clean footage) chuẩn 1080p sẵn sàng để hậu kỳ hoặc burn phụ đề ASS.
 
 ### 5.2. Hệ Thống TTS Độc Lập: Nguồn Lời Thoại Duy Nhất (Single Source of Dialogue)
-Toàn bộ lời thoại nhân vật, lời bình thuyết minh và thông báo hệ thống được tạo hoàn toàn bởi tầng TTS đã cấu hình trong storyboard (`vieneu`, `f5-tts`, hoặc `elevenlabs`) với cấu hình giọng riêng tư trong `assets/voice_profiles.json`:
+Toàn bộ lời thoại nhân vật, lời bình thuyết minh và thông báo hệ thống được tạo hoàn toàn bởi tầng TTS đã cấu hình trong storyboard (`vieneu` đọc profile từ `assets/voice_profiles.json`, `f5-tts` đọc `voice.ref_audio`/`ref_text` trong storyboard hoặc biến môi trường `F5_REF_AUDIO`/`F5_REF_TEXT` khi gọi trực tiếp `engine/f5_engine.py`, và `elevenlabs` đọc bản đồ `voice_profiles` khai báo trực tiếp trong storyboard):
 - **Mẫu cấu hình vai diễn (Voice Cast Placeholders):**
   - `Protagonist`: Voice **`YOUR_PROTAGONIST_VOICE_ID`** (Speed 1.0x, Stability 50%, Similarity 75%)
   - `Counterpart`: Voice **`YOUR_COUNTERPART_VOICE_ID`** (Speed 1.0x, Stability 50%, Similarity 75%)

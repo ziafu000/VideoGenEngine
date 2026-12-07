@@ -15,18 +15,18 @@ Technical reference for the **VideoGenEngine** open-source video production back
 - **Audio Separation:** Prompts instruct Flow to produce pure diegetic sound effects (`AUDIO: SFX ONLY`) with zero speech or burned-in text.
 
 ### 1.2. Multi-Engine Voiceover Architecture
-VideoGenEngine supports three interchangeable TTS engines configured via `voice.provider` (or `tts_provider`) in storyboard JSON. All custom voice presets, clone references, and calibration profiles are stored privately in gitignored `assets/voice_profiles.json` (copied from `examples/voice_profiles.example.json`):
+VideoGenEngine supports three interchangeable TTS engines configured via `voice.provider` (or `tts_provider`) in storyboard JSON. Each provider reads its voice configuration from its own runtime source (private voice assets and storyboards remain in gitignored `assets/` and `storyboards/`):
 
 - **Mode A — Local Neural TTS (`vieneu`, `engine/vieneu_engine.py`):**
   - Synthesizes **48 kHz** audio locally on GPU/CPU with zero API cost.
   - **Sampling Temperature:** Lowering `temperature` to `0.4`–`0.5` (from the higher default) sharpens consonant articulation and steadies cadence.
   - **Watermark Toggle:** Setting `apply_watermark: false` removes high-frequency sibilant artifacts.
   - **Pronunciation & Phonetics:** Custom phonetic overrides for loanwords, abbreviations, or technical terms can be supplied in your private script or pronunciation dictionary.
-  - **Profile Resolution Order:** `assets/voice_profiles.json` (private, gitignored) → `engine/voice_profiles.json` (private, gitignored) → `engine/voice_profiles.example.json` (placeholder fallback).
+  - **Profile Resolution Order (VieNeu only):** `assets/voice_profiles.json` (private, gitignored) → `engine/voice_profiles.json` (private, gitignored) → `engine/voice_profiles.example.json` (runtime stock fallback).
 
 - **Mode B — Local Zero-Shot Voice Cloning (`f5-tts`, `engine/f5_engine.py`):**
   - Powered by F5-TTS DiT + Vocos 24 kHz vocoder running offline on local CUDA GPU (zero API cost).
-  - **Reference Audio & Transcript:** Configured via `assets/voice_profiles.json`, storyboard `voice.ref_audio` / `voice.ref_text`, or `.env` overrides (`F5_REF_AUDIO=assets/voices/YOUR_REF_AUDIO.wav`, `F5_REF_TEXT="..."`).
+  - **Reference Audio & Transcript:** Configured via storyboard `voice.ref_audio` / `voice.ref_text` / `voice.speed` when run through `engine/tts.js` (`./videogen voice`), or via `F5_REF_AUDIO` / `F5_REF_TEXT` / `F5_SPEED` environment variables when invoking `engine/f5_engine.py` directly (`f5-tts` does not read `assets/voice_profiles.json`).
   - **Speed & Trailing Dead-Silence Trimming:** Supports configurable playback speed (`speed` parameter) and 2-tier natural pause padding after silence trimming:
     - Intra-sentence clause padding: **0.08s (80ms)**.
     - Sentence-end breath pause: **0.22s (220ms)**.
@@ -36,7 +36,7 @@ VideoGenEngine supports three interchangeable TTS engines configured via `voice.
   - **Exact Audio Duration Measurement:** `engine/explainer.js` and `engine/tts.js` probe generated audio clips with `ffprobe` to synchronize visual cut durations to the millisecond.
 
 - **Mode C — Cloud Browser CDP (`elevenlabs`, `engine/tts.js`):**
-  - Operates directly on an authenticated ElevenLabs Text-to-Speech browser tab with automated slider calibration (`stability`, `similarity`, `style`, `speed`) and non-blocking `quota-axi` preflight telemetry.
+  - Operates directly on an authenticated ElevenLabs Text-to-Speech browser tab, reading inline per-speaker calibration maps (`voice`, `stability`, `similarity`, `style`, `speed`) from `storyboard.voice_profiles` (does not read `assets/voice_profiles.json`), with non-blocking `quota-axi` preflight telemetry.
   - **Anti-Voice-Doubling Guard:** Guards against History API indexing latency by recording `previousHistoryId` before generation and waiting for a new matching history item before downloading. `engine/compositor.js` additionally enforces a strict MD5 uniqueness assertion across all voice files and halts assembly on any duplicate hash.
 
 ### 1.3. Post-Production & Audio Mixing (FFmpeg / HyperFrames)
@@ -151,10 +151,10 @@ Every production is driven by a single declarative JSON storyboard inside your p
 | `flow_mode` | Optional `"ingredients"` to enable Video → Ingredients mode with exact `@Character` chip matching |
 | `characters[]` | Optional character asset specs (`name`, `portrait_prompt`, `body_prompt`, `description`, `reference_character`) created via `./videogen character` |
 | `mode` / `tts` | Set `mode: "cinema_silent"` or `tts: false` to skip TTS and assemble with `xfade_duration`, SFX/BGM mix, and Unicode/logo `title_card` / `closing_card` overlays |
-| `voice` / `voice_profiles` | Provider (`vieneu`, `f5-tts`, `elevenlabs`), profile alias, speed/temperature/EQ settings, or per-speaker slider maps |
+| `voice` / `voice_profiles` | Provider (`vieneu`, `f5-tts`, `elevenlabs`); `vieneu` reads `voice.profile` from `assets/voice_profiles.json`, `f5-tts` reads `voice.ref_audio`/`ref_text`/`speed`/`studio_eq`, and `elevenlabs` reads inline `voice_profiles` per-speaker slider maps |
 | `subtitles` / `hardsub` | `hardsub: false` for clean footage, or `hardsub: true` with `bouncy_neon` / `dual_zone_cinema` presets |
 | `audio_mix` | Independent bus gains (`voice_volume`, `sfx_volume`, `bgm_path`, `bgm_volume`); set `bgm_volume: 0` to disable BGM |
-| `youtube` / `facebook` | Target channel alias/ID (`youtube.channel`), title, description, caption, visibility (`private` default), and schedule (`DD/MM/YYYY HH:mm`) |
+| `youtube` / `facebook` | Target channel alias/ID (`youtube.channel`), title, description, caption, visibility (defaults to `unlisted` in direct `./videogen upload`, `private` in `./videogen run` / `./videogen loop`), and schedule (`DD/MM/YYYY HH:mm`) |
 | `shots[]` | Ordered shot definitions (`id`, `duration`, `characters`, `dialogue_tier`, `voice`, `prompt` / `flow_prompt` / `image_prompt`, `strategy`, `palette`) |
 
 ---
@@ -239,7 +239,7 @@ Every video format is composed from 6 orthogonal parameter dimensions in storybo
 
 1. **Geometry:** `aspect_ratio` (`"9:16"`, `"16:9"`, `"1:1"`, `"4:5"`) and `resolution` (`"1080p"` or `"720p"`).
 2. **Timeline:** `shots_count` × `duration_per_shot_sec` for video clips, or variable per-cut durations (`duration`) for static image-cut sequences (supporting rapid opening hooks, standard narrative cuts, and longer diagram/detail holds).
-3. **Voice & Calibration:** `provider` (`"vieneu"`, `"f5-tts"`, `"elevenlabs"`), `profile` (resolved from private `assets/voice_profiles.json`), `target_density_wps`, and engine settings (`temperature`, `watermark`, `speed`, `studio_eq`).
+3. **Voice & Calibration:** `provider` (`"vieneu"`, `"f5-tts"`, `"elevenlabs"`), provider-specific voice config (`profile` from private `assets/voice_profiles.json` for `vieneu`; storyboard `voice.ref_audio`/`ref_text` or direct-CLI env vars for `f5-tts`; inline `storyboard.voice_profiles` for `elevenlabs`), `target_density_wps`, and engine settings (`temperature`, `watermark`, `speed`, `studio_eq`).
 4. **Visuals & Guardrails:** `engine` (`"flow_video"` / `"omni_flash"` / `"veo"` vs `"nano_banana_pro"`), optional `@Character` chips, and mandatory clean-footage negative guardrails.
 5. **Subtitles & Typography:** `hardsub: false` (`clean`), `bouncy_neon` (micro-chunked kinetic Shorts ASS), or `dual_zone_cinema` (Tier A bottom dialogue 34px + Tier B top HUD 28px).
 6. **Audio Mixing Bus:** `voice_volume` (default `1.0`), `sfx_volume` (default `0.20`–`0.25`), `bgm_path` (private asset in `assets/`), and `bgm_volume` (`0.12`–`0.15` with automatic fade-out, or `0` to omit BGM completely).
@@ -288,7 +288,7 @@ Extracts vertical highlight clips from a 16:9 master video (`engine/shorts.js`):
 
 ### 9.1. Supported Uploaders & Invocation
 ```bash
-# YouTube Studio (fail-closed channel ID verification; visibility defaults safely to private)
+# YouTube Studio (fail-closed channel ID verification; direct upload defaults to unlisted unless youtube.visibility or --schedule is set; run/loop default to private)
 ./videogen upload storyboards/<project>.json [--channel <id_or_alias>] [--schedule "DD/MM/YYYY HH:mm"]
 
 # Meta Business Suite (Facebook Reels)
