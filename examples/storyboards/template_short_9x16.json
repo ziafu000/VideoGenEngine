@@ -23,13 +23,11 @@
     "provider": "${TTS_PROVIDER:f5-tts|vieneu|elevenlabs}",
     "profile": "${VOICE_PROFILE_ID}",
     "ref_audio": "assets/voices/YOUR_REF_AUDIO.wav",
+    "ref_text": "${REF_AUDIO_TRANSCRIPT}",
     "speed": 1.0,
+    "studio_eq": true,
     "language": "${LANGUAGE_CODE:en|vi}",
-    "target_density_wps": "${TARGET_WORDS_PER_SECOND}",
-    "settings": {
-      "speed": 1.0,
-      "studio_eq": true
-    }
+    "target_density_wps": "${TARGET_WORDS_PER_SECOND}"
   },
 
   "visuals": {

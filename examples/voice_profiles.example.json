@@ -1,13 +1,12 @@
 {
-  "zero_shot_clone_example": {
-    "provider": "f5-tts",
-    "mode": "clone",
-    "voice": "YOUR_VOICE_ID",
-    "ref_audio": "assets/voices/YOUR_REF_AUDIO.wav",
-    "ref_text": "Transcript of your reference audio sample goes here for zero-shot voice cloning.",
-    "speed": 1.0,
-    "target_rms": 0.1,
-    "description": "Local zero-shot voice cloning template (F5-TTS)"
+  "default": {
+    "provider": "vieneu",
+    "mode": "preset",
+    "voice": "YOUR_VOICE_PRESET",
+    "temperature": 0.4,
+    "apply_watermark": false,
+    "sample_rate": 48000,
+    "description": "Default VieNeu-TTS v3 Turbo preset template (48 kHz)"
   },
   "local_preset_example": {
     "provider": "vieneu",
@@ -18,11 +17,13 @@
     "sample_rate": 48000,
     "description": "Local neural TTS preset template (VieNeu-TTS v3 Turbo, 48 kHz)"
   },
-  "default": {
-    "provider": "f5-tts",
+  "zero_shot_clone_example": {
+    "provider": "vieneu",
     "mode": "clone",
-    "voice": "YOUR_VOICE_ID",
-    "ref_audio": "assets/voices/YOUR_REF_AUDIO.wav",
-    "speed": 1.0
+    "ref_audio": null,
+    "temperature": 0.4,
+    "apply_watermark": false,
+    "sample_rate": 48000,
+    "description": "VieNeu-TTS zero-shot voice cloning template (set ref_audio to your private WAV path; optional region/gender)"
   }
 }
