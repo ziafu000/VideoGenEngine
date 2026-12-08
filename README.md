@@ -236,11 +236,11 @@ Or launch Chrome manually with `--remote-debugging-port=9222 --user-data-dir="<A
 ### 3D Base Reference, Commercial Lookdev, Forma Parametric Assets & Flow Media References (Opt-In)
 For shots that need exact 3D camera blocking, commercial PBR lookdev, or custom geometry before Google Flow stylization, start from `examples/storyboards/template_3d_previz_16x9.json` or `examples/storyboards/template_3d_lookdev_16x9.json`:
 - **Parametric 3D Props (`./videogen asset3d`):** Compiles Forma-Pipe specs into cached `.glb` meshes (`assets/3d/_cache/`) or inline inside `shot.previz.assets[]`.
-- **Headless Blender Previz & Lookdev (`./videogen previz`):** Renders `clay`, `lit`, `wireframe`, or commercial `lookdev` (Cycles `OPTIX`/`CUDA` GPU with safe CPU fallback + `OPENIMAGEDENOISE`, declarative PBR `material` & per-part `part_materials`, `studio_light` RGBA shadow-catcher / `dark_lookdev` / `grid` environments, multi-segment eased camera tracks `[[t_norm, value, easing?], ...]` using start-tagged segment easing where `easing` on point `i` governs `[i -> i+1]` defaulting to `"ease_in_out"`, `part_in`/`build_z` asset reveals, `--still`, `--frames`, `--resume`, strict `#RRGGBB` `backdrop_color` RGB compositing, and structured `grade` hooks) into `renders/<episode>/previz/`.
+- **Headless Blender Previz & Lookdev (`./videogen previz`):** Renders `clay`, `lit`, `wireframe`, or commercial `lookdev` (Cycles `OPTIX`/`CUDA` GPU with safe CPU fallback + `OPENIMAGEDENOISE`, declarative PBR `material` & per-part `part_materials`, `studio_light` RGBA shadow-catcher / `dark_lookdev` / `grid` environments, multi-segment eased camera tracks, `part_in`/`build_z` asset reveals, `--still`, `--frames`, `--resume`, strict `#RRGGBB` `backdrop_color` RGB compositing, and structured `grade` hooks) into `renders/<episode>/previz/`.
 - **Flow Video/Image References (`./videogen render --with-previz`):** Attach local media via `"reference_video": "auto"` / path or typed `"ingredients[]"` (`video` / `image` / `character`), with automatic cache invalidation when local reference files change.
-- **Opt-In 2-Pass Audio Loudness Normalization (`audio_mix.normalize`):** Enable `audio_mix.normalize` (`true` or `{ enabled, target_lufs, true_peak_dbtp, lra }`) in storyboard JSON to run atomic 2-pass FFmpeg `loudnorm` and log `LUFS / dBTP / LRA` telemetry during `./videogen assemble`.
+- **Opt-In 2-Pass Audio Loudness Normalization (`audio_mix.normalize`):** Enable `audio_mix.normalize` (`true` or `{ enabled, target_lufs, true_peak_dbtp, lra }`) in storyboard JSON to run atomic 2-pass FFmpeg `loudnorm` and log `LUFS / dBTP / LRA` telemetry during master assembly (`./videogen assemble`, `run`, and `loop`).
 
-See [WORKFLOW.md §8.6](WORKFLOW.md#86-opt-in-3d-base-reference-engine--forma-parametric-assets-videogen-asset3d-videogen-previz) for full binary discovery, camera presets, primitives, CDP upload mechanics, and cache rules.
+See [WORKFLOW.md §8.6](WORKFLOW.md#86-opt-in-3d-base-reference-engine--forma-parametric-assets-videogen-asset3d-videogen-previz) for full binary discovery, lookdev/track semantics, camera presets, primitives, CDP upload mechanics, and cache rules, and [WORKFLOW.md §8.7](WORKFLOW.md#87-opt-in-2-pass-audio-loudness-normalization-audio_mixnormalize) for 2-pass loudness normalization details.
 
 ### 9:16 Clip & Motion Overlay (`./videogen podcast-short`)
 A parameter-driven compositor turning any source video into a vertical 9:16 clip. Copy `examples/storyboards/podcast_short_template.json` and replace every `YOUR_*` placeholder:
@@ -325,7 +325,7 @@ VideoGen/
 │   ├── bridge.js             # Chrome & WSL2 proxy health verification
 │   ├── cdp_proxy.js          # Loopback/WSL-restricted TCP forwarder (9223 -> 9222)
 │   ├── flow.js               # Google Flow automation (settings lock, chips, media upload, downloads)
-│   ├── previz.js             # Headless Blender 3D Base Reference Engine orchestrator & MD5 cache
+│   ├── previz.js             # Headless Blender 3D Base Reference & Lookdev orchestrator & MD5 cache
 │   ├── blender_templates/    # Headless Blender 4.x Python previz scene/camera renderer
 │   ├── forma.js              # Forma 3D (forma-3d / sculta-3d) parametric .glb asset compiler & cache
 │   ├── explainer.js          # Semantic visual clause segmenter & multi-cut pacing engine
@@ -356,6 +356,7 @@ VideoGen/
 │       ├── universal_template.json     # Universal 6D declarative storyboard template
 │       ├── template_short_9x16.json    # Neutral 9:16 vertical short storyboard template
 │       ├── template_3d_previz_16x9.json # Neutral 16:9 Forma + Blender 3D Previz -> Flow reference template
+│       ├── template_3d_lookdev_16x9.json # Neutral 16:9 Cycles GPU/OIDN Lookdev, PBR, camera tracks & loudnorm template
 │       └── podcast_short_template.json # Placeholder clip spec for ./videogen podcast-short
 ├── skills/                   # Universal Prompt & Scriptwriting Guides
 │   ├── omni-video-prompts.md
@@ -387,7 +388,8 @@ npm test
 - `tests/test_ingredients_and_cinema_mode.js` — Exact `@Character` ingredient matching, Flow `/character` route config, `ffprobe` validation, and silent-cinema assembly.
 - `tests/test_title_card_logo.js` — RGBA PNG logo probing, translucent scrim overlays, and fallback handling in silent-cinema title cards.
 - `tests/test_flow_media_ingredients.js` — Typed Flow `ingredients[]`, `reference_video: "auto"`, cache hash invalidation, bilingual tab matching, and mocked CDP media upload state machine.
-- `tests/test_previz_and_forma.js` — Forma 3D parametric `.glb`/`.png` compilation & MD5 caching, Blender previz config/hashing/discovery, and `doctor.js` optional 3D capability checks.
+- `tests/test_previz_and_forma.js` — Forma 3D parametric `.glb`/`.png` compilation & MD5 caching, Blender previz/lookdev config, GPU/OIDN, eased camera tracks, still/slice/resume, RGB backdrop & color-grade validation, and `doctor.js` optional 3D capability checks.
+- `tests/test_audio_loudness.js` — Opt-in 2-pass FFmpeg `loudnorm` config clamping, stderr JSON parsing, filter argument builders, and synthetic E2E loudness normalization verification.
 
 ---
 
