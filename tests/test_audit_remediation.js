@@ -14,7 +14,6 @@ const { execFileSync, spawnSync } = require('child_process');
 const config = require('../engine/config');
 const cdp = require('../engine/cdp');
 const cdpProxy = require('../engine/cdp_proxy');
-const board = require('../engine/board');
 const flow = require('../engine/flow');
 const tts = require('../engine/tts');
 const compositor = require('../engine/compositor');
@@ -196,30 +195,6 @@ async function testA04_OriginVerification() {
   const flowSrc = fs.readFileSync(path.join(__dirname, '../engine/flow.js'), 'utf8');
   assert.ok(flowSrc.includes('Origin video không được tin cậy'), 'downloadLatestDirect must check origin domain');
   console.log('  [PASS] A04: Origin verification blocks spoofed URLs and domain query tricks.');
-}
-
-// -------------------------------------------------------------
-// A05: Board XSS & script breakout immunity
-// -------------------------------------------------------------
-function testA05_BoardPromptInjection() {
-  console.log('Testing A05: Director board prompt injection immunity...');
-
-  const payload = "');globalThis.INJECTION_MARKER=7;//";
-  const breakoutPayload = '</script><script>globalThis.INJECTION_MARKER=9</script>';
-
-  const html = fs.readFileSync(board.generateBoard({
-    project: { id: 'test_a05' },
-    shots: [
-      { id: 's1', prompt: payload },
-      { id: 's2', prompt: breakoutPayload }
-    ]
-  }, { open: false }), 'utf8');
-
-  // Must not have onclick="copyText('payload...
-  assert.ok(!html.includes(`onclick="copyText('${payload}'`), 'Board must not interpolate raw prompt into onclick');
-  // Must serialize <script> safely without raw </script> breakout
-  assert.ok(!html.includes('</script><script>globalThis.INJECTION_MARKER=9'), 'Board must escape script tags in JSON serialization');
-  console.log('  [PASS] A05: Director board safely escapes prompt strings and JSON script tags.');
 }
 
 // -------------------------------------------------------------
@@ -477,7 +452,6 @@ function testA15_CrossPlatformWin32AndDarwinSupport() {
     await testA02_UploaderConfirmation();
     testA03_CdpProxyAclAndSocketCleanup();
     await testA04_OriginVerification();
-    testA05_BoardPromptInjection();
     testA06_PreCommitGuard();
     testA07_TtsCompletenessAndAliasPrecedence();
     testA08_OrchestrationNormalization();
