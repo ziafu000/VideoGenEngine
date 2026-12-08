@@ -1,0 +1,132 @@
+{
+  "$schema": "https://raw.githubusercontent.com/ziafu000/VideoGenEngine/main/examples/storyboards/schema_v2.json",
+  "project_name": "sample_3d_previz_16x9",
+  "title": "${PROJECT_TITLE_3D_PREVIZ_EXAMPLE}",
+  "version": "2.0",
+  "aspect_ratio": "16:9",
+  "flow_mode": "ingredients",
+  "resolution": "720p",
+  "clip_duration": 6,
+  "mode": "cinema_silent",
+  "tts": false,
+
+  "geometry": {
+    "aspect_ratio": "16:9",
+    "resolution": "720p"
+  },
+
+  "visuals": {
+    "engine": "flow_video",
+    "model": "Omni 1.1 Flash",
+    "style": "${YOUR_TARGET_VISUAL_STYLE}"
+  },
+
+  "previz": {
+    "style": "clay",
+    "fps": 24,
+    "export_keyframes": true,
+    "export_depth": false
+  },
+
+  "audio_mix": {
+    "voice_volume": 0,
+    "sfx_volume": 0.35,
+    "bgm_volume": 0
+  },
+
+  "youtube": {
+    "channel": "${YOUTUBE_CHANNEL_ID_OR_ALIAS}",
+    "title": "${YOUTUBE_TITLE}",
+    "description": "${YOUTUBE_DESCRIPTION}",
+    "visibility": "private"
+  },
+
+  "shots": [
+    {
+      "id": "shot_01",
+      "duration": 2,
+      "duration_seconds": 2,
+      "strategy": "HOOK",
+      "reference_video": "auto",
+      "previz": {
+        "style": "clay",
+        "fps": 24,
+        "duration_seconds": 2,
+        "width": 1280,
+        "height": 720,
+        "export_keyframes": true,
+        "camera": {
+          "preset": "orbit",
+          "target": [0, 0, 0.6],
+          "distance": 4.2,
+          "elevation_deg": 24,
+          "angle_deg": 75,
+          "lens_mm": 35,
+          "easing": "ease_in_out"
+        },
+        "assets": [
+          {
+            "name": "ParametricArtifact",
+            "forma_pipe": "pedestal = box(1.2, 1.2, 0.32) | bevel(all, 0.04)\ncore = box(0.72, 0.72, 0.72) | bevel(all, 0.08) | translate(0, 0, 0.62)",
+            "pos": [0, 0, 0.16],
+            "rot": [0, 0, 15],
+            "scale": 1.0,
+            "motion": {
+              "to_rot": [0, 0, 45],
+              "easing": "ease_in_out"
+            }
+          }
+        ]
+      },
+      "flow_prompt": "Widescreen 16:9 cinematic shot matching the exact 3D camera orbit and silhouette of the reference video. Photorealistic material surface under soft studio rim lighting, subtle floating dust motes, smooth unbroken camera motion. AUDIO: SFX ONLY. STRICTLY NO VOICE. NO SPEECH. NO DIALOGUE. CLEAN FOOTAGE ONLY. STRICTLY NO ON-SCREEN TEXT. NO SUBTITLES. NO CAPTIONS."
+    },
+    {
+      "id": "shot_02",
+      "duration": 2,
+      "duration_seconds": 2,
+      "strategy": "LITERAL",
+      "ingredients": [
+        {
+          "type": "video",
+          "path": "renders/sample_3d_previz_16x9/previz/shot_02_previz.mp4"
+        }
+      ],
+      "previz": {
+        "style": "lit",
+        "fps": 12,
+        "duration_seconds": 2,
+        "width": 1280,
+        "height": 720,
+        "samples": 8,
+        "export_keyframes": true,
+        "camera": {
+          "preset": "dolly_in",
+          "target": [0, 0, 1.15],
+          "distance": 5.5,
+          "end_distance": 3.0,
+          "elevation_deg": 14,
+          "lens_mm": 40
+        },
+        "assets": [
+          {
+            "name": "BlockingActor",
+            "primitive": "humanoid_mannequin",
+            "pos": [-0.6, 0, 0],
+            "rot": [0, 0, -20],
+            "motion": {
+              "to_pos": [-0.3, 0.4, 0],
+              "to_rot": [0, 0, -10]
+            }
+          },
+          {
+            "name": "StageConsole",
+            "primitive": "cube",
+            "pos": [0.9, 0.5, 0.45],
+            "scale": [0.9, 0.5, 0.9]
+          }
+        ]
+      },
+      "flow_prompt": "Widescreen 16:9 medium dolly-in shot following the exact blocking and camera push-in of the 3D reference video. Soft volumetric studio light beams, atmospheric depth of field. AUDIO: SFX ONLY. STRICTLY NO VOICE. NO SPEECH. NO DIALOGUE. CLEAN FOOTAGE ONLY. STRICTLY NO ON-SCREEN TEXT. NO SUBTITLES. NO CAPTIONS."
+    }
+  ]
+}

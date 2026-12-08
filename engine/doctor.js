@@ -152,6 +152,9 @@ async function runDoctor() {
     console.log(`  [!] Lavish Visual Studio: Chưa cài đặt (Khuyến nghị: npm install -g lavish-axi)`);
   }
 
+  // 9b. Optional 3D Base Reference Engine Capabilities (Blender + Forma — never fails allOk)
+  checkOptional3DCapabilities();
+
   // 10. Open-Source IP Security & Gitignore Hygiene
   const secOk = await runSecurityChecks(config.PROJECT_DIR);
   if (!secOk) {
@@ -347,10 +350,44 @@ async function runSecurityChecks(projectDir = config.PROJECT_DIR) {
   return secOk;
 }
 
+function checkOptional3DCapabilities(options = {}) {
+  const silent = Boolean(options.silent);
+  const log = silent ? () => {} : (msg) => console.log(msg);
+  let blender = null;
+  let formaRunner = null;
+
+  try {
+    const previz = options.previzModule || require('./previz');
+    blender = previz.findBlenderBinary();
+  } catch {}
+
+  if (blender) {
+    log(`  [✓] Blender 3D Previz: ${blender.version} (${blender.bin})`);
+  } else {
+    log(`  [i] Blender 3D Previz: Chưa cài đặt (tùy chọn — cài Blender 4.2+ LTS để bật ./videogen previz)`);
+  }
+
+  try {
+    const forma = options.formaModule || require('./forma');
+    formaRunner = forma.findFormaRunner({ allowNpxFallback: false }) || forma.findFormaRunner({ allowNpxFallback: true });
+  } catch {}
+
+  if (formaRunner && !formaRunner.isFallback) {
+    log(`  [✓] Forma 3D Engine: ${formaRunner.version} (${formaRunner.label})`);
+  } else if (formaRunner && formaRunner.isFallback) {
+    log(`  [i] Forma 3D Engine: Chưa cài global — sẵn sàng dùng fallback (${formaRunner.label})`);
+  } else {
+    log(`  [i] Forma 3D Engine: Chưa cài đặt (tùy chọn — cài npm install -g forma-3d để bật ./videogen asset3d)`);
+  }
+
+  return { blender, forma: formaRunner };
+}
+
 module.exports = {
   runDoctor,
   runSecurityChecks,
-  buildLeakPatterns
+  buildLeakPatterns,
+  checkOptional3DCapabilities
 };
 
 

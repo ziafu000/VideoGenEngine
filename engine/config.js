@@ -235,7 +235,8 @@ function toWinPath(p) {
   }
 
   const stack = new Error().stack || '';
-  const isBrowserCaller = /youtube_uploader|facebook_uploader|tiktok_uploader|board\.js/.test(stack);
+  const directCaller = stack.split('\n')[2] || '';
+  const isBrowserCaller = !/compositor\.js/.test(directCaller) && /youtube_uploader|facebook_uploader|tiktok_uploader|board\.js|flow\.js/.test(stack);
   const abs = path.resolve(p);
   const cacheKey = `${isBrowserCaller ? 'W:' : 'F:'}${abs}`;
   if (winPathCache.has(cacheKey)) {

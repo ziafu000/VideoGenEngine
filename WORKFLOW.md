@@ -10,7 +10,7 @@ Technical reference for the **VideoGenEngine** open-source video production back
 
 ### 1.1. Visual & Sound Effects Engine (Google Flow via CDP)
 - Operated via Chrome DevTools Protocol (CDP) using a dedicated Chrome automation profile.
-- **Video Mode:** Supports `Omni 1.1 Flash` and `Veo 3.1` variants (4s / 6s / 8s / 10s clips, 16:9 or 9:16), optional Video → Ingredients (`flow_mode: "ingredients"`) with exact `@Character` chip matching, and Cloud AI 1080p Super-Resolution (with 720p direct CDN fallback).
+- **Video Mode:** Supports `Omni 1.1 Flash` and `Veo 3.1` variants (4s / 6s / 8s / 10s clips, 16:9 or 9:16), optional Video → Ingredients (`flow_mode: "ingredients"`) with exact `@Character` chip matching and CDP media upload for local `video`/`image` references (`reference_video` or typed `ingredients[]`), and Cloud AI 1080p Super-Resolution (with 720p direct CDN fallback).
 - **Image Mode:** Supports zero-credit static frame generation (`Nano Banana Pro`) with automated UI preflight settings lock (`ensureFlowSettings` in `engine/flow.js`), in-browser Base64 extraction over CDP (preserving session cookies), and MD5 deduplication against duplicate generations.
 - **Audio Separation:** Prompts instruct Flow to produce pure diegetic sound effects (`AUDIO: SFX ONLY`) with zero speech or burned-in text.
 
@@ -155,7 +155,7 @@ Every production is driven by a single declarative JSON storyboard inside your p
 | `subtitles` / `hardsub` | `hardsub: false` for clean footage, or `hardsub: true` with `bouncy_neon` / `dual_zone_cinema` presets |
 | `audio_mix` | Independent bus gains (`voice_volume`, `sfx_volume`, `bgm_path`, `bgm_volume`); set `bgm_volume: 0` to disable BGM |
 | `youtube` / `facebook` | Target channel alias/ID (`youtube.channel`), title, description, caption, visibility (defaults to `unlisted` in direct `./videogen upload`, `private` in `./videogen run` / `./videogen loop`), and schedule (`DD/MM/YYYY HH:mm`) |
-| `shots[]` | Ordered shot definitions (`id`, `duration`, `characters`, `dialogue_tier`, `voice`, `prompt` / `flow_prompt` / `image_prompt`, `strategy`, `palette`) |
+| `shots[]` | Ordered shot definitions (`id`, `duration`, `characters`, `ingredients`, `reference_video`, `previz`, `dialogue_tier`, `voice`, `prompt` / `flow_prompt` / `image_prompt`, `strategy`, `palette`) |
 
 ---
 
@@ -281,6 +281,11 @@ Extracts vertical highlight clips from a 16:9 master video (`engine/shorts.js`):
 ### 8.5. Thumbnail Generation Hygiene (`./videogen thumb`)
 - Generates 16:9 candidate thumbnails via Google Flow Image Mode (`engine/thumbnail.js`) and upscales outputs to 1080p.
 - **Negative Prompt Distinction:** Keep watermark/logo/artifact exclusions (`NO WATERMARK, NO LOGO`) in all prompts, while omitting `NO TITLE BANNER` / `NO TOP HEADER` on thumbnail prompts if your custom channel thumbnail prompt intentionally includes headline typography.
+
+### 8.6. Opt-In 3D Base Reference Engine & Forma Parametric Assets (`./videogen asset3d`, `./videogen previz`)
+- **Forma 3D Adapter (`engine/forma.js`):** Compiles Forma-Pipe expressions or `.forma`/`.pipe` files into watertight `.glb` meshes (and optional `--preview` PNGs) via `FORMA_BIN` → `forma` → `forma-3d` → `sculta` → `sculta-3d` → `npx -y forma-3d`, with deterministic MD5 caching in `assets/3d/_cache/`.
+- **Headless Blender Previz (`engine/previz.js` + `engine/blender_templates/universal_previz.py`):** Renders declarative `shot.previz` blocks into `renders/<episode>/previz/<shot_id>_previz.mp4` (`clay` via `BLENDER_WORKBENCH` with Cycles CPU fallback; `lit`/`eevee_lit` via headless Cycles CPU 3-point rig; `wireframe` overlay). Automatically compiles inline `forma_pipe`/`forma_file` assets, supports `.glb`/`.gltf`/`.obj`/`.fbx`/`.stl` imports and procedural primitives (`humanoid_mannequin`, `cube`, `sphere`, `cylinder`, `cone`, `plane`, `torus`), Track-To camera rigs, and optional `export_keyframes` (`_start.png`/`_end.png`) and `export_depth` (`_depth.mp4`).
+- **Google Flow Media Reference Bridge:** Shots with `"reference_video": "auto"` (resolving `renders/<episode>/previz/<shot_id>_previz.mp4`), `"reference_video": "<path>"`, or typed `"ingredients": [{ "type": "video"|"image"|"character", "path"|"name": "..." }]` auto-enable `flow_mode: "ingredients"`, upload local media via CDP `Page.setInterceptFileChooserDialog` + `DOM.setFileInputFiles`, wait for transcoding completion, and invalidate Flow render caches whenever the local reference file changes. Use `./videogen render <storyboard.json> --with-previz` to run 3D previz and Flow in one command, and `./videogen board` to inspect `3D PREVIZ` cards and compare `Final | 3D Previz` side by side.
 
 ---
 

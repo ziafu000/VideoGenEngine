@@ -35,6 +35,8 @@ const thumbnail = require('./engine/thumbnail');
 const shorts = require('./engine/shorts');
 const tiktok = require('./engine/tiktok_uploader');
 const board = require('./engine/board');
+const previz = require('./engine/previz');
+const forma = require('./engine/forma');
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 const facebook = require('./engine/facebook');
 const pipelineLoop = require('./engine/pipeline_loop');
@@ -108,9 +110,19 @@ Lệnh điều phối:
   ./videogen doctor (hoặc check)
       Kiểm định sức khỏe hệ thống, bảo mật IP/Gitignore, FFmpeg, và kết nối Chrome CDP.
 
-  ./videogen render <storyboard.json> [shot_01 shot_02...] [--720p] [--force]
+  ./videogen asset3d <spec.pipe | "pipe expression"> [--out=assets/3d/model.glb] [--preview] [--view=quad] [--force]
+      Biên dịch mô hình 3D tham số từ cú pháp Forma-Pipe (forma-3d / sculta-3d) ra file .glb kín nước
+      (watertight) kèm ảnh preview tùy chọn và bộ nhớ đệm MD5 tự động tại assets/3d/_cache/.
+
+  ./videogen previz <storyboard.json> [shot_01 shot_02...] [--style=clay|lit|wireframe] [--fps=24] [--force]
+      Kết xuất video 3D Base Reference (clay / lit / wireframe) bằng headless Blender từ block "previz"
+      trong storyboard (hỗ trợ tự động biên dịch asset Forma-Pipe, xuất keyframes đầu/cuối & depth pass).
+      Lưu tại renders/<episode>/previz/<shot_id>_previz.mp4 để dùng làm reference_video cho Google Flow.
+
+  ./videogen render <storyboard.json> [shot_01 shot_02...] [--with-previz] [--720p] [--force]
       Tự động điều khiển Google Flow: cấu hình (hỗ trợ Video -> Thành phần / Ingredients),
-      gắn chip nhân vật chính xác, kiểm duyệt Jev, render và tải video về renders/.
+      gắn chip nhân vật & tải lên media reference (video/image) qua CDP, kiểm duyệt Jev, render và tải về renders/.
+      Cờ --with-previz: tự động chạy 3D Previz trước cho các shot có block "previz".
       Tự động bỏ qua các shot đã tồn tại và đạt kiểm định ffprobe (dùng --force để render lại).
 
   ./videogen character <storyboard.json> [--force]
@@ -297,20 +309,103 @@ async function main() {
         break;
       }
 
+      case 'asset3d': {
+        const inputArg = args[1];
+        if (!inputArg || inputArg.startsWith('--')) {
+          console.error('[!] Vui lòng cung cấp file .pipe/.forma hoặc biểu thức Forma-Pipe:');
+          console.error('    ./videogen asset3d <spec.pipe | "pipe expression"> [--out=assets/3d/model.glb] [--preview] [--view=quad] [--force]');
+          process.exit(1);
+        }
+
+        const getOpt = (prefix) => {
+          const hit = args.find(a => a.startsWith(`--${prefix}=`));
+          return hit ? hit.slice(prefix.length + 3).replace(/^["']|["']$/g, '') : null;
+        };
+
+        const outOpt = getOpt('out');
+        const previewEq = getOpt('preview');
+        const previewFlag = previewEq || args.includes('--preview');
+        const viewOpt = getOpt('view') || 'quad';
+        const sizeOpt = getOpt('size') ? parseInt(getOpt('size'), 10) : 512;
+        const unitOpt = getOpt('unit') || 'm';
+        const nameOpt = getOpt('name') || undefined;
+        const force = args.includes('--force');
+
+        const isFile = fs.existsSync(inputArg) && fs.statSync(inputArg).isFile();
+        const result = forma.generateAssetFromPipe({
+          pipe: isFile ? null : inputArg,
+          pipeFile: isFile ? inputArg : null,
+          name: nameOpt,
+          outPath: outOpt || null,
+          preview: previewFlag,
+          view: viewOpt,
+          size: sizeOpt,
+          unit: unitOpt,
+          force
+        });
+
+        console.log(`[✓] Forma 3D Asset (${result.cached ? 'CACHE HIT' : 'COMPILED'}): ${result.glbPath}`);
+        if (result.previewPath) {
+          console.log(`    Preview PNG: ${result.previewPath}`);
+        }
+        if (result.stats && result.stats.parts) {
+          const partNames = Object.keys(result.stats.parts);
+          for (const pn of partNames) {
+            const p = result.stats.parts[pn];
+            console.log(`    Part "${pn}": V=${p.verts} F=${p.faces} T=${p.tris} watertight=${p.watertight}`);
+          }
+        }
+        break;
+      }
+
+      case 'previz': {
+        const sbArg = args[1];
+        if (!sbArg || sbArg.startsWith('--')) {
+          console.error('[!] Vui lòng cung cấp đường dẫn storyboard:');
+          console.error('    ./videogen previz <storyboard.json> [shot_01 ...] [--style=clay|lit|wireframe] [--fps=24] [--force]');
+          process.exit(1);
+        }
+        const styleArg = args.find(a => a.startsWith('--style='));
+        const fpsArg = args.find(a => a.startsWith('--fps='));
+        const style = styleArg ? styleArg.split('=')[1].replace(/^["']|["']$/g, '') : null;
+        const fps = fpsArg ? parseInt(fpsArg.split('=')[1], 10) : null;
+        const force = args.includes('--force');
+        const targetShots = args.slice(2).filter(a => !a.startsWith('--'));
+
+        const { path: sbPath, data: sb } = loadStoryboard(sbArg);
+        await previz.renderPrevizStoryboard(sb, {
+          sbPath,
+          targetShots,
+          style,
+          fps,
+          force
+        });
+        break;
+      }
+
       case 'render': {
         const sbArg = args[1];
         if (!sbArg) {
-          console.error('[!] Vui lòng cung cấp đường dẫn storyboard: ./videogen render <storyboard.json> [shots...] [--720p] [--force]');
+          console.error('[!] Vui lòng cung cấp đường dẫn storyboard: ./videogen render <storyboard.json> [shots...] [--with-previz] [--720p] [--force]');
           process.exit(1);
         }
-        await bridge.ensureBridge();
-        const { data: sb } = loadStoryboard(sbArg);
+        const { path: sbPath, data: sb } = loadStoryboard(sbArg);
+        const withPreviz = args.includes('--with-previz');
         const is720p = args.includes('--720p');
         const force = args.includes('--force');
         const resolution = is720p ? '720p' : (sb.resolution || (sb.project && sb.project.resolution) || '1080p');
         const targetShots = args.slice(2).filter(a => !a.startsWith('--'));
 
-        await flow.renderStoryboard(sb, { resolution, targetShots, sbPath: sbArg, force });
+        if (withPreviz) {
+          await previz.renderPrevizStoryboard(sb, {
+            sbPath,
+            targetShots,
+            force
+          });
+        }
+
+        await bridge.ensureBridge();
+        await flow.renderStoryboard(sb, { resolution, targetShots, sbPath, force });
         break;
       }
 
