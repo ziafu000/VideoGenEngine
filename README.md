@@ -76,7 +76,7 @@ VideoGenEngine is architected with a **100% hard boundary** between the open-sou
 | :--- | :--- | :--- | :--- |
 | **Open-Source Core Backend** | `videogen`, `engine/`, `examples/`, `skills/`, `tests/`, docs | **Yes (Public)** | Pure parameter-driven runtime, CDP automation, FFmpeg/HyperFrames compositors, placeholder-only templates, generic prompt/script guides, and regression tests. Zero channel names, channel IDs, voice personas, or proprietary art styles. |
 | **User Channel Workspace** | `storyboards/`, `assets/`, `.env`, external channel folders | **No (Gitignored)** | Private storyboards and scripts, YouTube/Facebook/TikTok channel IDs & aliases (`.env`), voice reference WAVs (`assets/voices/`), `assets/voice_profiles.json`, `assets/pronunciation_dict.json`, BGM/SFX tracks, logos, and channel-specific art-style / prompt guides. |
-| **Ephemeral Build Artifacts** | `renders/`, `audio/`, `output/`, `.lavish/` | **No (Gitignored)** | Raw generated clips/stills, synthesized voice tracks, rendered master MP4s, and generated HTML review boards. |
+| **Ephemeral Build Artifacts** | `renders/`, `audio/`, `output/` | **No (Gitignored)** | Raw generated clips/stills, synthesized voice tracks, and rendered master MP4s. |
 
 * **Automated Zero-Leak Guards:** Both `.githooks/pre-commit` and `./videogen doctor` enforce this boundary automatically—blocking commits containing `.env`, `storyboards/*.json`, rendered media, YouTube Channel IDs (`UC...`), or custom private tokens configured via `ZERO_LEAK_BLOCKLIST` in your local `.env`.
 
@@ -105,14 +105,10 @@ VideoGenEngine is architected with a **100% hard boundary** between the open-sou
    - **Dual-Zone Cinema ASS:** Tier A bottom-center dialogue + Tier B top-center HUD captions with `voice_delay_sec` synced to FFmpeg `adelay`.
    - **Kinetic Shorts ASS:** Micro-chunked highlighted captions synchronized to spoken phrasing.
    - **Clean Footage Guardrail:** Mandatory prompt hygiene (`CLEAN FOOTAGE ONLY. STRICTLY NO ON-SCREEN TEXT. NO SUBTITLES. NO CAPTIONS.`) prevents unwanted AI-baked text.
-6. 🎨 **Director's Visual Review Board (`./videogen board`):**
-   - Compiles an interactive HTML review surface (`.lavish/board_<name>.html` and `.lavish/director_board.html`) built with DaisyUI v5 & Tailwind CSS v4 in a warm dark studio palette.
-   - Displays chronological shot cards, narration clauses, real-time WPS pacing metrics, prompt blueprints, strategy tags, centered modal lightbox (`←`/`→`, `C` to copy, `Esc` to close), and non-disruptive Hot-DOM in-place polling (`new Image()` probes every 2.5s) as renders land on disk.
-   - Works natively with `lavish-axi` and falls back seamlessly to any local browser (`file://...`) with zero build dependencies.
-7. ⏱️ **Timeline Prompting & Anti-Freeze FFmpeg Compositor:**
+6. ⏱️ **Timeline Prompting & Anti-Freeze FFmpeg Compositor:**
    - Structures multi-beat 10s video prompts (`[0.0s - 3.0s]`, `[3.0s - 6.5s]`, `[6.5s - 10.0s]`) for dynamic camera choreography.
    - Enforces single-pass **FFmpeg Concat Filter** (never `-c copy` demuxer on heterogeneous MP4 clips) to re-index divergent timebases and prevent frozen frames at shot boundaries.
-8. 💾 **Archival & Multi-Platform CDP Uploaders:**
+7. 💾 **Archival & Multi-Platform CDP Uploaders:**
    - Automates publishing/scheduling to YouTube Studio (with fail-closed channel ID lock and `ytcp-prechecks-warning-dialog` bypass), Meta Business Suite (Facebook Reels), and TikTok Studio via CDP, plus `./videogen archive` to migrate assets to external storage and keep the working tree clean.
 
 ---
@@ -130,32 +126,27 @@ VideoGenEngine is architected with a **100% hard boundary** between the open-sou
 │  1. BRIDGE VERIFICATION (`engine/bridge.js`, `engine/cdp.js`)          │
 │     └── Local Chrome CDP (9222) or WSL2 TCP Proxy (9223 -> 9222)       │
 │                                                                        │
-│  2. VISUAL UI REVIEW GATE (`engine/board.js`)                          │
-│     ├── Interactive Director's Board (`.lavish/director_board.html`)   │
-│     ├── WPS pacing, prompt hygiene, Hot-DOM live render previews       │
-│     └── Lavish Visual Studio (`lavish-axi`) & standalone HTML fallback │
-│                                                                        │
-│  3. VISUAL GENERATION (`engine/flow.js`, `engine/explainer.js`, Jev)   │
+│  2. VISUAL GENERATION (`engine/flow.js`, `engine/explainer.js`, Jev)   │
 │     ├── Jev pre-flight prompt safety screening & fast refusal exit     │
 │     ├── Video mode (Omni 1.1 / Veo, Ingredients `@Character` chips)    │
 │     ├── Image mode (Nano Banana Pro 0-credit stills, MD5 dedup)        │
 │     └── Cloud AI 1080p Super-Resolution (with 720p CDN fallback)       │
 │                                                                        │
-│  4. VOICEOVER SYNTHESIS (`engine/tts.js`, `vieneu_engine.py`, `f5_engine.py`)
+│  3. VOICEOVER SYNTHESIS (`engine/tts.js`, `vieneu_engine.py`, `f5_engine.py`)
 │     ├── Local neural TTS (`vieneu` 48 kHz / `f5-tts` zero-shot clone)  │
 │     ├── Cloud browser CDP (`elevenlabs` + `quota-axi` preflight)       │
 │     └── Config: `assets/voice_profiles.json` (vieneu), storyboard/env  │
 │                                                                        │
-│  5. SUBTITLES & OVERLAYS (`engine/subtitles.js`, `podcast_hyperframes/`)│
+│  4. SUBTITLES & OVERLAYS (`engine/subtitles.js`, `podcast_hyperframes/`)│
 │     ├── Kinetic Shorts ASS, Dual-Zone Cinema ASS, or Clean Footage     │
 │     └── Data-driven HyperFrames 9:16 motion components                 │
 │                                                                        │
-│  6. COMPOSITOR (`engine/compositor.js`, `shorts.js`, `podcast_clipper.js`)
+│  5. COMPOSITOR (`engine/compositor.js`, `shorts.js`, `podcast_clipper.js`)
 │     ├── Single-pass FFmpeg Concat Filter (anti-freeze PTS re-indexing) │
 │     ├── Static hard-cut `ffconcat` & silent-cinema `xfade` / cards     │
 │     └── MD5 integrity guard + 3-bus audio mix (Voice + SFX + BGM)      │
 │                                                                        │
-│  7. PUBLISHING & ARCHIVAL (`youtube*.js`, `facebook*.js`, `tiktok*.js`, `archive.js`)
+│  6. PUBLISHING & ARCHIVAL (`youtube*.js`, `facebook*.js`, `tiktok*.js`, `archive.js`)
 │     ├── Fail-closed CDP uploaders (YouTube / Facebook Reels / TikTok)  │
 │     └── External drive archival & local temp workspace cleanup         │
 └────────────────────────────────────────────────────────────────────────┘
@@ -176,9 +167,9 @@ VideoGenEngine is architected with a **100% hard boundary** between the open-sou
 - **Google Chrome:** Logged into Google Flow (and ElevenLabs if using CDP TTS) with remote debugging enabled on port `9222`.
 - **Optional Local Neural TTS (Python 3.10+):** Install `vieneu` and/or `f5-tts` in your Python environment (`requirements.txt`).
 - **Optional 3D Previz & Parametric Assets:** Install Blender 4.2+ LTS and/or `forma-3d` (`npm install -g forma-3d`) to enable `./videogen previz` and `./videogen asset3d` (checked non-blockingly by `./videogen doctor`).
-- **Optional Axi Tooling (`lavish-axi`, `quota-axi`):**
+- **Optional Axi Tooling (`quota-axi`):**
   ```bash
-  npm install -g lavish-axi quota-axi
+  npm install -g quota-axi
   ```
 - **Optional TypeSafe AI Key:** Set `TYPESAFE_API_KEY` in `.env` for System One semantic browser decisions (falls back to DOM heuristics if unset).
 
@@ -221,9 +212,8 @@ Or launch Chrome manually with `--remote-debugging-port=9222 --user-data-dir="<A
 
 | Command | Action | Description |
 | :--- | :--- | :--- |
-| `./videogen doctor` | **Health & Security Audit** | Checks Node.js, FFmpeg/FFprobe, OS paths, CDP bridge, `quota-axi` preflight, `lavish-axi`, optional Blender/Forma 3D capabilities, pre-commit hook, and runs the Zero-Leak audit. |
+| `./videogen doctor` | **Health & Security Audit** | Checks Node.js, FFmpeg/FFprobe, OS paths, CDP bridge, `quota-axi` preflight, optional Blender/Forma 3D capabilities, pre-commit hook, and runs the Zero-Leak audit. |
 | `./videogen bridge [status]` | **Bridge Health** | Checks or auto-spawns Chrome remote debugging (and WSL2 TCP proxy if applicable). |
-| `./videogen board <sb> [--open]` | **Director's Visual Board** | Generates an interactive HTML review board in `.lavish/board_<name>.html` and `.lavish/director_board.html` with WPS metrics, prompts, strategy badges, and Hot-DOM render previews. |
 | `./videogen explainer <transcript.txt \| "text">` | **Clause Storyboard Builder** | Segments a transcript into timed visual clauses, assigns visual strategies (`LITERAL`, `METAPHOR`, `TITLE_CARD`, `SPLIT_SCREEN`, `POSE_CHURN`), and builds a static-cut storyboard JSON. |
 | `./videogen character <sb> [--force]` | **Character Assets** | Automates character creation on Google Flow's `/character` route from `storyboard.characters`. Skips exact-name matches unless `--force` is set. |
 | `./videogen asset3d <spec.pipe \| "expr"> [--out=...] [--preview] [--view=quad] [--force]` | **3D Parametric Assets** | Compiles Forma-Pipe specs (`forma-3d` / `sculta-3d`) into watertight `.glb` meshes with optional preview PNG and MD5 cache (`assets/3d/_cache/`). |
@@ -248,7 +238,6 @@ For shots that need exact 3D camera blocking or custom geometry before Google Fl
 - **Parametric 3D Props (`./videogen asset3d`):** Compiles Forma-Pipe specs into cached `.glb` meshes (`assets/3d/_cache/`) or inline inside `shot.previz.assets[]`.
 - **Headless Blender Previz (`./videogen previz`):** Renders `clay`, `lit`, or `wireframe` reference MP4s (plus optional start/end keyframes and depth pass) into `renders/<episode>/previz/`.
 - **Flow Video/Image References (`./videogen render --with-previz`):** Attach local media via `"reference_video": "auto"` / path or typed `"ingredients[]"` (`video` / `image` / `character`), with automatic cache invalidation when local reference files change.
-- **Director's Board A/B Comparison (`./videogen board`):** Shows `3D PREVIZ` cards before final renders land and adds a `Final | 3D Previz` toggle once both exist.
 
 See [WORKFLOW.md §8.6](WORKFLOW.md#86-opt-in-3d-base-reference-engine--forma-parametric-assets-videogen-asset3d-videogen-previz) for full binary discovery, camera presets, primitives, CDP upload mechanics, and cache rules.
 
@@ -309,11 +298,9 @@ Every production is declared in a private JSON storyboard inside `storyboards/` 
 
 1. **TypeSafe Jev System One AI (`engine/jev.js`):**
    - Pre-flight prompt policy risk evaluation (`noul`), fast Google Flow refusal detection (`choice`, 5–10s exit vs 240s timeout), 1080p upscale queue error classification (`classify`, ~70ms fallback to 720p), and pre-upload title/description validation.
-2. **Director's Visual Review Board (`lavish-axi`):**
-   - Run `./videogen board storyboards/<project>.json --open` to launch in `lavish-axi`, or open `.lavish/director_board.html` directly in any browser.
-3. **Quota Preflight Telemetry (`quota-axi`):**
+2. **Quota Preflight Telemetry (`quota-axi`):**
    - Checked in `./videogen doctor` and before ElevenLabs synthesis in `./videogen voice`; non-blocking fallback when CLI keys are unconfigured.
-4. **Visual Diagnostic Telemetry (`chrome-devtools-axi`):**
+3. **Visual Diagnostic Telemetry (`chrome-devtools-axi`):**
    - Multi-platform uploaders capture diagnostic screenshots on unexpected dialogs (`captureDiagnosticScreenshot`), supporting isolated sessions via `CHROME_DEVTOOLS_AXI_SESSION`.
 
 ---
@@ -336,7 +323,6 @@ VideoGen/
 │   ├── cdp.js                # WebSocket & HTTP Chrome DevTools client + screenshot helpers
 │   ├── bridge.js             # Chrome & WSL2 proxy health verification
 │   ├── cdp_proxy.js          # Loopback/WSL-restricted TCP forwarder (9223 -> 9222)
-│   ├── board.js              # Director's Visual Review Board generator (Lavish HTML & DaisyUI)
 │   ├── flow.js               # Google Flow automation (settings lock, chips, media upload, downloads)
 │   ├── previz.js             # Headless Blender 3D Base Reference Engine orchestrator & MD5 cache
 │   ├── blender_templates/    # Headless Blender 4.x Python previz scene/camera renderer
@@ -391,7 +377,7 @@ npm test
 ```
 
 *Test Suites Included:*
-- `tests/test_board_and_axi.js` — Director's Board HTML generation, badges, `lavish-axi` / standalone fallback, and `quota-axi` preflight.
+- `tests/test_axi_helpers.js` — CDP diagnostic screenshot helper and `quota-axi` preflight.
 - `tests/test_facebook_uploader.js` — Caption building, storyboard metadata extraction, and Meta Business Suite CDP helpers.
 - `tests/test_tiktok_uploader.js` — TikTok Studio exports, option validation, and modal clearance.
 - `tests/test_pipeline_loop.js` — Storyboard discovery/resolution, end-to-end FFmpeg assembly, and Anti-Video-Doubling MD5 assertions.
@@ -400,7 +386,7 @@ npm test
 - `tests/test_ingredients_and_cinema_mode.js` — Exact `@Character` ingredient matching, Flow `/character` route config, `ffprobe` validation, and silent-cinema assembly.
 - `tests/test_title_card_logo.js` — RGBA PNG logo probing, translucent scrim overlays, and fallback handling in silent-cinema title cards.
 - `tests/test_flow_media_ingredients.js` — Typed Flow `ingredients[]`, `reference_video: "auto"`, cache hash invalidation, bilingual tab matching, and mocked CDP media upload state machine.
-- `tests/test_previz_and_forma.js` — Forma 3D parametric `.glb`/`.png` compilation & MD5 caching, Blender previz config/hashing/discovery, Director's Board 3D previz & A/B toggle markup, and `doctor.js` optional 3D capability checks.
+- `tests/test_previz_and_forma.js` — Forma 3D parametric `.glb`/`.png` compilation & MD5 caching, Blender previz config/hashing/discovery, and `doctor.js` optional 3D capability checks.
 
 ---
 

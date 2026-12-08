@@ -51,7 +51,6 @@ Please keep the following principles in mind when contributing:
      ```
 
 5. **Axi Tooling Ecosystem Compatibility:**
-   - Ensure `./videogen board <storyboard.json>` generates compliant portable HTML review artifacts compatible with `lavish-axi`.
    - Maintain non-blocking fallbacks when querying `quota-axi` or capturing diagnostic screenshots with `chrome-devtools-axi`.
 
 ---
@@ -62,7 +61,7 @@ Please keep the following principles in mind when contributing:
    - Contributors must ensure all staged changes pass the automated security audit.
    - Verify that your staged changes pass `.githooks/pre-commit` and run `./videogen doctor` (the **Zero Leak Audit** must be 100% green before submitting a pull request).
 2. **Focus on Modularity:**
-   - Keep module boundaries clean (`engine/board.js`, `engine/flow.js`, `engine/tts.js`, `engine/compositor.js`, etc.).
+   - Keep module boundaries clean (`engine/flow.js`, `engine/tts.js`, `engine/compositor.js`, etc.).
    - Follow the established CDP error-handling and fallback conventions.
 3. **TypeSafe Jev & Axi Ecosystem Compatibility:**
    - Whenever adding browser interaction steps, ensure they are resilient to UI variations and consider adding semantic classification via `browser-jev` with safe heuristic fallbacks.

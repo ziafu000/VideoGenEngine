@@ -139,20 +139,7 @@ async function runDoctor() {
     console.log(`  [i] Quota Preflight: quota-axi chưa cài đặt (bỏ qua tiền kiểm)`);
   }
 
-  // 9. Lavish Visual Studio Check (lavish-axi)
-  try {
-    const lavishVer = execFileSync('lavish-axi', ['--version'], {
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-      timeout: 3000
-    }).trim();
-    const verStr = lavishVer.startsWith('v') ? lavishVer : `v${lavishVer}`;
-    console.log(`  [✓] Lavish Visual Studio: Sẵn sàng (${verStr})`);
-  } catch {
-    console.log(`  [!] Lavish Visual Studio: Chưa cài đặt (Khuyến nghị: npm install -g lavish-axi)`);
-  }
-
-  // 9b. Optional 3D Base Reference Engine Capabilities (Blender + Forma — never fails allOk)
+  // 9. Optional 3D Base Reference Engine Capabilities (Blender + Forma — never fails allOk)
   checkOptional3DCapabilities();
 
   // 10. Open-Source IP Security & Gitignore Hygiene

@@ -1,6 +1,6 @@
 # VideoGenEngine — Technical Pipeline Reference
 
-Technical reference for the **VideoGenEngine** open-source video production backend, covering browser CDP automation (Google Flow & ElevenLabs), local neural TTS (`vieneu`, `f5-tts`), Timeline Prompting, FFmpeg single-pass compositing, Director's Visual Review Board, and multi-platform CDP uploaders.
+Technical reference for the **VideoGenEngine** open-source video production backend, covering browser CDP automation (Google Flow & ElevenLabs), local neural TTS (`vieneu`, `f5-tts`), Timeline Prompting, FFmpeg single-pass compositing, and multi-platform CDP uploaders.
 
 > **Core Backend vs. User Channel Workspace Boundary:** VideoGenEngine is a 100% generic, parameter-driven backend. All private channel IDs, channel aliases, storyboards, scripts, voice samples, BGM tracks, logos, art-style guides, and `.env` configurations live exclusively in your gitignored local workspace (`storyboards/`, `assets/`, `.env`) and are never tracked in this repository.
 
@@ -67,7 +67,7 @@ VideoGenEngine is a **100% pure Node.js engine** supporting **Windows Native (Po
   - **macOS (`darwin`):** `brew install ffmpeg` (run `./videogen <command>` or `node videogen <command>`).
 - **Optional Axi Tooling:**
   ```bash
-  npm install -g lavish-axi quota-axi
+  npm install -g quota-axi
   ```
 
 ### 2.2. Port Architecture & Starting the Bridge
@@ -166,58 +166,28 @@ See the [CLI Command Reference in README.md](README.md#-cli-command-reference-vi
 
 ---
 
-## 6. End-to-End Pipeline Phases & Lavish Director's Board Gate
+## 6. End-to-End Pipeline Phases
 
 ### Phase 1: Storyboard Authoring & Clause Segmentation (SSOT)
 - Create `storyboards/<project>.json` from `examples/storyboards/universal_template.json` or `examples/storyboards/template_short_9x16.json`.
 - For static image-cut explainers, `./videogen explainer <transcript.txt>` segments a transcript into semantic clauses, applies multi-cut pacing (`applyMultiImagePacing` in `engine/explainer.js`), and assigns visual strategy tags (`HOOK`, `LITERAL`, `METAPHOR`, `TITLE_CARD`, `SPLIT_SCREEN`, `POSE_CHURN`).
+- Before batch rendering, verify narration WPS pacing, negative prompt guardrails (`AUDIO: SFX ONLY. STRICTLY NO VOICE... CLEAN FOOTAGE ONLY. STRICTLY NO ON-SCREEN TEXT...`), and `@Character` chip assignments (Zero Physical Descriptors Rule), and optionally validate a single shot first via `./videogen render storyboards/<project>.json shot_01 --force`.
 
-### Phase 2: Lavish Director's Board Visual UI Gate (`./videogen board`)
-Before triggering batch generation, inspect the storyboard in the interactive Director's Visual Review Board:
-
-```bash
-# Generate and open in Lavish Visual Studio (falls back to system browser if lavish-axi is absent)
-./videogen board storyboards/<project>.json --open
-
-# Generate HTML artifacts without auto-opening
-./videogen board storyboards/<project>.json
-```
-
-Outputs `.lavish/board_<project>.html` and mirrors to `.lavish/director_board.html`.
-
-#### Board Architecture (`engine/board.js`)
-- **Warm Studio Cutting-Room Palette:** Unified dark studio theme (`#1c1917` canvas, `#292524` cards, `#44403c` borders, `#f59e0b` amber accents) built on Tailwind CSS v4 & DaisyUI v5.
-- **Typography Hierarchy:** Narration clauses at `16.5px` (`#fffbeb`), prompt blueprints at `13px` monospace (`#e2d6c3`), shot timecodes at `15px` bold (`#fbbf24`).
-- **Centered Modal Lightbox & Shortcuts:** Fixed viewport-centered lightbox with backdrop blur (`Space` to open, `←`/`→` to step between shots, `C` to copy prompt, `Esc` to close).
-- **Hot-DOM In-Place Polling (Zero Full-Page Reloads):** Polls `renders/<project>/` every 2.5s via `new Image()` probes, upgrading pending placeholders in-place to rendered previews, flipping badges to `Ready`, and updating the tab title `[X/Y · Z%]` and floating status pill without calling `location.reload()`.
-- **Syntax-Safe Metadata Map:** Encapsulates shot metadata in an XSS-escaped `SHOTS_MAP` bound via `data-shot-id` (`openLightboxFor(this.dataset.shotId)`).
-- **Standalone Zero-Dependency Fallback:** Open `.lavish/director_board.html` directly via `file://...` in any modern browser if `lavish-axi` is not installed.
-
-#### Pre-Render Inspection Checklist
-1. **WPS Pacing & Cut Density:** Verify each shot card's word count and WPS badge match your target narration cadence (for example, ~3.5–4.0 wps for steady 10s documentary shots, ~2.5–3.0 wps for brisk explainers, or multi-cut sub-second/1–3.5s pacing for static-cut sequences).
-2. **Prompt Cleanliness Guardrails:** Confirm negative constraints (`AUDIO: SFX ONLY. STRICTLY NO VOICE... CLEAN FOOTAGE ONLY. STRICTLY NO ON-SCREEN TEXT...`) appear on every video prompt.
-3. **Character Chips (`@Character`):** When chips are attached, confirm the prompt obeys the **Zero Physical Descriptors Rule** (no redundant hair/clothing/facial feature text).
-4. **Targeted Single-Shot Re-Render:** Iterate on any single shot before batching:
-   ```bash
-   ./videogen render storyboards/<project>.json shot_03 --force
-   ./videogen board storyboards/<project>.json
-   ```
-
-### Phase 3: Visual Rendering (`./videogen previz` / `./videogen render` / `./videogen character`)
+### Phase 2: Visual Rendering (`./videogen previz` / `./videogen render` / `./videogen character`)
 - Optionally compiles Forma 3D props and renders headless Blender 3D previz clips (`./videogen previz`, or inline via `./videogen render --with-previz`; see [§8.6](#86-opt-in-3d-base-reference-engine--forma-parametric-assets-videogen-asset3d-videogen-previz)).
 - Auto-creates `characters[]` on Flow `/character` if declared.
 - Locks Flow UI settings, attaches `@Character` chips and local `video`/`image` references, runs Jev safety screening, and downloads verified media (`ffprobe` validated for video, MD5 deduplicated for images) into `renders/<project>/`.
 
-### Phase 4: Voiceover Synthesis (`./videogen voice`)
+### Phase 3: Voiceover Synthesis (`./videogen voice`)
 - Runs configured provider (`vieneu`, `f5-tts`, or `elevenlabs`), applies silence trimming/EQ where configured, and outputs per-shot or clause audio into `audio/<project>/`.
 
-### Phase 5: Subtitle Generation (`./videogen subs`)
+### Phase 4: Subtitle Generation (`./videogen subs`)
 - Compiles Dual-Zone ASS or Kinetic Shorts ASS when `hardsub: true`; skipped when `hardsub: false`.
 
-### Phase 6: Master Assembly & Visual QA (`./videogen assemble`, `./videogen verify`)
+### Phase 5: Master Assembly & Visual QA (`./videogen assemble`, `./videogen verify`)
 - Validates unique MD5 checksums across video and audio inputs, composites master MP4 into `output/`, and extracts verification frames with `./videogen verify <video> [timestamps...]`.
 
-### Phase 7: Publishing & Archival (`./videogen upload`, `facebook`, `tiktok`, `archive`)
+### Phase 6: Publishing & Archival (`./videogen upload`, `facebook`, `tiktok`, `archive`)
 - Publishes or schedules via CDP and optionally archives assets out of the repo working tree.
 
 ---
@@ -287,7 +257,7 @@ Extracts vertical highlight clips from a 16:9 master video (`engine/shorts.js`):
 ### 8.6. Opt-In 3D Base Reference Engine & Forma Parametric Assets (`./videogen asset3d`, `./videogen previz`)
 - **Forma 3D Adapter (`engine/forma.js`):** Compiles Forma-Pipe expressions or `.forma`/`.pipe` files into watertight `.glb` meshes via `FORMA_BIN` → `forma` → `forma-3d` → `sculta` → `sculta-3d` → `npx -y forma-3d` (resolving Windows `.cmd` shims directly to Node JS entrypoints without shell execution). Supports `--out`, `--preview[=path]`, `--view` (`quad|front|back|right|left|top|iso`), `--size` (`64..2048`), `--unit` (`m|cm|mm|um|in|ft`), `--name`, and `--force`, with deterministic MD5 caching in `assets/3d/_cache/` (including preview `view`/`size` invalidation).
 - **Headless Blender Previz (`engine/previz.js` + `engine/blender_templates/universal_previz.py`):** Discovers Blender via `BLENDER_BIN` → `blender` on `PATH` → macOS app bundle / Windows & WSL Program Files (highest version first). Renders declarative `shot.previz` blocks into `renders/<episode>/previz/<shot_id>_previz.mp4` (`clay` via `BLENDER_WORKBENCH` with Cycles CPU fallback; `lit` via headless Cycles CPU 3-point rig; `wireframe` overlay). Automatically compiles inline `forma_pipe`/`forma_file` assets, supports `.glb`/`.gltf`/`.obj`/`.fbx`/`.stl` imports, procedural primitives (`humanoid_mannequin`, `cube`, `sphere`, `cylinder`, `cone`, `plane`, `torus`), object `motion` (`to_pos`, `to_rot`, `to_scale`), Track-To camera rigs (`static`, `orbit`, `dolly_in`, `dolly_out`, `pan_left`, `pan_right`, `crane_up`, `flythrough`, `cutaway`, custom `keyframes`), and optional `export_keyframes` (`_start.png`/`_end.png`) and `export_depth` (`_depth.mp4`).
-- **Google Flow Media Reference Bridge (`engine/flow.js` & `engine/board.js`):** Shots with `"reference_video": "auto"` (resolving `renders/<episode>/previz/<shot_id>_previz.mp4`), `"reference_video": "<path>"`, or typed `"ingredients": [{ "type": "video"|"image"|"character", "path"|"name": "..." }]` (`.mp4`/`.mov`/`.webm` for video; `.png`/`.jpg`/`.jpeg`/`.webp` for image) auto-enable `flow_mode: "ingredients"`. Local `path` entries always upload fresh file content via CDP `Page.setInterceptFileChooserDialog` + `DOM.setFileInputFiles` (existing Flow library items are attached via `{ type, name }`), wait for transcoding completion, and invalidate Flow render caches whenever the local reference file changes. Use `./videogen render <storyboard.json> --with-previz` to run 3D previz and Flow in one command, and `./videogen board` to inspect `3D PREVIZ` cards and compare `Final | 3D Previz` side by side.
+- **Google Flow Media Reference Bridge (`engine/flow.js`):** Shots with `"reference_video": "auto"` (resolving `renders/<episode>/previz/<shot_id>_previz.mp4`), `"reference_video": "<path>"`, or typed `"ingredients": [{ "type": "video"|"image"|"character", "path"|"name": "..." }]` (`.mp4`/`.mov`/`.webm` for video; `.png`/`.jpg`/`.jpeg`/`.webp` for image) auto-enable `flow_mode: "ingredients"`. Local `path` entries always upload fresh file content via CDP `Page.setInterceptFileChooserDialog` + `DOM.setFileInputFiles` (existing Flow library items are attached via `{ type, name }`), wait for transcoding completion, and invalidate Flow render caches whenever the local reference file changes. Use `./videogen render <storyboard.json> --with-previz` to run 3D previz and Flow in one command.
 
 ---
 

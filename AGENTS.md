@@ -12,7 +12,7 @@ Self-contained engineering and operational instructions for coding agents workin
 - **Universal Open-Source Core Backend (Zero Hardcoded Channel Data):** Engine source code (`engine/`, `videogen`), public templates (`examples/`), generic guides (`skills/`), and docs (`README.md`, `WORKFLOW.md`, `AGENTS.md`) MUST contain **zero hardcoded channel names, YouTube Channel IDs, series titles, episode scripts, personal/persona voice names, or channel-specific art-style recipes**.
 - **Core Backend vs. User Channel Workspace Isolation:**
   - **Tracked Core Backend:** `videogen`, `engine/`, `examples/` (placeholder-only schemas), `skills/` (channel-agnostic playbooks), `tests/`, and technical docs.
-  - **Gitignored User Channel Workspace:** `storyboards/`, `assets/` (private voice samples, `voice_profiles.json`, `pronunciation_dict.json`, BGM, SFX, branding), `.env` (channel IDs, `YOUTUBE_CHANNELS_JSON`, credentials, archive paths), and ephemeral build directories (`renders/`, `audio/`, `output/`, `.lavish/`).
+  - **Gitignored User Channel Workspace:** `storyboards/`, `assets/` (private voice samples, `voice_profiles.json`, `pronunciation_dict.json`, BGM, SFX, branding), `.env` (channel IDs, `YOUTUBE_CHANNELS_JSON`, credentials, archive paths), and ephemeral build directories (`renders/`, `audio/`, `output/`).
   - Channel routing is resolved purely via storyboard `"youtube": { "channel": "${CHANNEL_ALIAS_OR_ID}" }`, CLI `./videogen upload <sb> --channel <id_or_alias>`, or local gitignored `.env` (`YOUTUBE_CHANNELS_JSON='{"alias":"UC..."}'`).
 - **Zero Paid API Cost Architecture:** Drives the user's existing browser workspaces (Google Flow, ElevenLabs) over Chrome DevTools Protocol (CDP) and local neural TTS engines (`vieneu`, `f5-tts`). Never introduce mandatory paid external API endpoints.
 - **The 6-Dimensional Parameter Matrix:**
@@ -40,7 +40,6 @@ VideoGen/
 │   ├── cdp.js                # Unified CDP WebSocket/HTTP client, connection pool & screenshots
 │   ├── bridge.js             # Chrome remote debugging & WSL2 proxy verification
 │   ├── cdp_proxy.js          # Loopback/WSL-restricted TCP proxy (9223 -> 9222)
-│   ├── board.js              # Director's Visual Review Board generator (Lavish HTML & DaisyUI)
 │   ├── flow.js               # Google Flow automation (settings lock, chips, prompts, downloads)
 │   ├── explainer.js          # Semantic clause segmenter & multi-image cut pacing engine
 │   ├── tts.js                # Multi-engine TTS coordinator (VieNeu, F5-TTS, ElevenLabs CDP)
@@ -94,7 +93,7 @@ node videogen bridge [status]
 - **Windows Native (`win32`), macOS (`darwin`), Linux Native:** Connects directly to Chrome on `127.0.0.1:9222` (or `9223`).
 - **WSL2 (Optional):** Windows Chrome binds `--remote-debugging-address=127.0.0.1 --remote-debugging-port=9222`, and `engine/cdp_proxy.js` forwards `9223 -> 9222` restricted to loopback (`127.0.0.1`, `::1`) and WSL (`172.16.0.0/12`).
 
-### 3.2. Storyboard, Prompt Hygiene & Director's Board Review Gate
+### 3.2. Storyboard & Prompt Hygiene
 1. **Prompt Cleanliness Guardrails (Video Mode):**
    Prompts sent to Google Flow video models should end with:
    `AUDIO: SFX ONLY. STRICTLY NO VOICE. NO SPEECH. NO DIALOGUE. CLEAN FOOTAGE ONLY. STRICTLY NO ON-SCREEN TEXT. NO SUBTITLES. NO CAPTIONS.`
@@ -102,10 +101,7 @@ node videogen bridge [status]
 2. **Subtitle Modes:**
    - `"hardsub": false` for clean footage.
    - `"hardsub": true` with `bouncy_neon` (micro-chunked Shorts ASS) or `dual_zone_cinema` (Tier A bottom dialogue + Tier B top HUD).
-3. **Mandatory Director's Visual Review Board (`engine/board.js`):**
-   - Run `./videogen board <storyboard.json>` whenever creating or revising a storyboard before batch rendering.
-   - Generates `.lavish/board_<name>.html` and mirrors to `.lavish/director_board.html` (viewable in `lavish-axi` or standalone browser via `file://...`).
-   - Uses a warm dark studio palette (`#1c1917` / `#292524` / `#44403c` / `#f59e0b`), XSS-safe `SHOTS_MAP` bound via `data-shot-id`, viewport-centered lightbox (`←`/`→`, `C`, `Esc`), strategy badges (`HOOK`, `LITERAL`, `METAPHOR`, `TITLE_CARD`, `SPLIT_SCREEN`, `POSE_CHURN`), and Hot-DOM in-place polling (`new Image()` probes every 2.5s; `location.reload()` is strictly banned).
+3. **Pre-Batch Verification:**
    - Verify WPS density, negative prompt hygiene, `@Character` chip assignments, and test targeted single-shot iterations (`./videogen render <sb> <shot_id> --force`) prior to full batch runs.
 
 ### 3.3. Multi-Engine TTS Technical Protocols
