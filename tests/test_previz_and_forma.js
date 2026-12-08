@@ -511,6 +511,26 @@ console.log(JSON.stringify({
       () => previz.resolvePrevizConfig({ id: 's_both', previz: { duration_seconds: 1, fps: 12 } }, {}, { still: 0, frames: '0:6' }),
       /Cannot combine --still and --frames/i
     );
+
+    // clampNumber via normalizeMaterialSpec must fall back on null / empty / whitespace / boolean instead of coercing to 0/1
+    const matFallback = previz.normalizeMaterialSpec({
+      base_color: [null, '', true],
+      metallic: null,
+      roughness: null,
+      transmission: '',
+      ior: '   ',
+      coat: true,
+      specular: false
+    });
+    assert.deepStrictEqual(matFallback, {
+      base_color: [0.7, 0.7, 0.7, 1],
+      metallic: 0,
+      roughness: 0.5,
+      transmission: 0,
+      ior: 1.45,
+      coat: 0,
+      specular: 0.5
+    });
     console.log('  [PASS] Lookdev defaults, GPU/OIDN, strict backdrop/grade guards, FFmpeg builders & still/frames validation verified.\n');
 
     // Test 7: computePrevizHash v2 determinism, invalidation on visual fields, immunity to volatile flags & camera/reveal serialization
@@ -616,7 +636,22 @@ console.log(JSON.stringify({
 
     // Test 9: Python universal_previz.py behavioral checks (start-tagged eval_track, part_in specificity, Cycles CPU/OIDN fallback, atomic --resume, total_frames sync)
     console.log('Test 9: Python universal_previz.py behavioral checks...');
-    const pyCheck = spawnSync('python3', ['-c', `
+    const findPython3Binary = () => {
+      for (const cmd of ['python3', 'python']) {
+        const probe = spawnSync(cmd, ['--version'], {
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'pipe'],
+          timeout: 5000
+        });
+        if (!probe.error && probe.status === 0 && /Python\s+3\./i.test(`${probe.stdout || ''} ${probe.stderr || ''}`)) {
+          return cmd;
+        }
+      }
+      return null;
+    };
+    const pythonBin = findPython3Binary();
+    assert.ok(pythonBin, 'Python 3 binary (python3 or python) must be available on PATH');
+    const pyCheck = spawnSync(pythonBin, ['-c', `
 import importlib.util, json, os, sys, tempfile, types
 
 # Lightweight Blender API stubs so we execute universal_previz.py directly
@@ -826,28 +861,34 @@ print("PY_UNIT_OK")
     assert.strictEqual(pyCheck.status, 0, `Python universal_previz behavioral checks failed:\n${pyCheck.stderr}\n${pyCheck.stdout}`);
     assert.ok(pyCheck.stdout.includes('PY_UNIT_OK'));
 
-    // Verify JS passes total_frames in jobSpec and preserves resumeFramesDir when post-processing fails
+    // Verify JS passes total_frames in jobSpec, accepts short <10KB previz MP4 slices, and preserves resumeFramesDir when post-processing fails
+    const flow = require('../engine/flow');
     const stubBlender = path.join(tmpDir, 'blender_stub.js');
     const capturedJobPath = path.join(tmpDir, 'captured_job.json');
-    fs.writeFileSync(stubBlender, `#!/usr/bin/env node
-const fs = require('fs');
+    fs.writeFileSync(stubBlender, `const fs = require('fs');
 const path = require('path');
 const args = process.argv.slice(2);
 const jobPath = args[args.indexOf('--') + 1];
 const job = JSON.parse(fs.readFileSync(jobPath, 'utf8'));
 fs.writeFileSync(${JSON.stringify(capturedJobPath)}, JSON.stringify(job), 'utf8');
-// Write 1x1 valid PNG frames via raw minimal PNG bytes? Copy transparentRgbaPng
 const pngBuf = fs.readFileSync(${JSON.stringify(transparentRgbaPng)});
-for (let i = 1; i <= job.total_frames; i++) {
+const startIdx = Array.isArray(job.frame_slice) ? job.frame_slice[0] : 0;
+const endIdx = Array.isArray(job.frame_slice) ? job.frame_slice[1] : job.total_frames;
+for (let i = startIdx + 1; i <= endIdx; i++) {
   fs.writeFileSync(path.join(job.frames_dir, 'frame_' + String(i).padStart(4, '0') + '.png'), pngBuf);
 }
 if (job.export_keyframes && job.start_keyframe_path) {
-  // Intentionally write invalid PNG so keyframe post-processing fails while MP4 succeeds
   fs.writeFileSync(job.start_keyframe_path, Buffer.from('CORRUPT_PNG'));
 }
 console.log(JSON.stringify({ ok: true, total_frames: job.total_frames }));
 `, 'utf8');
-    fs.chmodSync(stubBlender, 0o755);
+
+    const stubBlenderInfo = {
+      bin: process.execPath,
+      prefixArgs: [stubBlender],
+      version: 'Blender 4.5-stub',
+      isWinExe: false
+    };
 
     const driftRendersDir = path.join(tmpDir, 'renders_drift');
     const driftShot = {
@@ -863,22 +904,43 @@ console.log(JSON.stringify({ ok: true, total_frames: job.total_frames }));
         resume: true
       }
     };
-    let postFailCaught = false;
+    let postFailErr = null;
     try {
       await previz.renderPrevizForShot(driftShot, { project_name: 'drift_ep' }, {
         rendersDir: driftRendersDir,
-        blenderInfo: { bin: stubBlender, version: 'Blender 4.5-stub', isWinExe: false }
+        blenderInfo: stubBlenderInfo
       });
-    } catch {
-      postFailCaught = true;
+    } catch (err) {
+      postFailErr = err;
     }
-    assert.strictEqual(postFailCaught, true, 'Corrupt keyframe post-processing must fail the shot');
+    assert.ok(postFailErr, 'Corrupt keyframe post-processing must fail the shot');
     const capturedJob = JSON.parse(fs.readFileSync(capturedJobPath, 'utf8'));
     assert.strictEqual(capturedJob.total_frames, 23, 'jobSpec must pass JS-computed total_frames=23 for 1.5s @ 15fps');
     const previzDriftDir = path.join(driftRendersDir, 'drift_ep', 'previz');
+    const driftMp4Path = path.join(previzDriftDir, 'shot_drift_previz.mp4');
+    assert.ok(fs.existsSync(driftMp4Path), 'Full-shot MP4 must have been encoded before keyframe post-processing failed');
+    assert.strictEqual(
+      flow.verifyVideoFileWithFfprobe(driftMp4Path, { minBytes: 512 }).valid,
+      true,
+      'Encoded MP4 must pass ffprobe verification with minBytes: 512'
+    );
+    assert.ok(
+      !/file_too_small|ffprobe/i.test(String(postFailErr.message || '')),
+      `Error must come from keyframe post-processing rather than ffprobe/file_too_small, got: ${postFailErr.message}`
+    );
     const leftoverResumeDirs = fs.readdirSync(previzDriftDir).filter(n => n.startsWith('.frames_shot_drift_'));
     assert.strictEqual(leftoverResumeDirs.length, 1, 'resumeFramesDir must be preserved when keyframe post-processing fails');
-    console.log('  [PASS] universal_previz.py behaviors, total_frames sync & resume preservation verified.\n');
+
+    // Short frame-slice (<10KB MP4) must pass ffprobe verification cleanly
+    const sliceRes = await previz.renderPrevizForShot(
+      { id: 'shot_slice', previz: { style: 'lookdev', fps: 15, duration_seconds: 1.5, width: 16, height: 16, backdrop_color: '#F5F6F8' } },
+      { project_name: 'drift_ep' },
+      { rendersDir: driftRendersDir, frames: '0:4', blenderInfo: stubBlenderInfo }
+    );
+    assert.strictEqual(sliceRes.ok, true);
+    assert.strictEqual(sliceRes.mode, 'frames');
+    assert.ok(fs.existsSync(sliceRes.mp4Path));
+    console.log('  [PASS] universal_previz.py behaviors, total_frames sync, short slice ffprobe & resume preservation verified.\n');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

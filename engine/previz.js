@@ -143,7 +143,12 @@ function resolveDimensionsFromRatio(ratio) {
   return { width: 1280, height: 720 };
 }
 
+const PREVIZ_MIN_MP4_BYTES = 512;
+
 function clampNumber(val, min, max, fallback) {
+  if (val === null || val === undefined || typeof val === 'boolean' || (typeof val === 'string' && val.trim() === '')) {
+    return fallback;
+  }
   const n = Number(val);
   if (!Number.isFinite(n)) return fallback;
   return Math.max(min, Math.min(max, n));
@@ -861,7 +866,7 @@ async function renderPrevizForShot(shot, sb = {}, options = {}) {
     const kfOk = !resolvedConfig.export_keyframes || (fs.existsSync(startKeyframe) && fs.existsSync(endKeyframe));
     const depthOk = !resolvedConfig.export_depth || fs.existsSync(depthMp4Path);
     if (storedHash === hash && kfOk && depthOk) {
-      const probe = flow.verifyVideoFileWithFfprobe(mp4Path);
+      const probe = flow.verifyVideoFileWithFfprobe(mp4Path, { minBytes: PREVIZ_MIN_MP4_BYTES });
       if (probe.valid) {
         console.log(`[✓] [3D Previz] ${shotId}: Cache hit (${hash.slice(0, 8)}, ${probe.width}x${probe.height}, ${probe.duration.toFixed(2)}s), bỏ qua.`);
         return {
@@ -953,6 +958,7 @@ async function renderPrevizForShot(shot, sb = {}, options = {}) {
     );
 
     const blenderArgs = [
+      ...(Array.isArray(blenderInfo.prefixArgs) ? blenderInfo.prefixArgs : []),
       '--background',
       '--factory-startup',
       '--python', toBlenderPath(TEMPLATE_SCRIPT),
@@ -1028,7 +1034,7 @@ async function renderPrevizForShot(shot, sb = {}, options = {}) {
         backdropColor: resolvedConfig.backdrop_color,
         grade: resolvedConfig.grade
       });
-      const probe = flow.verifyVideoFileWithFfprobe(sliceMp4Path);
+      const probe = flow.verifyVideoFileWithFfprobe(sliceMp4Path, { minBytes: PREVIZ_MIN_MP4_BYTES });
       if (!probe.valid) {
         throw new Error(`Video frame-slice previz không đạt kiểm định ffprobe (${probe.reason}): ${sliceMp4Path}`);
       }
@@ -1056,7 +1062,7 @@ async function renderPrevizForShot(shot, sb = {}, options = {}) {
       grade: resolvedConfig.grade
     });
 
-    const probe = flow.verifyVideoFileWithFfprobe(mp4Path);
+    const probe = flow.verifyVideoFileWithFfprobe(mp4Path, { minBytes: PREVIZ_MIN_MP4_BYTES });
     if (!probe.valid) {
       throw new Error(`Video 3D previz xuất ra không đạt kiểm định ffprobe (${probe.reason}): ${mp4Path}`);
     }

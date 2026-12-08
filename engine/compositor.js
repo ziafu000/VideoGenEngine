@@ -199,6 +199,9 @@ function resolveLoudnessConfig(sb = {}, options = {}) {
   };
 
   const clampNum = (val, lo, hi, fallback) => {
+    if (val === null || val === undefined || typeof val === 'boolean' || (typeof val === 'string' && val.trim() === '')) {
+      return fallback;
+    }
     const n = Number(val);
     if (!Number.isFinite(n)) return fallback;
     return Math.max(lo, Math.min(hi, n));
@@ -282,7 +285,10 @@ function buildLoudnormPass2Args(inputPath, outputPath, measured, opts = {}) {
   const cfg = resolveLoudnessConfig({}, { normalize: opts.target_lufs !== undefined || opts.true_peak_dbtp !== undefined || opts.lra !== undefined ? { enabled: true, ...opts } : true });
   const extractFinite = (a, b) => {
     const v = a !== undefined ? a : b;
-    return (v === null || v === undefined || v === '') ? NaN : Number(v);
+    if (v === null || v === undefined || typeof v === 'boolean' || (typeof v === 'string' && v.trim() === '')) {
+      return NaN;
+    }
+    return Number(v);
   };
   const mI = extractFinite(measured.integrated_lufs, measured.input_i);
   const mTP = extractFinite(measured.true_peak_dbtp, measured.input_tp);
@@ -1100,7 +1106,8 @@ async function compositeVideo({
   bgmVolume = 0.15,
   delays = [],
   aspectRatio = '16:9',
-  burnSubtitles = true
+  burnSubtitles = true,
+  loudness = null
 }) {
   const assembleBase = path.join(config.PROJECT_DIR, 'renders', 'temp_assemble');
   if (!fs.existsSync(assembleBase)) fs.mkdirSync(assembleBase, { recursive: true });
@@ -1340,6 +1347,12 @@ async function compositeVideo({
       throw err;
     }
 
+    let loudnessTelemetry = null;
+    const loudnessCfg = loudness && typeof loudness === 'object' ? loudness : null;
+    if (loudnessCfg && loudnessCfg.enabled) {
+      loudnessTelemetry = applyLoudnessNormalization(outputVideoPath, outputVideoPath, loudnessCfg);
+    }
+
     const finalDur = getDuration(outputVideoPath);
     const finalSize = (fs.statSync(outputVideoPath).size / 1024 / 1024).toFixed(2);
     console.log(`\n============================================================`);
@@ -1352,7 +1365,8 @@ async function compositeVideo({
       outputVideoPath,
       duration: finalDur,
       sizeMB: finalSize,
-      timelines
+      timelines,
+      ...(loudnessTelemetry ? { loudness: loudnessTelemetry } : {})
     };
   } finally {
     // Deterministic cleanup of THIS invocation's scratch files only (A09)
@@ -1836,12 +1850,9 @@ async function assembleStoryboard(sb, options = {}) {
     bgmPath: bgmPath,
     delays,
     aspectRatio: isShorts ? '9:16' : '16:9',
-    burnSubtitles: !noHardsub
+    burnSubtitles: !noHardsub,
+    loudness: loudnessCfg
   });
-
-  if (loudnessCfg.enabled) {
-    res.loudness = applyLoudnessNormalization(masterOutput, masterOutput, loudnessCfg);
-  }
 
   // Also keep a canonical alias ${safeTitle}_master.mp4 for backward compatibility
   const legacyAlias = path.join(config.OUTPUT_DIR, `${safeTitle}_master.mp4`);

@@ -95,6 +95,8 @@ def clear_scene():
 
 
 def clamp(val, lo, hi, default):
+    if val is None or isinstance(val, bool):
+        return default
     try:
         v = float(val)
         if math.isnan(v) or math.isinf(v):

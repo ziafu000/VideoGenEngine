@@ -317,7 +317,7 @@ async function runPipelineForStoryboard(sbPath, options = {}) {
                      (sb.project && (sb.project.mode === 'shorts' || sb.project.aspect_ratio === '9:16'));
     const noHardsub = sb.hardsub === false || (sb.subtitles && sb.subtitles.enabled === false) || (sb.project && sb.project.hardsub === false);
 
-    const effectiveAudioMix = audioMix || sb.audio_mix || {};
+    const effectiveAudioMix = audioMix ? { ...(sb.audio_mix || {}), ...audioMix } : (sb.audio_mix || {});
     const voiceVolume = typeof effectiveAudioMix.voice_volume === 'number' ? effectiveAudioMix.voice_volume : 1.0;
     const sfxVolume = typeof effectiveAudioMix.sfx_volume === 'number' ? effectiveAudioMix.sfx_volume : (typeof effectiveAudioMix.ambient_volume === 'number' ? effectiveAudioMix.ambient_volume : 0.25);
     const bgmVolume = typeof effectiveAudioMix.bgm_volume === 'number' ? effectiveAudioMix.bgm_volume : 0.15;
@@ -335,7 +335,8 @@ async function runPipelineForStoryboard(sbPath, options = {}) {
       bgmPath,
       delays,
       aspectRatio: isShorts ? '9:16' : '16:9',
-      burnSubtitles: !noHardsub
+      burnSubtitles: !noHardsub,
+      loudness: compositor.resolveLoudnessConfig({ audio_mix: effectiveAudioMix })
     });
 
     console.log(`[✓] Master video hoàn tất: ${masterOutput} (${compositeRes.duration.toFixed(2)}s)`);

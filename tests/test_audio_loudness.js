@@ -81,6 +81,21 @@ console.log('=== RUNNING AUDIO LOUDNESS NORMALIZATION & TELEMETRY TEST SUITE ===
     assert.strictEqual(ignoredShorthands.target_lufs, -14);
     assert.strictEqual(ignoredShorthands.true_peak_dbtp, -1.5);
     assert.strictEqual(ignoredShorthands.lra, 11);
+
+    // null, empty/whitespace strings, and booleans must use defaults rather than coercing to 0/1
+    const nullAndEmpty = compositor.resolveLoudnessConfig({
+      audio_mix: {
+        normalize: {
+          enabled: true,
+          target_lufs: null,
+          true_peak_dbtp: '',
+          lra: false
+        }
+      }
+    });
+    assert.strictEqual(nullAndEmpty.target_lufs, -14);
+    assert.strictEqual(nullAndEmpty.true_peak_dbtp, -1.5);
+    assert.strictEqual(nullAndEmpty.lra, 11);
     console.log('  [PASS] resolveLoudnessConfig defaults, opt-in & safe clamping verified.\n');
 
     // Test 2: parseLoudnormJson deterministic parsing (valid, noisy stderr, -inf silence, invalid)
@@ -235,7 +250,77 @@ console.log('=== RUNNING AUDIO LOUDNESS NORMALIZATION & TELEMETRY TEST SUITE ===
       Math.abs(cinemaRes.loudness.after.integrated_lufs - (-14.0)) <= 1.0,
       `Silent cinema normalized output must hit ~-14 LUFS, got ${cinemaRes.loudness.after.integrated_lufs}`
     );
-    console.log('  [PASS] Real FFmpeg 2-pass loudness normalization, silent fallback & compositeSilentCinema hook verified.\n');
+
+    // Opt-in hook in compositeVideo (voiced/standard mode)
+    const voicedOut = path.join(tmpDir, 'voiced_normalized.mp4');
+    const voicedRes = await compositor.compositeVideo({
+      videoFiles: [quietMp4],
+      audioFiles: [null],
+      outputVideoPath: voicedOut,
+      ambientVolume: 1.0,
+      bgmVolume: 0,
+      burnSubtitles: false,
+      loudness: compositor.resolveLoudnessConfig({ audio_mix: { normalize: true } })
+    });
+    assert.ok(voicedRes.loudness && voicedRes.loudness.ok, 'compositeVideo with loudness.enabled must return loudness telemetry');
+    assert.ok(
+      Math.abs(voicedRes.loudness.after.integrated_lufs - (-14.0)) <= 1.0,
+      `compositeVideo normalized output must hit ~-14 LUFS, got ${voicedRes.loudness.after.integrated_lufs}`
+    );
+
+    // pipeline_loop voiced mode must forward audio_mix.normalize into compositeVideo
+    const pipelineLoop = require('../engine/pipeline_loop');
+    const epId = `loudnorm_loop_test_${process.pid}`;
+    const epRenderDir = path.join(config.RENDERS_DIR, epId);
+    const fakeSbPath = path.join(tmpDir, `${epId}.json`);
+    fs.mkdirSync(epRenderDir, { recursive: true });
+    fs.copyFileSync(quietMp4, path.join(epRenderDir, 'shot_01.mp4'));
+    fs.writeFileSync(fakeSbPath, JSON.stringify({
+      project: { id: epId, title: 'Loudnorm Loop Test', aspect_ratio: '16:9' },
+      hardsub: false,
+      audio_mix: {
+        bgm_volume: 0,
+        normalize: { enabled: true, target_lufs: -16, true_peak_dbtp: -1.0, lra: 9 }
+      },
+      shots: [{ id: 'shot_01', duration_seconds: 2 }]
+    }), 'utf8');
+
+    const origCompositeVideo = compositor.compositeVideo;
+    const origWinDownloads = config.WIN_DOWNLOADS_DIR;
+    const rootMasterSub = path.join(config.RENDERS_DIR, 'master_subtitles.ass');
+    const hadRootMasterSub = fs.existsSync(rootMasterSub);
+    let capturedLoudnessOpt = null;
+    try {
+      config.WIN_DOWNLOADS_DIR = null;
+      compositor.compositeVideo = async (opts) => {
+        capturedLoudnessOpt = opts.loudness;
+        fs.mkdirSync(path.dirname(opts.outputVideoPath), { recursive: true });
+        fs.writeFileSync(opts.outputVideoPath, Buffer.from('FAKE_MASTER'));
+        return { outputVideoPath: opts.outputVideoPath, duration: 2.0, sizeMB: '0.01', timelines: [] };
+      };
+      await pipelineLoop.runPipelineForStoryboard(fakeSbPath, {
+        skipBridge: true,
+        skipRender: true,
+        skipVoice: true,
+        noUpload: true
+      });
+    } finally {
+      compositor.compositeVideo = origCompositeVideo;
+      config.WIN_DOWNLOADS_DIR = origWinDownloads;
+      try { fs.rmSync(epRenderDir, { recursive: true, force: true }); } catch {}
+      if (!hadRootMasterSub) {
+        try { if (fs.existsSync(rootMasterSub)) fs.unlinkSync(rootMasterSub); } catch {}
+      }
+      const fakeMaster = path.join(config.OUTPUT_DIR, `${epId}_master_1080p.mp4`);
+      try { if (fs.existsSync(fakeMaster)) fs.unlinkSync(fakeMaster); } catch {}
+    }
+    assert.deepStrictEqual(capturedLoudnessOpt, {
+      enabled: true,
+      target_lufs: -16,
+      true_peak_dbtp: -1.0,
+      lra: 9
+    }, 'pipeline_loop voiced mode must forward resolved audio_mix.normalize to compositeVideo');
+    console.log('  [PASS] Real FFmpeg 2-pass loudness normalization, silent fallback, compositeSilentCinema, compositeVideo & pipeline_loop hook verified.\n');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
