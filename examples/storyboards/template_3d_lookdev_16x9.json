@@ -1,0 +1,151 @@
+{
+  "$schema": "https://raw.githubusercontent.com/ziafu000/VideoGenEngine/main/examples/storyboards/schema_v2.json",
+  "project_name": "sample_3d_lookdev_16x9",
+  "title": "${PROJECT_TITLE_3D_LOOKDEV_EXAMPLE}",
+  "version": "2.0",
+  "aspect_ratio": "16:9",
+  "flow_mode": "ingredients",
+  "resolution": "1080p",
+  "clip_duration": 4,
+  "mode": "cinema_silent",
+  "tts": false,
+
+  "geometry": {
+    "aspect_ratio": "16:9",
+    "resolution": "1080p"
+  },
+
+  "visuals": {
+    "engine": "flow_video",
+    "model": "Omni 1.1 Flash",
+    "style": "${YOUR_TARGET_VISUAL_STYLE}"
+  },
+
+  "previz": {
+    "style": "lookdev",
+    "device": "auto",
+    "denoise": true,
+    "samples": 48,
+    "fps": 24,
+    "export_keyframes": true,
+    "export_depth": false
+  },
+
+  "audio_mix": {
+    "voice_volume": 0,
+    "sfx_volume": 0.35,
+    "bgm_volume": 0.75,
+    "normalize": {
+      "enabled": true,
+      "target_lufs": -14,
+      "true_peak_dbtp": -1.5,
+      "lra": 11
+    }
+  },
+
+  "youtube": {
+    "channel": "${YOUTUBE_CHANNEL_ID_OR_ALIAS}",
+    "title": "${YOUTUBE_TITLE}",
+    "description": "${YOUTUBE_DESCRIPTION}",
+    "visibility": "private"
+  },
+
+  "shots": [
+    {
+      "id": "shot_01",
+      "duration": 3,
+      "duration_seconds": 3,
+      "strategy": "HOOK",
+      "reference_video": "auto",
+      "previz": {
+        "style": "lookdev",
+        "environment": "studio_light",
+        "backdrop_color": "#F5F6F8",
+        "grade": "warm_studio",
+        "device": "auto",
+        "denoise": true,
+        "samples": 48,
+        "fps": 24,
+        "duration_seconds": 3,
+        "width": 1280,
+        "height": 720,
+        "seed": 7,
+        "export_keyframes": true,
+        "camera": {
+          "target": [[0.0, [0.0, 0.0, 0.55], "power2_out"], [1.0, [0.0, 0.0, 0.70]]],
+          "distance": [[0.0, 4.6, "power3_out"], [0.55, 3.1, "power2_in_out"], [1.0, 2.7]],
+          "elevation_deg": [[0.0, 26.0, "ease_in_out"], [1.0, 14.0]],
+          "angle_deg": [[0.0, -40.0, "power2_in_out"], [0.6, 15.0, "power3_out"], [1.0, 42.0]],
+          "lens_mm": [[0.0, 35.0, "ease_in_out"], [1.0, 50.0]]
+        },
+        "assets": [
+          {
+            "name": "ParametricVessel",
+            "forma_pipe": "base = cylinder(0.55, 0.22, 48) | bevel(all, 0.02)\nbody = cylinder(0.42, 0.85, 48) | bevel(all, 0.03) | translate(0, 0, 0.54)\ncap = cylinder(0.32, 0.16, 48) | bevel(all, 0.02) | translate(0, 0, 1.05)",
+            "pos": [0, 0, 0.11],
+            "part_materials": {
+              "base": "anodized",
+              "body": "glass",
+              "cap": "brushed_metal"
+            },
+            "part_in": [
+              ["base", 0.0],
+              ["body", 0.12],
+              ["cap", 0.28]
+            ]
+          }
+        ]
+      },
+      "flow_prompt": "Widescreen 16:9 commercial studio hero shot matching the exact 3D silhouette, refraction, and camera track of the reference video. Crisp studio softbox specular reflections, subtle grounded shadow on bright seamless backdrop. AUDIO: SFX ONLY. STRICTLY NO VOICE. NO SPEECH. NO DIALOGUE. CLEAN FOOTAGE ONLY. STRICTLY NO ON-SCREEN TEXT. NO SUBTITLES. NO CAPTIONS."
+    },
+    {
+      "id": "shot_02",
+      "duration": 3,
+      "duration_seconds": 3,
+      "strategy": "LITERAL",
+      "reference_video": "auto",
+      "previz": {
+        "style": "lookdev",
+        "environment": "dark_lookdev",
+        "grade": "neutral_ink",
+        "device": "auto",
+        "denoise": true,
+        "samples": 48,
+        "fps": 24,
+        "duration_seconds": 3,
+        "width": 1280,
+        "height": 720,
+        "seed": 11,
+        "camera": {
+          "target": [0.0, 0.0, 0.55],
+          "distance": [[0.0, 3.8, "power2_in_out"], [1.0, 2.8]],
+          "elevation_deg": [[0.0, 18.0, "ease_in_out"], [1.0, 24.0]],
+          "angle_deg": [[0.0, -25.0, "linear"], [1.0, 35.0]],
+          "lens_mm": 45
+        },
+        "assets": [
+          {
+            "name": "PrecisionCore",
+            "forma_pipe": "frame = box(0.95, 0.95, 0.95) | bevel(all, 0.06) | translate(0, 0, 0.48)\nlens = sphere(0.32, 32) | translate(0, -0.45, 0.52)",
+            "pos": [0, 0, 0],
+            "material": {
+              "base_color": "#2A303C",
+              "metallic": 0.9,
+              "roughness": 0.22,
+              "coat": 0.25,
+              "specular": 0.6
+            },
+            "part_materials": {
+              "lens": "coated_lens"
+            },
+            "build_z": [
+              [0.0, 0.0, "power2_out"],
+              [0.75, 1.15]
+            ]
+          }
+        ]
+      },
+      "flow_prompt": "Widescreen 16:9 dark lookdev product reveal following the exact 3D camera sweep and vertical material transition of the reference video. Dramatic softbox strip reflections on dark anodized metal and coated optics. AUDIO: SFX ONLY. STRICTLY NO VOICE. NO SPEECH. NO DIALOGUE. CLEAN FOOTAGE ONLY. STRICTLY NO ON-SCREEN TEXT. NO SUBTITLES. NO CAPTIONS."
+    }
+  ]
+}

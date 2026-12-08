@@ -326,14 +326,218 @@ console.log(JSON.stringify({
     assert.strictEqual(mockedPresentCaps.blender.bin, 'blender');
     assert.strictEqual(mockedPresentCaps.forma.bin, 'forma');
 
-    // Test 5: CLI --help documents new commands
-    console.log('\nTest 5: CLI --help documentation for asset3d, previz, render --with-previz...');
+    // Test 5: CLI --help documents new commands & flags
+    console.log('\nTest 5: CLI --help documentation for asset3d, previz (lookdev/gpu/still/frames/resume), render --with-previz...');
     const cliPath = path.join(config.PROJECT_DIR, 'videogen');
     const helpOut = execFileSync(process.execPath, [cliPath, '--help'], { encoding: 'utf8' });
     assert.ok(helpOut.includes('./videogen asset3d'), 'CLI --help must document asset3d');
     assert.ok(helpOut.includes('./videogen previz'), 'CLI --help must document previz');
+    assert.ok(helpOut.includes('lookdev'), 'CLI --help must document lookdev style');
+    assert.ok(helpOut.includes('--still='), 'CLI --help must document --still');
+    assert.ok(helpOut.includes('--frames='), 'CLI --help must document --frames');
+    assert.ok(helpOut.includes('--resume'), 'CLI --help must document --resume');
     assert.ok(helpOut.includes('--with-previz'), 'CLI --help must document render --with-previz');
     console.log('  [PASS] Doctor optional 3D checks & CLI --help verified.\n');
+
+    // Test 6: Lookdev defaults, GPU/OIDN, environments, samples up to 256, strict backdrop_color & grade validation
+    console.log('Test 6: Lookdev config defaults, GPU/OIDN, strict backdrop_color & grade injection guards...');
+    const cfgLookdev = previz.resolvePrevizConfig(
+      { id: 'shot_ld', duration_seconds: 2, previz: { style: 'lookdev', fps: 12 } },
+      {}
+    );
+    assert.strictEqual(cfgLookdev.style, 'lookdev');
+    assert.strictEqual(cfgLookdev.device, 'auto', 'lookdev must default device to auto');
+    assert.strictEqual(cfgLookdev.denoise, true, 'lookdev must default denoise to true');
+    assert.strictEqual(cfgLookdev.samples, 48, 'lookdev must default samples to 48');
+    assert.strictEqual(cfgLookdev.environment, 'dark_lookdev', 'lookdev must default environment to dark_lookdev');
+    assert.strictEqual(cfgLookdev.seed, 7);
+    assert.strictEqual(cfgLookdev.timeout_ms, 600000);
+    assert.strictEqual(cfgLookdev.total_frames, 24);
+
+    // Legacy styles keep cpu + denoise=false + samples=12 + environment=default
+    const cfgLegacyClay = previz.resolvePrevizConfig({ id: 'shot_clay', previz: { style: 'clay' } }, {});
+    assert.strictEqual(cfgLegacyClay.device, 'cpu');
+    assert.strictEqual(cfgLegacyClay.denoise, false);
+    assert.strictEqual(cfgLegacyClay.samples, 12);
+    assert.strictEqual(cfgLegacyClay.environment, 'default');
+
+    // CLI overrides: --gpu -> cuda, --device overrides --gpu, --no-denoise, samples ceiling 256, timeout bounds
+    const cfgGpu = previz.resolvePrevizConfig(
+      { id: 'shot_gpu', previz: { style: 'lit', samples: 999, timeout_ms: 99999999 } },
+      {},
+      { gpu: true, denoise: true }
+    );
+    assert.strictEqual(cfgGpu.device, 'cuda');
+    assert.strictEqual(cfgGpu.denoise, true);
+    assert.strictEqual(cfgGpu.samples, 256, 'samples ceiling must clamp at 256');
+    assert.strictEqual(cfgGpu.timeout_ms, 3600000, 'timeout_ms ceiling must clamp at 3600000');
+
+    const cfgDeviceOverride = previz.resolvePrevizConfig(
+      { id: 'shot_optix', previz: { style: 'lookdev' } },
+      {},
+      { gpu: true, device: 'optix', denoise: false }
+    );
+    assert.strictEqual(cfgDeviceOverride.device, 'optix', '--device must override --gpu');
+    assert.strictEqual(cfgDeviceOverride.denoise, false);
+
+    // Strict backdrop_color hex validation (zero FFmpeg filter injection)
+    assert.strictEqual(previz.validateBackdropColor('#f5f6f8'), '#F5F6F8');
+    assert.strictEqual(previz.validateBackdropColor(null), null);
+    for (const badColor of ['red', '#FFF', '#12345G', '#F5F6F8:s=1x1,drawtext=text=pwn', '0xFFFFFF', 123456]) {
+      assert.throws(() => previz.validateBackdropColor(badColor), /Invalid previz backdrop_color/i, `Must reject invalid backdrop_color: ${badColor}`);
+    }
+
+    // Strict grade preset & bounded numeric object validation (zero FFmpeg filter injection)
+    assert.strictEqual(previz.normalizeGradeConfig('none'), null);
+    const neutralGrade = previz.normalizeGradeConfig('neutral_ink');
+    assert.strictEqual(neutralGrade.preset, 'neutral_ink');
+    const warmGrade = previz.normalizeGradeConfig('warm_studio');
+    assert.strictEqual(warmGrade.preset, 'warm_studio');
+    const customGrade = previz.normalizeGradeConfig({ rs: 0.05, bs: -0.02, saturation: 1.08, black_lift: 0.02 });
+    assert.strictEqual(customGrade.preset, 'custom');
+    assert.strictEqual(customGrade.rs, 0.05);
+    assert.strictEqual(customGrade.saturation, 1.08);
+    assert.strictEqual(customGrade.black_lift, 0.02);
+
+    for (const badGrade of [
+      'eq=contrast=2,drawtext=text=injected',
+      'custom_unknown_preset',
+      { rs: '0.1;evil' },
+      { rs: 5.0 },
+      { saturation: -1 },
+      { black_lift: 0.9 },
+      { filter: 'hue=s=0' }
+    ]) {
+      assert.throws(() => previz.normalizeGradeConfig(badGrade), /Invalid previz grade/i, `Must reject invalid grade: ${JSON.stringify(badGrade)}`);
+    }
+
+    // FFmpeg encode & still post-process arg builders
+    const encodeArgsBackdrop = previz.buildPrevizEncodeArgs({
+      framesPattern: '/tmp/frames/frame_%04d.png',
+      outputMp4: '/tmp/out.mp4',
+      fps: 24,
+      width: 1280,
+      height: 720,
+      startNumber: 5,
+      backdropColor: '#F5F6F8',
+      grade: neutralGrade
+    });
+    assert.ok(encodeArgsBackdrop.includes('color=c=0xF5F6F8:s=1280x720:r=24'), 'Backdrop lavfi color source must use validated 0xRRGGBB');
+    assert.ok(encodeArgsBackdrop.includes('-start_number') && encodeArgsBackdrop.includes('5'), 'Slice startNumber must pass -start_number');
+    const fcIdx = encodeArgsBackdrop.indexOf('-filter_complex');
+    assert.ok(fcIdx !== -1 && encodeArgsBackdrop[fcIdx + 1].includes('overlay=shortest=1:format=auto'), 'Backdrop composite must overlay RGBA frames');
+    assert.ok(encodeArgsBackdrop[fcIdx + 1].includes('colorbalance=') && encodeArgsBackdrop[fcIdx + 1].includes('curves='), 'Grade filters must chain safely');
+
+    const stillArgs = previz.buildStillPostProcessArgs({
+      inputPng: '/tmp/frame_0001.png',
+      outputPng: '/tmp/shot_still_0.png',
+      width: 1280,
+      height: 720,
+      backdropColor: '#F5F6F8',
+      grade: warmGrade
+    });
+    assert.ok(Array.isArray(stillArgs) && stillArgs.includes('-filter_complex'), 'Still post-process must composite backdrop & grade');
+    assert.strictEqual(
+      previz.buildStillPostProcessArgs({ inputPng: '/tmp/a.png', outputPng: '/tmp/b.png' }),
+      null,
+      'Still post-process with no backdrop/grade returns null (direct copy)'
+    );
+
+    // Still & frames slice strict validation
+    assert.strictEqual(previz.parseStillFrame('0', 24), 0);
+    assert.strictEqual(previz.parseStillFrame(99, 24), 23, 'still frame clamps to total_frames - 1');
+    assert.throws(() => previz.parseStillFrame('-1', 24), /Invalid --still/i);
+    assert.throws(() => previz.parseStillFrame('abc', 24), /Invalid --still/i);
+
+    assert.deepStrictEqual(previz.parseFramesSlice('0:12', 24), { start: 0, end: 12 });
+    assert.throws(() => previz.parseFramesSlice('12:12', 24), /Invalid --frames/i);
+    assert.throws(() => previz.parseFramesSlice('0:25', 24), /Invalid --frames/i);
+    assert.throws(() => previz.parseFramesSlice('-1:5', 24), /Invalid --frames/i);
+    assert.throws(
+      () => previz.resolvePrevizConfig({ id: 's_both', previz: { duration_seconds: 1, fps: 12 } }, {}, { still: 0, frames: '0:6' }),
+      /Cannot combine --still and --frames/i
+    );
+    console.log('  [PASS] Lookdev defaults, GPU/OIDN, strict backdrop/grade guards, FFmpeg builders & still/frames validation verified.\n');
+
+    // Test 7: computePrevizHash v2 determinism, invalidation on visual fields, immunity to volatile flags & camera/reveal serialization
+    console.log('Test 7: computePrevizHash v2 invalidation, volatile-flag immunity & camera track / PBR / reveal serialization...');
+    const baseShot = {
+      id: 's_ld',
+      previz: {
+        style: 'lookdev',
+        environment: 'dark_lookdev',
+        denoise: true,
+        samples: 32,
+        seed: 7,
+        backdrop_color: '#0C0F14',
+        grade: 'neutral_ink',
+        camera: {
+          distance: [[0.0, 4.5, 'power3_out'], [0.5, 3.0, 'power2_in_out'], [1.0, 2.5]],
+          elevation_deg: [[0.0, 24, 'ease_in_out'], [1.0, 14]],
+          angle_deg: [[0.0, -30, 'linear'], [1.0, 30]],
+          lens_mm: [[0.0, 35], [1.0, 50]],
+          target: [[0.0, [0, 0, 0.5]], [1.0, [0, 0, 0.8]]]
+        },
+        assets: [
+          {
+            name: 'HeroProp',
+            path: outGlb,
+            material: { base_color: '#20242A', metallic: 0.9, roughness: 0.2 },
+            part_materials: { body: 'glass', cap: 'brushed_metal' },
+            part_in: [['body', 0.1], ['cap', 0.3]],
+            build_z: [[0.0, 0.0, 'power2_out'], [0.8, 1.2]]
+          }
+        ]
+      }
+    };
+
+    const hBase = previz.computePrevizHash(baseShot, {}, baseShot.previz.assets);
+    // Volatile execution flags MUST NOT change the hash
+    const hVolatile = previz.computePrevizHash(baseShot, {}, baseShot.previz.assets, {
+      device: 'cpu',
+      resume: true,
+      force: true,
+      timeoutMs: 90000
+    });
+    assert.strictEqual(hBase, hVolatile, 'Volatile flags (device/resume/force/timeoutMs) must not change MD5 hash');
+
+    // Visual-affecting fields MUST invalidate the hash
+    const mutations = [
+      { label: 'denoise', patch: { denoise: false } },
+      { label: 'environment', patch: { environment: 'studio_light' } },
+      { label: 'backdrop_color', patch: { backdrop_color: '#F5F6F8' } },
+      { label: 'grade', patch: { grade: 'warm_studio' } },
+      { label: 'seed', patch: { seed: 42 } },
+      { label: 'camera track', patch: { camera: { ...baseShot.previz.camera, lens_mm: [[0.0, 35], [1.0, 85]] } } }
+    ];
+    for (const m of mutations) {
+      const mutated = { id: 's_ld', previz: { ...baseShot.previz, ...m.patch } };
+      const hMut = previz.computePrevizHash(mutated, {}, mutated.previz.assets);
+      assert.notStrictEqual(hBase, hMut, `Changing ${m.label} must invalidate computePrevizHash`);
+    }
+
+    const assetMutations = [
+      { label: 'material', patch: { material: 'polished_chrome' } },
+      { label: 'part_materials', patch: { part_materials: { body: 'coated_lens', cap: 'brushed_metal' } } },
+      { label: 'part_in', patch: { part_in: [['body', 0.25], ['cap', 0.4]] } },
+      { label: 'build_z', patch: { build_z: [[0.0, 0.0], [1.0, 2.0]] } }
+    ];
+    for (const am of assetMutations) {
+      const assetsMut = [{ ...baseShot.previz.assets[0], ...am.patch }];
+      const hMut = previz.computePrevizHash(baseShot, {}, assetsMut);
+      assert.notStrictEqual(hBase, hMut, `Changing asset.${am.label} must invalidate computePrevizHash`);
+    }
+
+    // Verify template_3d_lookdev_16x9.json loads cleanly & resolves valid config for every shot
+    const lookdevTemplatePath = path.join(config.PROJECT_DIR, 'examples', 'storyboards', 'template_3d_lookdev_16x9.json');
+    const lookdevTemplate = JSON.parse(fs.readFileSync(lookdevTemplatePath, 'utf8'));
+    assert.ok(Array.isArray(lookdevTemplate.shots) && lookdevTemplate.shots.length >= 2);
+    for (const sh of lookdevTemplate.shots) {
+      const resolved = previz.resolvePrevizConfig(sh, lookdevTemplate);
+      assert.strictEqual(resolved.style, 'lookdev');
+      assert.strictEqual(resolved.denoise, true);
+    }
+    console.log('  [PASS] computePrevizHash v2 invalidation, volatile-flag immunity & template_3d_lookdev_16x9.json verified.\n');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

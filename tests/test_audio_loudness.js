@@ -1,0 +1,212 @@
+const assert = require('assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { execFileSync } = require('child_process');
+const config = require('../engine/config');
+const compositor = require('../engine/compositor');
+
+console.log('=== RUNNING AUDIO LOUDNESS NORMALIZATION & TELEMETRY TEST SUITE ===\n');
+
+(async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vg-audio-loudness-test-'));
+
+  try {
+    // Test 1: resolveLoudnessConfig defaults, opt-in enable, and safe FFmpeg bounds clamping
+    console.log('Test 1: resolveLoudnessConfig defaults, opt-in & bounds clamping...');
+    const defCfg = compositor.resolveLoudnessConfig({});
+    assert.deepStrictEqual(defCfg, {
+      enabled: false,
+      target_lufs: -14,
+      true_peak_dbtp: -1.5,
+      lra: 11
+    });
+
+    const boolTrue = compositor.resolveLoudnessConfig({ audio_mix: { normalize: true } });
+    assert.strictEqual(boolTrue.enabled, true);
+    assert.strictEqual(boolTrue.target_lufs, -14);
+    assert.strictEqual(boolTrue.true_peak_dbtp, -1.5);
+    assert.strictEqual(boolTrue.lra, 11);
+
+    const boolFalse = compositor.resolveLoudnessConfig({ audio_mix: { normalize: false } });
+    assert.strictEqual(boolFalse.enabled, false);
+
+    const customObj = compositor.resolveLoudnessConfig({
+      audio_mix: {
+        normalize: {
+          target_lufs: -16,
+          true_peak_dbtp: -1.0,
+          lra: 7
+        }
+      }
+    });
+    assert.strictEqual(customObj.enabled, true, 'Object without explicit enabled defaults to enabled=true');
+    assert.strictEqual(customObj.target_lufs, -16);
+    assert.strictEqual(customObj.true_peak_dbtp, -1.0);
+    assert.strictEqual(customObj.lra, 7);
+
+    const clamped = compositor.resolveLoudnessConfig({
+      audio_mix: {
+        normalize: {
+          enabled: true,
+          target_lufs: -999,
+          true_peak_dbtp: 12,
+          lra: 200
+        }
+      }
+    });
+    assert.strictEqual(clamped.target_lufs, -70, 'I must clamp to [-70, -5]');
+    assert.strictEqual(clamped.true_peak_dbtp, 0, 'TP must clamp to [-9, 0]');
+    assert.strictEqual(clamped.lra, 50, 'LRA must clamp to [1, 50]');
+
+    const clampedOtherSide = compositor.resolveLoudnessConfig({
+      audio_mix: {
+        normalize: {
+          enabled: true,
+          target_lufs: 5,
+          true_peak_dbtp: -50,
+          lra: 0
+        }
+      }
+    });
+    assert.strictEqual(clampedOtherSide.target_lufs, -5);
+    assert.strictEqual(clampedOtherSide.true_peak_dbtp, -9);
+    assert.strictEqual(clampedOtherSide.lra, 1);
+    console.log('  [PASS] resolveLoudnessConfig defaults, opt-in & safe clamping verified.\n');
+
+    // Test 2: parseLoudnormJson deterministic parsing (valid, noisy stderr, -inf silence, invalid)
+    console.log('Test 2: parseLoudnormJson deterministic parsing...');
+    const sampleStderr = [
+      'Input #0, mov,mp4,m4a,3gp,3g2,mj2, from "in.mp4":',
+      'Stream mapping: Stream #0:1 -> #0:0',
+      '[Parsed_loudnorm_0 @ 0x55a1] {',
+      '  "input_i" : "-23.45",',
+      '  "input_tp" : "-6.12",',
+      '  "input_lra" : "4.20",',
+      '  "input_thresh" : "-33.90",',
+      '  "output_i" : "-14.01",',
+      '  "output_tp" : "-1.50",',
+      '  "output_lra" : "3.90",',
+      '  "output_thresh" : "-24.50",',
+      '  "normalization_type" : "dynamic",',
+      '  "target_offset" : "0.01"',
+      '}'
+    ].join('\n');
+    const parsed = compositor.parseLoudnormJson(sampleStderr);
+    assert.deepStrictEqual(parsed, {
+      input_i: -23.45,
+      input_tp: -6.12,
+      input_lra: 4.2,
+      input_thresh: -33.9,
+      target_offset: 0.01
+    });
+
+    const silentStderr = '[Parsed_loudnorm_0 @ 0x1] {\n  "input_i" : "-inf",\n  "input_tp" : "-inf",\n  "input_lra" : "0.00",\n  "input_thresh" : "-inf",\n  "target_offset" : "inf"\n}';
+    const parsedSilent = compositor.parseLoudnormJson(silentStderr);
+    assert.strictEqual(parsedSilent.input_i, null);
+    assert.strictEqual(parsedSilent.input_tp, null);
+    assert.strictEqual(parsedSilent.input_lra, 0);
+    assert.strictEqual(compositor.parseLoudnormJson('no json here'), null);
+    assert.strictEqual(compositor.parseLoudnormJson(''), null);
+    console.log('  [PASS] parseLoudnormJson verified.\n');
+
+    // Test 3: buildLoudnormPass1Args & buildLoudnormPass2Args construction
+    console.log('Test 3: 2-pass FFmpeg loudnorm argument builders...');
+    const p1Args = compositor.buildLoudnormPass1Args('/tmp/test.mp4', { target_lufs: -14, true_peak_dbtp: -1.5, lra: 11 });
+    assert.ok(p1Args.includes('-f') && p1Args.includes('null') && p1Args[p1Args.length - 1] === '-');
+    assert.ok(p1Args.some(a => a.includes('loudnorm=I=-14:TP=-1.5:LRA=11:print_format=json')));
+
+    const p2Args = compositor.buildLoudnormPass2Args(
+      '/tmp/in.mp4',
+      '/tmp/out.mp4',
+      { integrated_lufs: -23.45, true_peak_dbtp: -6.12, lra: 4.2, threshold: -33.9, target_offset: 0.01 },
+      { target_lufs: -14, true_peak_dbtp: -1.5, lra: 11 }
+    );
+    assert.ok(p2Args.includes('-c:v') && p2Args.includes('copy'), 'Pass 2 must stream-copy video');
+    assert.ok(p2Args.includes('-c:a') && p2Args.includes('aac') && p2Args.includes('192k') && p2Args.includes('48000'));
+    const afIdx = p2Args.indexOf('-af');
+    assert.ok(
+      afIdx !== -1 &&
+      p2Args[afIdx + 1].includes('measured_I=-23.45:measured_TP=-6.12:measured_LRA=4.20:measured_thresh=-33.90:offset=0.01:linear=true'),
+      'Pass 2 filter must include all measured 2-pass parameters and linear=true'
+    );
+    console.log('  [PASS] 2-pass FFmpeg loudnorm argument arrays verified.\n');
+
+    // Test 4: Real synthetic FFmpeg E2E loudness measurement & 2-pass normalization + silent-cinema opt-in hook
+    console.log('Test 4: Real FFmpeg synthetic 2-pass loudness normalization & telemetry...');
+    const quietMp4 = path.join(tmpDir, 'quiet_input.mp4');
+    const normalizedMp4 = path.join(tmpDir, 'normalized_output.mp4');
+    execFileSync('ffmpeg', [
+      '-nostdin', '-y',
+      '-f', 'lavfi', '-i', 'color=c=#10141A:s=320x180:r=24:d=2',
+      '-f', 'lavfi', '-i', 'sine=f=440:sample_rate=48000:d=2',
+      '-af', 'volume=-18dB',
+      '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p',
+      '-c:a', 'aac', '-b:a', '128k', '-shortest',
+      config.toWinPath(quietMp4)
+    ], { stdio: 'ignore' });
+
+    const pre = compositor.measureAudioLoudness(quietMp4);
+    assert.strictEqual(pre.ok, true, `Pre-measurement must succeed: ${pre.reason || ''}`);
+    assert.ok(pre.integrated_lufs < -18, `Quiet input should measure below -18 LUFS, got ${pre.integrated_lufs}`);
+
+    const normRes = compositor.applyLoudnessNormalization(quietMp4, normalizedMp4, {
+      target_lufs: -14,
+      true_peak_dbtp: -1.5,
+      lra: 11
+    });
+    assert.strictEqual(normRes.ok, true);
+    assert.strictEqual(normRes.skipped, false);
+    assert.ok(fs.existsSync(normalizedMp4));
+    assert.ok(
+      Math.abs(normRes.after.integrated_lufs - (-14.0)) <= 1.0,
+      `Normalized LUFS must be within +-1.0 LU of -14.0, got ${normRes.after.integrated_lufs}`
+    );
+    assert.ok(
+      normRes.after.true_peak_dbtp <= -1.4,
+      `Normalized true peak must be <= -1.4 dBTP (target -1.5), got ${normRes.after.true_peak_dbtp}`
+    );
+
+    // Silent audio track skips normalization gracefully without crashing
+    const silentMp4 = path.join(tmpDir, 'silent_input.mp4');
+    const silentOut = path.join(tmpDir, 'silent_output.mp4');
+    execFileSync('ffmpeg', [
+      '-nostdin', '-y',
+      '-f', 'lavfi', '-i', 'color=c=black:s=320x180:r=24:d=1',
+      '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo:d=1',
+      '-c:v', 'libx264', '-preset', 'ultrafast', '-pix_fmt', 'yuv420p',
+      '-c:a', 'aac', '-shortest',
+      config.toWinPath(silentMp4)
+    ], { stdio: 'ignore' });
+    const silentRes = compositor.applyLoudnessNormalization(silentMp4, silentOut, { target_lufs: -14 });
+    assert.strictEqual(silentRes.skipped, true, 'Pure silent track must skip gracefully');
+    assert.ok(fs.existsSync(silentOut), 'Skipped normalization must still preserve output file');
+
+    // Opt-in hook in compositeSilentCinema
+    const cinemaOut = path.join(tmpDir, 'cinema_normalized.mp4');
+    const cinemaRes = await compositor.compositeSilentCinema({
+      videoFiles: [quietMp4],
+      outputVideoPath: cinemaOut,
+      width: 320,
+      height: 180,
+      fps: 24,
+      xfadeDuration: 0,
+      sfxVolume: 0.5,
+      bgmVolume: 0,
+      loudness: compositor.resolveLoudnessConfig({ audio_mix: { normalize: true } })
+    });
+    assert.ok(cinemaRes.loudness && cinemaRes.loudness.ok, 'compositeSilentCinema with loudness.enabled must return loudness telemetry');
+    assert.ok(
+      Math.abs(cinemaRes.loudness.after.integrated_lufs - (-14.0)) <= 1.0,
+      `Silent cinema normalized output must hit ~-14 LUFS, got ${cinemaRes.loudness.after.integrated_lufs}`
+    );
+    console.log('  [PASS] Real FFmpeg 2-pass loudness normalization, silent fallback & compositeSilentCinema hook verified.\n');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  console.log('=== ALL AUDIO LOUDNESS NORMALIZATION TESTS PASSED ===');
+})().catch(err => {
+  console.error('\n[FAIL] Audio loudness test suite failed:', err);
+  process.exit(1);
+});

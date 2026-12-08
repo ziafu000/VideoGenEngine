@@ -1,7 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { execFileSync } = require('child_process');
+const { execFileSync, spawnSync } = require('child_process');
 const config = require('./config');
 
 const durationCache = new Map();
@@ -184,6 +184,251 @@ function safeCopyAlias(srcPath, destPath, options = {}) {
 
   copyFn(resolvedSrc, resolvedDest);
   return true;
+}
+
+/**
+ * Pure helper: resolve opt-in FFmpeg 2-pass loudnorm settings from storyboard audio_mix.normalize or options.
+ * Disabled by default for 100% backward compatibility.
+ */
+function resolveLoudnessConfig(sb = {}, options = {}) {
+  const defaults = {
+    enabled: false,
+    target_lufs: -14,
+    true_peak_dbtp: -1.5,
+    lra: 11
+  };
+
+  const clampNum = (val, lo, hi, fallback) => {
+    const n = Number(val);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.max(lo, Math.min(hi, n));
+  };
+
+  const raw = options && options.normalize !== undefined
+    ? options.normalize
+    : ((sb && sb.audio_mix && sb.audio_mix.normalize !== undefined)
+      ? sb.audio_mix.normalize
+      : (sb && sb.normalize !== undefined ? sb.normalize : false));
+
+  if (raw === null || raw === undefined || raw === false) {
+    return { ...defaults, enabled: false };
+  }
+  if (raw === true) {
+    return { ...defaults, enabled: true };
+  }
+  if (typeof raw === 'object' && !Array.isArray(raw)) {
+    const enabled = raw.enabled !== undefined ? Boolean(raw.enabled) : true;
+    return {
+      enabled,
+      target_lufs: clampNum(raw.target_lufs ?? raw.I, -70, -5, defaults.target_lufs),
+      true_peak_dbtp: clampNum(raw.true_peak_dbtp ?? raw.TP, -9, 0, defaults.true_peak_dbtp),
+      lra: clampNum(raw.lra ?? raw.LRA, 1, 50, defaults.lra)
+    };
+  }
+  return { ...defaults, enabled: false };
+}
+
+/**
+ * Pure deterministic parser for FFmpeg loudnorm=print_format=json stderr output.
+ */
+function parseLoudnormJson(stderrText) {
+  if (!stderrText || typeof stderrText !== 'string') return null;
+  const matches = stderrText.match(/\{[^{}]*"input_i"\s*:[^{}]*\}/g);
+  if (!matches || matches.length === 0) return null;
+  const parseNum = (v) => {
+    if (v === null || v === undefined) return null;
+    const s = String(v).trim().toLowerCase();
+    if (s === '-inf' || s === 'inf' || s === '+inf' || s === 'nan') return null;
+    const n = parseFloat(s);
+    return Number.isFinite(n) ? n : null;
+  };
+  for (let i = matches.length - 1; i >= 0; i--) {
+    try {
+      const obj = JSON.parse(matches[i]);
+      if (obj && Object.prototype.hasOwnProperty.call(obj, 'input_i')) {
+        return {
+          input_i: parseNum(obj.input_i),
+          input_tp: parseNum(obj.input_tp),
+          input_lra: parseNum(obj.input_lra),
+          input_thresh: parseNum(obj.input_thresh),
+          target_offset: parseNum(obj.target_offset)
+        };
+      }
+    } catch {}
+  }
+  return null;
+}
+
+/**
+ * Pure builder for FFmpeg loudnorm Pass 1 (analysis) argument array.
+ */
+function buildLoudnormPass1Args(filePath, opts = {}) {
+  const cfg = resolveLoudnessConfig({}, { normalize: opts.target_lufs !== undefined || opts.true_peak_dbtp !== undefined || opts.lra !== undefined ? { enabled: true, ...opts } : true });
+  return [
+    '-nostdin',
+    '-hide_banner',
+    '-i', config.toWinPath(filePath),
+    '-af', `loudnorm=I=${cfg.target_lufs}:TP=${cfg.true_peak_dbtp}:LRA=${cfg.lra}:print_format=json`,
+    '-f', 'null',
+    '-'
+  ];
+}
+
+/**
+ * Pure builder for FFmpeg loudnorm Pass 2 (linear 2-pass apply) argument array.
+ */
+function buildLoudnormPass2Args(inputPath, outputPath, measured, opts = {}) {
+  const cfg = resolveLoudnessConfig({}, { normalize: opts.target_lufs !== undefined || opts.true_peak_dbtp !== undefined || opts.lra !== undefined ? { enabled: true, ...opts } : true });
+  const mI = Number(measured.integrated_lufs ?? measured.input_i);
+  const mTP = Number(measured.true_peak_dbtp ?? measured.input_tp);
+  const mLRA = Number(measured.lra ?? measured.input_lra);
+  const mThresh = Number(measured.threshold ?? measured.input_thresh);
+  const offset = Number(measured.target_offset ?? 0);
+
+  if (![mI, mTP, mLRA, mThresh, offset].every(Number.isFinite)) {
+    throw new Error('buildLoudnormPass2Args: measured loudness values must all be finite numbers');
+  }
+
+  const filter =
+    `loudnorm=I=${cfg.target_lufs}:TP=${cfg.true_peak_dbtp}:LRA=${cfg.lra}:` +
+    `measured_I=${mI.toFixed(2)}:measured_TP=${mTP.toFixed(2)}:measured_LRA=${mLRA.toFixed(2)}:` +
+    `measured_thresh=${mThresh.toFixed(2)}:offset=${offset.toFixed(2)}:linear=true:print_format=summary`;
+
+  const args = [
+    '-nostdin',
+    '-y',
+    '-i', config.toWinPath(inputPath)
+  ];
+  if (!opts.audioOnly) {
+    args.push('-c:v', 'copy');
+  }
+  args.push(
+    '-af', filter,
+    '-c:a', 'aac',
+    '-b:a', '192k',
+    '-ar', '48000',
+    '-movflags', '+faststart',
+    config.toWinPath(outputPath)
+  );
+  return args;
+}
+
+/**
+ * Measure integrated loudness (LUFS), true peak (dBTP), and loudness range (LRA) via FFmpeg loudnorm Pass 1.
+ */
+function measureAudioLoudness(filePath, opts = {}) {
+  const spawnFn = typeof opts.spawnFn === 'function' ? opts.spawnFn : spawnSync;
+  if (!filePath || !fs.existsSync(filePath)) {
+    return { ok: false, reason: 'file_not_found', raw: null };
+  }
+  const args = buildLoudnormPass1Args(filePath, opts);
+  const res = spawnFn('ffmpeg', args, {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+    timeout: opts.timeoutMs || 120000
+  });
+  if (res.error) {
+    return { ok: false, reason: `ffmpeg_error: ${res.error.message}`, raw: null };
+  }
+  const parsed = parseLoudnormJson(String(res.stderr || ''));
+  if (!parsed) {
+    return { ok: false, reason: `loudnorm_parse_failed (exit=${res.status})`, raw: null };
+  }
+  if (parsed.input_i === null || parsed.input_tp === null) {
+    return {
+      ok: false,
+      reason: 'silent_or_unmeasurable_audio',
+      integrated_lufs: parsed.input_i,
+      true_peak_dbtp: parsed.input_tp,
+      lra: parsed.input_lra,
+      threshold: parsed.input_thresh,
+      target_offset: parsed.target_offset,
+      raw: parsed
+    };
+  }
+  return {
+    ok: true,
+    integrated_lufs: parsed.input_i,
+    true_peak_dbtp: parsed.input_tp,
+    lra: parsed.input_lra,
+    threshold: parsed.input_thresh,
+    target_offset: parsed.target_offset,
+    raw: parsed
+  };
+}
+
+/**
+ * Apply 2-pass FFmpeg loudnorm atomically (temp file + rename) and log LUFS / dBTP / LRA telemetry.
+ */
+function applyLoudnessNormalization(inputPath, outputPath, opts = {}) {
+  const spawnFn = typeof opts.spawnFn === 'function' ? opts.spawnFn : spawnSync;
+  const cfg = resolveLoudnessConfig({}, {
+    normalize: {
+      enabled: true,
+      target_lufs: opts.target_lufs,
+      true_peak_dbtp: opts.true_peak_dbtp,
+      lra: opts.lra
+    }
+  });
+
+  const before = measureAudioLoudness(inputPath, { ...cfg, spawnFn, timeoutMs: opts.timeoutMs });
+  if (!before.ok) {
+    console.warn(`[!] [Audio Loudness] Bỏ qua chuẩn hóa 2-pass (${before.reason}): ${path.basename(inputPath)}`);
+    if (path.resolve(inputPath) !== path.resolve(outputPath) && fs.existsSync(inputPath)) {
+      fs.mkdirSync(path.dirname(outputPath), { recursive: true });
+      fs.copyFileSync(inputPath, outputPath);
+    }
+    return {
+      ok: false,
+      skipped: true,
+      reason: before.reason,
+      outputPath,
+      target: cfg,
+      before,
+      after: before
+    };
+  }
+
+  const outDir = path.dirname(outputPath);
+  fs.mkdirSync(outDir, { recursive: true });
+  const ext = path.extname(outputPath) || '.mp4';
+  const tmpOut = path.join(outDir, `.loudnorm_${process.pid}_${Date.now()}${ext}`);
+
+  try {
+    const pass2Args = buildLoudnormPass2Args(inputPath, tmpOut, before, { ...cfg, audioOnly: opts.audioOnly });
+    const res = spawnFn('ffmpeg', pass2Args, {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: opts.timeoutMs || 180000
+    });
+    if (res.error || res.status !== 0 || !fs.existsSync(tmpOut)) {
+      const detail = res.error ? res.error.message : String(res.stderr || '').trim().slice(-400);
+      throw new Error(`FFmpeg 2-pass loudnorm thất bại (exit=${res.status}): ${detail}`);
+    }
+    fs.renameSync(tmpOut, outputPath);
+  } finally {
+    if (fs.existsSync(tmpOut)) {
+      try { fs.unlinkSync(tmpOut); } catch {}
+    }
+  }
+
+  const after = measureAudioLoudness(outputPath, { ...cfg, spawnFn, timeoutMs: opts.timeoutMs });
+  const fmt = (v) => (typeof v === 'number' && Number.isFinite(v) ? v.toFixed(2) : 'N/A');
+  console.log(
+    `[✓] [Audio Loudness] 2-Pass Normalized (${path.basename(outputPath)}): ` +
+    `Before ${fmt(before.integrated_lufs)} LUFS / ${fmt(before.true_peak_dbtp)} dBTP / LRA ${fmt(before.lra)} -> ` +
+    `After ${fmt(after.integrated_lufs)} LUFS / ${fmt(after.true_peak_dbtp)} dBTP / LRA ${fmt(after.lra)} ` +
+    `(Target: ${cfg.target_lufs} LUFS, ${cfg.true_peak_dbtp} dBTP, LRA ${cfg.lra})`
+  );
+
+  return {
+    ok: true,
+    skipped: false,
+    outputPath,
+    target: cfg,
+    before,
+    after
+  };
 }
 
 /**
@@ -631,7 +876,8 @@ async function compositeSilentCinema({
   bgmFadeIn = 1.5,
   bgmFadeOut = 3.0,
   titleCard = null,
-  closingCard = null
+  closingCard = null,
+  loudness = null
 }) {
   if (!Array.isArray(videoFiles) || videoFiles.length === 0) {
     throw new Error('compositeSilentCinema: Không có video clips để ghép!');
@@ -795,6 +1041,12 @@ async function compositeSilentCinema({
       throw new Error(`Master video xuất ra không vượt qua kiểm định ffprobe: ${verification.reason}`);
     }
 
+    let loudnessTelemetry = null;
+    const loudnessCfg = loudness && typeof loudness === 'object' ? loudness : null;
+    if (loudnessCfg && loudnessCfg.enabled) {
+      loudnessTelemetry = applyLoudnessNormalization(outputVideoPath, outputVideoPath, loudnessCfg);
+    }
+
     const finalSize = (fs.statSync(outputVideoPath).size / 1024 / 1024).toFixed(2);
     console.log(`\n============================================================`);
     console.log(`✓ XUẤT THÀNH PHẨM SILENT-CINEMA MASTER THÀNH CÔNG:`);
@@ -809,7 +1061,8 @@ async function compositeSilentCinema({
       height: verification.height,
       sizeMB: finalSize,
       timelines: clips,
-      xfadeOffsets: graph.xfadeOffsets
+      xfadeOffsets: graph.xfadeOffsets,
+      ...(loudnessTelemetry ? { loudness: loudnessTelemetry } : {})
     };
   } finally {
     try {
@@ -1339,6 +1592,7 @@ async function assembleStoryboard(sb, options = {}) {
                    (sb.format === 'shorts_40s') ||
                    (sb.project && (sb.project.mode === 'shorts' || sb.project.aspect_ratio === '9:16'));
   const noHardsub = noSubs || sb.hardsub === false || (sb.subtitles && sb.subtitles.hardsub === false) || (sb.project && sb.project.hardsub === false);
+  const loudnessCfg = resolveLoudnessConfig(sb, options);
 
   // 1. Static Cuts Demuxer mode (Minimalist Explainer / Static Hard Cuts)
   const isStaticCuts = (sb.pacing === 'static_cuts' || sb.pacing === 'hard_cuts' || sb.format === 'minimalist_explainer' || sb.motion === 'none');
@@ -1386,12 +1640,16 @@ async function assembleStoryboard(sb, options = {}) {
 
     const outVideoName = (sb.project && sb.project.id ? `${sb.project.id}_Master_1080p.mp4` : `${episodeName}_Master_1080p.mp4`);
     const masterOutPath = path.join(config.OUTPUT_DIR, outVideoName);
-    return assembleStaticCuts({
+    const assembledPath = assembleStaticCuts({
       shots: staticShots,
       audioMasterPath: masterAudio,
       outputPath: masterOutPath,
       aspectRatio: sb.aspect_ratio || (sb.project && sb.project.aspect_ratio) || '16:9'
     });
+    if (loudnessCfg.enabled) {
+      applyLoudnessNormalization(assembledPath, assembledPath, loudnessCfg);
+    }
+    return assembledPath;
   }
 
   // 1b. Silent-Cinema / Music-Driven Assembly mode (mode === "cinema_silent" or tts === false)
@@ -1447,7 +1705,8 @@ async function assembleStoryboard(sb, options = {}) {
       bgmFadeIn: typeof audioMix.bgm_fade_in === 'number' ? audioMix.bgm_fade_in : 1.5,
       bgmFadeOut: typeof audioMix.bgm_fade_out === 'number' ? audioMix.bgm_fade_out : 3.0,
       titleCard: sb.title_card || null,
-      closingCard: sb.closing_card || null
+      closingCard: sb.closing_card || null,
+      loudness: loudnessCfg
     });
 
     const lowercaseAlias = path.join(config.OUTPUT_DIR, `${safeTitle}_master.mp4`);
@@ -1573,6 +1832,10 @@ async function assembleStoryboard(sb, options = {}) {
     burnSubtitles: !noHardsub
   });
 
+  if (loudnessCfg.enabled) {
+    res.loudness = applyLoudnessNormalization(masterOutput, masterOutput, loudnessCfg);
+  }
+
   // Also keep a canonical alias ${safeTitle}_master.mp4 for backward compatibility
   const legacyAlias = path.join(config.OUTPUT_DIR, `${safeTitle}_master.mp4`);
   try {
@@ -1587,6 +1850,12 @@ module.exports = {
   probeVideoStream,
   probeImageStream,
   safeCopyAlias,
+  resolveLoudnessConfig,
+  parseLoudnormJson,
+  buildLoudnormPass1Args,
+  buildLoudnormPass2Args,
+  measureAudioLoudness,
+  applyLoudnessNormalization,
   isSilentCinemaStoryboard,
   resolveUnicodeFont,
   wrapCardText,
