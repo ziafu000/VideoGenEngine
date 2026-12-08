@@ -175,6 +175,7 @@ VideoGenEngine is architected with a **100% hard boundary** between the open-sou
   - **macOS (`darwin`):** `brew install ffmpeg`; run `./videogen <command>` or `node videogen <command>`.
 - **Google Chrome:** Logged into Google Flow (and ElevenLabs if using CDP TTS) with remote debugging enabled on port `9222`.
 - **Optional Local Neural TTS (Python 3.10+):** Install `vieneu` and/or `f5-tts` in your Python environment (`requirements.txt`).
+- **Optional 3D Previz & Parametric Assets:** Install Blender 4.2+ LTS and/or `forma-3d` (`npm install -g forma-3d`) to enable `./videogen previz` and `./videogen asset3d` (checked non-blockingly by `./videogen doctor`).
 - **Optional Axi Tooling (`lavish-axi`, `quota-axi`):**
   ```bash
   npm install -g lavish-axi quota-axi
@@ -220,12 +221,14 @@ Or launch Chrome manually with `--remote-debugging-port=9222 --user-data-dir="<A
 
 | Command | Action | Description |
 | :--- | :--- | :--- |
-| `./videogen doctor` | **Health & Security Audit** | Checks Node.js, FFmpeg/FFprobe, OS paths, CDP bridge, `quota-axi` preflight, `lavish-axi`, pre-commit hook, and runs the Zero-Leak audit. |
+| `./videogen doctor` | **Health & Security Audit** | Checks Node.js, FFmpeg/FFprobe, OS paths, CDP bridge, `quota-axi` preflight, `lavish-axi`, optional Blender/Forma 3D capabilities, pre-commit hook, and runs the Zero-Leak audit. |
 | `./videogen bridge [status]` | **Bridge Health** | Checks or auto-spawns Chrome remote debugging (and WSL2 TCP proxy if applicable). |
 | `./videogen board <sb> [--open]` | **Director's Visual Board** | Generates an interactive HTML review board in `.lavish/board_<name>.html` and `.lavish/director_board.html` with WPS metrics, prompts, strategy badges, and Hot-DOM render previews. |
 | `./videogen explainer <transcript.txt \| "text">` | **Clause Storyboard Builder** | Segments a transcript into timed visual clauses, assigns visual strategies (`LITERAL`, `METAPHOR`, `TITLE_CARD`, `SPLIT_SCREEN`, `POSE_CHURN`), and builds a static-cut storyboard JSON. |
 | `./videogen character <sb> [--force]` | **Character Assets** | Automates character creation on Google Flow's `/character` route from `storyboard.characters`. Skips exact-name matches unless `--force` is set. |
-| `./videogen render <sb> [shots...] [--720p] [--force]` | **Render Visuals** | Controls Google Flow: locks settings (Video / Ingredients / Image mode), attaches exact `@Character` chips, submits prompts, and downloads 1080p (or `--720p`). Skips `ffprobe`-valid clips unless `--force` is set. |
+| `./videogen asset3d <spec.pipe \| "expr"> [--out=...] [--preview] [--view=quad] [--force]` | **3D Parametric Assets** | Compiles Forma-Pipe specs (`forma-3d` / `sculta-3d`) into watertight `.glb` meshes with optional preview PNG and MD5 cache (`assets/3d/_cache/`). |
+| `./videogen previz <sb> [shots...] [--style=clay\|lit\|wireframe] [--fps=24] [--force]` | **3D Base Reference** | Renders headless Blender 3D previz videos (plus optional start/end keyframes & depth pass) into `renders/<episode>/previz/` for camera/blocking control. |
+| `./videogen render <sb> [shots...] [--with-previz] [--720p] [--force]` | **Render Visuals** | Controls Google Flow: locks settings (Video / Ingredients / Image mode), attaches `@Character` chips and uploads local `video`/`image` references (`reference_video` or typed `ingredients[]`) via CDP, submits prompts, and downloads 1080p (or `--720p`). Use `--with-previz` to run 3D Previz before Flow. |
 | `./videogen voice <sb> [shots...]` | **Voiceover** | Synthesizes narration via `vieneu` (`assets/voice_profiles.json`), `f5-tts` (storyboard `voice.ref_audio`/`ref_text` or direct-CLI env vars), or `elevenlabs` CDP (inline `storyboard.voice_profiles`). |
 | `./videogen subs <sb>` | **Subtitles** | Generates Dual-Zone ASS or Kinetic Shorts ASS subtitles. |
 | `./videogen assemble <sb>` | **Compositor** | Stitches video clips (single-pass Concat Filter) or static cuts (`ffconcat`), mixes audio tracks, burns optional hardsubs, or runs silent-cinema mode (`xfade` + Unicode/logo cards). |
@@ -239,6 +242,15 @@ Or launch Chrome manually with `--remote-debugging-port=9222 --user-data-dir="<A
 | `./videogen podcast-short <clip_spec.json> [--style=both\|clean\|motion] [--voice=original\|dub] [--out-dir=dir]` | **9:16 Clip & Motion Overlay** | Cuts a 1080×1920 clip using framing crops and renders a clean ASS variant and/or a HyperFrames motion-overlay variant driven purely by `spec.scenes`. |
 | **`./videogen run <sb> [--720p] [--force]`** | **Full Pipeline** | Executes the end-to-end pipeline autonomously from storyboard to master video (auto-creating `characters[]` when defined and skipping TTS in silent-cinema mode). |
 | **`./videogen loop [sbs...] [--draft] [--no-upload] [--720p] [--force]`** | **Batch Loop** | Runs sequential batch production across specified storyboards or all `storyboards/*.json`. |
+
+### 3D Base Reference, Forma Parametric Assets & Flow Media References (Opt-In)
+For shots that need exact 3D camera blocking or custom geometry before Google Flow stylization, start from `examples/storyboards/template_3d_previz_16x9.json`:
+- **Parametric 3D Props (`./videogen asset3d`):** Compiles Forma-Pipe specs into cached `.glb` meshes (`assets/3d/_cache/`) or inline inside `shot.previz.assets[]`.
+- **Headless Blender Previz (`./videogen previz`):** Renders `clay`, `lit`, or `wireframe` reference MP4s (plus optional start/end keyframes and depth pass) into `renders/<episode>/previz/`.
+- **Flow Video/Image References (`./videogen render --with-previz`):** Attach local media via `"reference_video": "auto"` / path or typed `"ingredients[]"` (`video` / `image` / `character`), with automatic cache invalidation when local reference files change.
+- **Director's Board A/B Comparison (`./videogen board`):** Shows `3D PREVIZ` cards before final renders land and adds a `Final | 3D Previz` toggle once both exist.
+
+See [WORKFLOW.md §8.6](WORKFLOW.md#86-opt-in-3d-base-reference-engine--forma-parametric-assets-videogen-asset3d-videogen-previz) for full binary discovery, camera presets, primitives, CDP upload mechanics, and cache rules.
 
 ### 9:16 Clip & Motion Overlay (`./videogen podcast-short`)
 A parameter-driven compositor turning any source video into a vertical 9:16 clip. Copy `examples/storyboards/podcast_short_template.json` and replace every `YOUR_*` placeholder:
@@ -325,7 +337,10 @@ VideoGen/
 │   ├── bridge.js             # Chrome & WSL2 proxy health verification
 │   ├── cdp_proxy.js          # Loopback/WSL-restricted TCP forwarder (9223 -> 9222)
 │   ├── board.js              # Director's Visual Review Board generator (Lavish HTML & DaisyUI)
-│   ├── flow.js               # Google Flow automation (settings lock, chips, prompts, downloads)
+│   ├── flow.js               # Google Flow automation (settings lock, chips, media upload, downloads)
+│   ├── previz.js             # Headless Blender 3D Base Reference Engine orchestrator & MD5 cache
+│   ├── blender_templates/    # Headless Blender 4.x Python previz scene/camera renderer
+│   ├── forma.js              # Forma 3D (forma-3d / sculta-3d) parametric .glb asset compiler & cache
 │   ├── explainer.js          # Semantic visual clause segmenter & multi-cut pacing engine
 │   ├── tts.js                # Multi-engine TTS coordinator (VieNeu, F5-TTS, ElevenLabs CDP)
 │   ├── vieneu_engine.py      # Local VieNeu-TTS v3 Turbo engine (48 kHz)
@@ -353,6 +368,7 @@ VideoGen/
 │   └── storyboards/
 │       ├── universal_template.json     # Universal 6D declarative storyboard template
 │       ├── template_short_9x16.json    # Neutral 9:16 vertical short storyboard template
+│       ├── template_3d_previz_16x9.json # Neutral 16:9 Forma + Blender 3D Previz -> Flow reference template
 │       └── podcast_short_template.json # Placeholder clip spec for ./videogen podcast-short
 ├── skills/                   # Universal Prompt & Scriptwriting Guides
 │   ├── omni-video-prompts.md
@@ -383,6 +399,8 @@ npm test
 - `tests/test_clip_motion_and_flow_helpers.js` — Generic HyperFrames overlay components, 9:16 framing/subtitles, Flow error/credit helpers, and upload path staging.
 - `tests/test_ingredients_and_cinema_mode.js` — Exact `@Character` ingredient matching, Flow `/character` route config, `ffprobe` validation, and silent-cinema assembly.
 - `tests/test_title_card_logo.js` — RGBA PNG logo probing, translucent scrim overlays, and fallback handling in silent-cinema title cards.
+- `tests/test_flow_media_ingredients.js` — Typed Flow `ingredients[]`, `reference_video: "auto"`, cache hash invalidation, bilingual tab matching, and mocked CDP media upload state machine.
+- `tests/test_previz_and_forma.js` — Forma 3D parametric `.glb`/`.png` compilation & MD5 caching, Blender previz config/hashing/discovery, Director's Board 3D previz & A/B toggle markup, and `doctor.js` optional 3D capability checks.
 
 ---
 

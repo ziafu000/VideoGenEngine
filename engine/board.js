@@ -246,6 +246,47 @@ function findAudioFile(projectName, baseName, shotId, s) {
 }
 
 /**
+ * Locate 3D previz video file for a given shot across potential naming conventions.
+ * Accepts optional `extraDirs` (e.g., series_id, project.id) so previz lookup matches
+ * `engine/previz.js` & `engine/flow.js` folder priority even when `series_id` and `project_name` differ.
+ */
+function findPrevizFile(projectName, baseName, shotId, extraDirs = []) {
+  const dirNames = [];
+  const pushName = (n) => {
+    if (!n || typeof n !== 'string') return;
+    dirNames.push(n);
+    const safe = config.sanitizeIdentifier(n, n);
+    if (safe && safe !== n) dirNames.push(safe);
+  };
+  if (Array.isArray(extraDirs)) {
+    for (const d of extraDirs) pushName(d);
+  } else if (typeof extraDirs === 'string') {
+    pushName(extraDirs);
+  }
+  pushName(projectName);
+  pushName(baseName);
+
+  const candidates = Array.from(new Set([
+    ...dirNames.map(d => path.join(config.RENDERS_DIR, d, 'previz', `${shotId}_previz.mp4`)),
+    path.join(config.RENDERS_DIR, 'previz', `${shotId}_previz.mp4`)
+  ]));
+
+  for (const c of candidates) {
+    if (fs.existsSync(c) && fs.statSync(c).size > 100) {
+      const relPath = path.relative(config.RENDERS_DIR, c).replace(/\\/g, '/');
+      return {
+        fullPath: c,
+        relPath: `renders/${relPath}`,
+        type: 'video',
+        size: fs.statSync(c).size
+      };
+    }
+  }
+
+  return null;
+}
+
+/**
  * Locate render file for a given shot across potential naming conventions
  */
 function findRenderFile(projectName, baseName, shotId) {
@@ -372,6 +413,12 @@ function generateBoard(storyboardData, options = {}) {
     const render = findRenderFile(projectName, baseName, shotId);
     if (render) renderedCount++;
 
+    const previz = findPrevizFile(projectName, baseName, shotId, [
+      sb.series_id,
+      sb.project && sb.project.id,
+      sb.project_name
+    ]);
+
     const audio = findAudioFile(projectName, baseName, shotId, s);
     if (audio) audioReadyCount++;
 
@@ -395,6 +442,7 @@ function generateBoard(storyboardData, options = {}) {
       wordCount,
       wps,
       render,
+      previz,
       audio,
       audioSrc: audio ? audio.relPath : '',
       audioStart
@@ -480,6 +528,9 @@ function generateBoard(storyboardData, options = {}) {
       strategyStyle: s.strategyStyle,
       palette: s.palette,
       relPath: s.render ? s.render.relPath : `renders/${projectName}/${s.shotId}.png`,
+      renderType: s.render ? s.render.type : null,
+      previzRelPath: s.previz ? s.previz.relPath : '',
+      hasPreviz: Boolean(s.previz),
       audioSrc: s.audioSrc || '',
       audioStart: s.audioStart || 0
     };
@@ -527,13 +578,16 @@ function generateBoard(storyboardData, options = {}) {
   </style>
 
   <script>
-    // Universal Media Path Resolver for both .lavish/ and Windows Desktop
+    // Universal Media Path Resolver for both .lavish/ and Windows Desktop (IMG & VIDEO)
     window.addEventListener('error', function(e) {
-      if (e.target && e.target.tagName === 'IMG' && !e.target.dataset.triedFallback) {
+      if (e.target && (e.target.tagName === 'IMG' || e.target.tagName === 'VIDEO') && !e.target.dataset.triedFallback) {
         e.target.dataset.triedFallback = 'true';
-        var src = e.target.src || '';
+        var src = e.target.currentSrc || e.target.src || '';
         if (src.indexOf('/.lavish/renders/') !== -1) {
           e.target.src = src.replace('/.lavish/renders/', '/renders/');
+          if (e.target.tagName === 'VIDEO' && typeof e.target.load === 'function') {
+            e.target.load();
+          }
         }
       }
     }, true);
@@ -671,7 +725,9 @@ function generateBoard(storyboardData, options = {}) {
     <div id="grid_view_container" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
       ${shots.map(s => {
         const isRendered = !!s.render;
+        const hasPreviz = !!s.previz;
         const mediaSrc = isRendered ? s.render.relPath : '';
+        const previzSrc = hasPreviz ? s.previz.relPath : '';
         const isVideo = isRendered && s.render.type === 'video';
         const strat = s.strategyStyle || getStrategyStyle(s.strategy);
 
@@ -681,12 +737,13 @@ function generateBoard(storyboardData, options = {}) {
           data-shot-id="${escapeHtml(s.shotId)}"
           data-strategy="${escapeHtml(s.strategy)}"
           data-rendered="${isRendered ? 'true' : 'false'}"
+          data-has-previz="${hasPreviz ? 'true' : 'false'}"
           data-text="${escapeHtml((s.spokenPhrase + ' ' + s.narration + ' ' + s.prompt + ' ' + s.shotId + ' ' + s.palette).toLowerCase())}"
         >
           <!-- Media Box (16:9) with Studio Tally Bar -->
           <div class="relative bg-[#1c1917] aspect-video overflow-hidden media-preview-box">
             ${isRendered ? (isVideo ? `
-              <video src="${escapeHtml(mediaSrc)}" controls preload="metadata" class="w-full h-full object-cover"></video>
+              <video src="${escapeHtml(mediaSrc)}" controls preload="metadata" class="media-final-el w-full h-full object-cover"></video>
             ` : `
               <img
                 src="${escapeHtml(mediaSrc)}"
@@ -694,10 +751,13 @@ function generateBoard(storyboardData, options = {}) {
                 alt="${escapeHtml(s.shotId)}"
                 data-shot-id="${escapeHtml(s.shotId)}"
                 loading="lazy"
-                class="w-full h-full object-cover cursor-pointer"
+                class="media-final-el w-full h-full object-cover cursor-pointer"
                 onclick="openLightboxFor(this.dataset.shotId)"
               >
-            `) : `
+            `) : (hasPreviz ? `
+              <video src="${escapeHtml(previzSrc)}" controls preload="metadata" class="media-previz-el w-full h-full object-cover"></video>
+              <span class="previz-badge absolute top-2 left-2 z-20 px-2 py-0.5 rounded bg-cyan-500/90 text-[#0c0a09] font-mono text-[10px] font-extrabold tracking-wider uppercase shadow">3D PREVIZ</span>
+            ` : `
               <div class="w-full h-full flex flex-col items-center justify-center p-3 text-center border-2 border-dashed border-[#44403c] bg-[#1c1917]">
                 <div class="w-7 h-7 rounded-full border border-amber-500/40 flex items-center justify-center text-amber-400 mb-1.5">
                   <span class="w-2.5 h-2.5 rounded-full bg-amber-400 animate-pulse"></span>
@@ -705,7 +765,15 @@ function generateBoard(storyboardData, options = {}) {
                 <div class="text-xs font-mono font-extrabold tracking-wider text-amber-300 uppercase">#${s.shotNum} QUEUED</div>
                 <div class="text-xs font-mono text-amber-200/70 mt-0.5">${escapeHtml(s.timeRange)} • ${escapeHtml(s.strategy)}</div>
               </div>
-            `}
+            `)}
+
+            ${isRendered && hasPreviz ? `
+              <video src="${escapeHtml(previzSrc)}" controls preload="metadata" class="media-previz-el hidden w-full h-full object-cover"></video>
+              <div class="previz-ab-toggle absolute top-2 right-2 z-20 flex items-center rounded-md overflow-hidden border border-amber-500/50 bg-[#1c1917]/90 backdrop-blur-xs shadow-lg font-mono text-[10px] font-bold" data-shot-id="${escapeHtml(s.shotId)}">
+                <button type="button" class="ab-btn-final px-2 py-0.5 bg-amber-500 text-[#1c1917] cursor-pointer" onclick="switchShotMediaView(this, 'final')">Final</button>
+                <button type="button" class="ab-btn-previz px-2 py-0.5 text-cyan-300 hover:text-white cursor-pointer" onclick="switchShotMediaView(this, 'previz')">3D Previz</button>
+              </div>
+            ` : ''}
 
             <!-- Integrated Studio Tally Strip -->
             <div class="absolute inset-x-0 bottom-0 px-3 py-1.5 bg-gradient-to-t from-black/95 via-black/70 to-transparent flex items-center justify-between text-xs font-mono pointer-events-none">
@@ -809,6 +877,7 @@ function generateBoard(storyboardData, options = {}) {
         <tbody>
           ${shots.map(s => {
             const isRendered = !!s.render;
+            const hasPreviz = !!s.previz;
             const mediaSrc = isRendered ? s.render.relPath : '';
             const strat = s.strategyStyle || getStrategyStyle(s.strategy);
 
@@ -817,6 +886,7 @@ function generateBoard(storyboardData, options = {}) {
                 data-shot-id="${escapeHtml(s.shotId)}"
                 data-strategy="${escapeHtml(s.strategy)}"
                 data-rendered="${isRendered ? 'true' : 'false'}"
+                data-has-previz="${hasPreviz ? 'true' : 'false'}"
                 data-text="${escapeHtml(s.narration.toLowerCase() + ' ' + s.prompt.toLowerCase() + ' ' + s.shotId.toLowerCase() + ' ' + s.palette.toLowerCase())}"
             >
               <td class="p-3 font-bold text-[#fffbeb] text-sm">${s.shotNum}</td>
@@ -842,9 +912,11 @@ function generateBoard(storyboardData, options = {}) {
               <td class="p-3 table-media-cell">
                 ${isRendered ? `
                   <img src="${escapeHtml(mediaSrc)}" onerror="if(!this.dataset.triedFallback){this.dataset.triedFallback='true';if(this.src.indexOf('/.lavish/renders/')!==-1)this.src=this.src.replace('/.lavish/renders/','/renders/');}" alt="${escapeHtml(s.shotId)}" data-shot-id="${escapeHtml(s.shotId)}" class="w-20 h-11 object-cover rounded-md cursor-pointer border border-[#44403c] hover:border-amber-400 transition-colors" onclick="openLightboxFor(this.dataset.shotId)">
+                ` : (hasPreviz ? `
+                  <div class="w-20 h-11 bg-[#1c1917] border border-cyan-500/50 rounded-md flex items-center justify-center text-[10px] text-cyan-300 font-bold font-mono">3D Previz</div>
                 ` : `
                   <div class="w-20 h-11 bg-[#1c1917] border border-dashed border-[#44403c] rounded-md flex items-center justify-center text-[10px] text-amber-400 font-bold font-mono">Queued</div>
-                `}
+                `)}
               </td>
               <td class="p-3"><span class="px-2 py-0.5 rounded text-[11px] font-bold uppercase tracking-wider ${strat.badge}">${escapeHtml(s.strategy)}</span></td>
               <td class="p-3 max-w-xs text-sm text-[#fffbeb] truncate" title="${escapeHtml(s.spokenPhrase)} (Full: ${escapeHtml(s.narration)})">
@@ -853,7 +925,7 @@ function generateBoard(storyboardData, options = {}) {
               </td>
               <td class="p-3 max-w-xs text-xs font-mono text-amber-200/80 truncate" title="${escapeHtml(s.prompt)}">${escapeHtml(s.prompt)}</td>
               <td class="p-3 table-status-cell">
-                ${isRendered ? '<span class="text-emerald-400 font-extrabold text-xs">Ready</span>' : '<span class="text-amber-400 font-bold text-xs">Queued</span>'}
+                ${isRendered ? '<span class="text-emerald-400 font-extrabold text-xs">Ready</span>' : (hasPreviz ? '<span class="text-cyan-300 font-bold text-xs">3D Previz</span>' : '<span class="text-amber-400 font-bold text-xs">Queued</span>')}
               </td>
             </tr>
             `;
@@ -1046,6 +1118,35 @@ function generateBoard(storyboardData, options = {}) {
 
     const SHOTS_MAP = ${serializeForScript(shotsMap)};
     const SHOT_IDS = Object.keys(SHOTS_MAP);
+
+    function switchShotMediaView(btn, mode) {
+      const box = btn ? btn.closest('.media-preview-box') : null;
+      if (!box) return;
+      const finalEl = box.querySelector('.media-final-el');
+      const previzEl = box.querySelector('.media-previz-el');
+      const finalBtn = box.querySelector('.ab-btn-final');
+      const previzBtn = box.querySelector('.ab-btn-previz');
+
+      const showPreviz = mode === 'previz';
+      if (finalEl) {
+        if (showPreviz && finalEl.tagName === 'VIDEO' && !finalEl.paused) finalEl.pause();
+        finalEl.classList.toggle('hidden', showPreviz);
+      }
+      if (previzEl) {
+        if (!showPreviz && previzEl.tagName === 'VIDEO' && !previzEl.paused) previzEl.pause();
+        previzEl.classList.toggle('hidden', !showPreviz);
+      }
+      if (finalBtn) {
+        finalBtn.classList.toggle('bg-amber-500', !showPreviz);
+        finalBtn.classList.toggle('text-[#1c1917]', !showPreviz);
+        finalBtn.classList.toggle('text-amber-200', showPreviz);
+      }
+      if (previzBtn) {
+        previzBtn.classList.toggle('bg-cyan-400', showPreviz);
+        previzBtn.classList.toggle('text-[#0c0a09]', showPreviz);
+        previzBtn.classList.toggle('text-cyan-300', !showPreviz);
+      }
+    }
 
     function openLightboxFor(shotId) {
       const s = SHOTS_MAP[shotId];
@@ -1323,13 +1424,16 @@ function generateBoard(storyboardData, options = {}) {
       '<span id="pill_text" class="text-amber-200/90 font-semibold">Live Sync: <span id="pill_ready_count" class="font-extrabold text-[#fffbeb]">' + totalReady + '</span>/' + totalCount + '</span>';
     document.body.appendChild(statusPill);
 
-    // Automatic broken image fallback for WSL / Desktop path resolution
+    // Automatic broken media fallback for WSL / Desktop path resolution (IMG & VIDEO)
     window.addEventListener('error', (e) => {
-      if (e.target && e.target.tagName === 'IMG' && !e.target.dataset.triedFallback) {
+      if (e.target && (e.target.tagName === 'IMG' || e.target.tagName === 'VIDEO') && !e.target.dataset.triedFallback) {
         e.target.dataset.triedFallback = 'true';
-        const src = e.target.src || '';
+        const src = e.target.currentSrc || e.target.src || '';
         if (src.indexOf('/.lavish/renders/') !== -1) {
           e.target.src = src.replace('/.lavish/renders/', '/renders/');
+          if (e.target.tagName === 'VIDEO' && typeof e.target.load === 'function') {
+            e.target.load();
+          }
         }
       }
     }, true);
@@ -1381,11 +1485,19 @@ function generateBoard(storyboardData, options = {}) {
             return resolve(false);
           }
 
-          // 1. Update Card in Grid View
+          // 1. Update Card in Grid View (preserving existing 3D previz video + A/B toggle when present)
           const mediaBox = item.querySelector('.media-preview-box');
           if (mediaBox) {
+            const previzMarkup = (s.hasPreviz && s.previzRelPath)
+              ? '<video src="' + (prefix + s.previzRelPath) + '" controls preload="metadata" class="media-previz-el hidden w-full h-full object-cover"></video>' +
+                '<div class="previz-ab-toggle absolute top-2 right-2 z-20 flex items-center rounded-md overflow-hidden border border-amber-500/50 bg-[#1c1917]/90 backdrop-blur-xs shadow-lg font-mono text-[10px] font-bold" data-shot-id="' + shotId + '">' +
+                  '<button type="button" class="ab-btn-final px-2 py-0.5 bg-amber-500 text-[#1c1917] cursor-pointer" onclick="switchShotMediaView(this, \\'final\\')">Final</button>' +
+                  '<button type="button" class="ab-btn-previz px-2 py-0.5 text-cyan-300 hover:text-white cursor-pointer" onclick="switchShotMediaView(this, \\'previz\\')">3D Previz</button>' +
+                '</div>'
+              : '';
             mediaBox.innerHTML =
-              '<img src="' + workingUrl + '" alt="' + shotId + '" data-shot-id="' + shotId + '" loading="lazy" class="w-full h-full object-cover cursor-pointer" onclick="openLightboxFor(this.dataset.shotId)">' +
+              '<img src="' + workingUrl + '" alt="' + shotId + '" data-shot-id="' + shotId + '" loading="lazy" class="media-final-el w-full h-full object-cover cursor-pointer" onclick="openLightboxFor(this.dataset.shotId)">' +
+              previzMarkup +
               '<div class="absolute inset-x-0 bottom-0 px-3 py-1.5 bg-gradient-to-t from-black/95 via-black/70 to-transparent flex items-center justify-between text-xs font-mono pointer-events-none">' +
                 '<div class="flex items-center gap-1.5 text-amber-100">' +
                   '<span class="font-bold text-amber-300 text-sm">#' + (s.shotNum || '') + '</span>' +
@@ -1495,6 +1607,7 @@ function generateBoard(storyboardData, options = {}) {
 
 module.exports = {
   generateBoard,
+  findPrevizFile,
   toFileUrl,
   isLavishInstalled,
   openInSystemBrowser,

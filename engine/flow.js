@@ -138,48 +138,293 @@ async function clearCharacters(options = {}) {
   }
 }
 
+const VIDEO_INGREDIENT_EXTS = new Set(['.mp4', '.mov', '.webm']);
+const IMAGE_INGREDIENT_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp']);
+
 // Pure helper: normalize ingredient / character label for exact matching
 function normalizeIngredientLabel(label) {
   return String(label || '').replace(/^@/, '').replace(/\s+/g, ' ').trim().toLowerCase();
 }
 
 /**
- * Pure helper: exact accessible-name matcher for Google Flow ingredient options.
- * Matches "<name> Nhân vật", "<name> Character", or exact "<name>" ONLY — NEVER substring matching,
- * so "Name" will never falsely match "Name 1980s Nhân vật".
+ * Pure helper: normalize a single ingredient spec (legacy string or typed object).
+ * Preserves 100% backward compatibility with string character names while supporting
+ * { type: "character"|"video"|"image", name?: string, path?: string }.
  */
-function matchExactIngredientOption(options, targetName) {
+function normalizeIngredientSpec(entry, context = {}) {
+  const projectDir = context.projectDir || config.PROJECT_DIR;
+  const sbDir = context.sbDir || (context.sbPath ? path.dirname(path.resolve(context.sbPath)) : null);
+
+  if (typeof entry === 'string') {
+    const trimmed = entry.trim();
+    if (!trimmed) {
+      throw new Error('Tên thành phần (ingredient) không được để trống.');
+    }
+    return {
+      type: 'character',
+      name: trimmed,
+      path: null,
+      filename: null
+    };
+  }
+
+  if (!entry || typeof entry !== 'object') {
+    throw new Error(`Định dạng thành phần (ingredient) không hợp lệ: ${String(entry)}`);
+  }
+
+  let rawType = String(entry.type || '').trim().toLowerCase();
+
+  const rawPath = typeof entry.path === 'string' && entry.path.trim() ? entry.path.trim() : null;
+  if (!rawType) {
+    if (rawPath) {
+      const ext = path.extname(rawPath).toLowerCase();
+      if (VIDEO_INGREDIENT_EXTS.has(ext)) rawType = 'video';
+      else if (IMAGE_INGREDIENT_EXTS.has(ext)) rawType = 'image';
+      else rawType = 'character';
+    } else {
+      rawType = 'character';
+    }
+  }
+
+  if (!['character', 'video', 'image'].includes(rawType)) {
+    throw new Error(`Loại thành phần không được hỗ trợ: "${entry.type}". Chỉ hỗ trợ "character", "video", hoặc "image".`);
+  }
+
+  if (rawPath) {
+    if (rawType === 'character') {
+      throw new Error(`Thành phần loại "character" không hỗ trợ đường dẫn cục bộ ("${rawPath}"). Dùng type "image" hoặc "video".`);
+    }
+    let absPath;
+    if (path.isAbsolute(rawPath)) {
+      absPath = path.resolve(rawPath);
+    } else {
+      const fromSb = sbDir ? path.resolve(sbDir, rawPath) : null;
+      const fromProject = path.resolve(projectDir, rawPath);
+      if (fromSb && fs.existsSync(fromSb)) {
+        absPath = fromSb;
+      } else if (fs.existsSync(fromProject)) {
+        absPath = fromProject;
+      } else {
+        absPath = fromProject;
+      }
+    }
+
+    const ext = path.extname(absPath).toLowerCase();
+    if (rawType === 'video' && !VIDEO_INGREDIENT_EXTS.has(ext)) {
+      throw new Error(`Định dạng video reference không được hỗ trợ ("${ext || 'none'}"): ${rawPath}. Hỗ trợ: .mp4, .mov, .webm`);
+    }
+    if (rawType === 'image' && !IMAGE_INGREDIENT_EXTS.has(ext)) {
+      throw new Error(`Định dạng image reference không được hỗ trợ ("${ext || 'none'}"): ${rawPath}. Hỗ trợ: .png, .jpg, .jpeg, .webp`);
+    }
+
+    const filename = path.basename(absPath);
+    const stem = path.basename(absPath, ext);
+    return {
+      type: rawType,
+      name: (typeof entry.name === 'string' && entry.name.trim()) ? entry.name.trim() : stem,
+      path: absPath,
+      filename
+    };
+  }
+
+  const name = typeof entry.name === 'string' ? entry.name.trim() : '';
+  if (!name) {
+    throw new Error(`Thành phần loại "${rawType}" phải có trường "name" hoặc "path".`);
+  }
+
+  return {
+    type: rawType,
+    name,
+    path: null,
+    filename: null
+  };
+}
+
+/**
+ * Pure helper: resolve all ingredients for a shot, including shot-level `reference_video`
+ * shorthand (path or "auto" -> renders/<episode>/previz/<shotId>_previz.mp4),
+ * typed `ingredients[]`, and legacy string `ingredients[]` / `characters[]`.
+ */
+function resolveShotIngredients(shot = {}, context = {}) {
+  const sb = context.sb || {};
+  const projectDir = context.projectDir || config.PROJECT_DIR;
+  const rendersDir = context.rendersDir || config.RENDERS_DIR;
+  const sbPath = context.sbPath || '';
+  const sbDir = context.sbDir || (sbPath ? path.dirname(path.resolve(sbPath)) : projectDir);
+
+  const baseName = sbPath ? path.basename(sbPath, '.json') : 'storyboard';
+  const rawEpisodeName = context.episodeName
+    || sb.series_id
+    || (sb.project && sb.project.id ? sb.project.id : '')
+    || sb.project_name
+    || baseName;
+  const episodeName = config.sanitizeIdentifier(rawEpisodeName, 'storyboard');
+  const rawShotId = context.shotId || shot.id || 'shot_01';
+  const shotId = config.sanitizeIdentifier(rawShotId, 'shot_01');
+
+  const normCtx = { projectDir, sbDir, sbPath, episodeName, shotId };
+  const resolved = [];
+
+  if (shot && typeof shot.reference_video === 'string' && shot.reference_video.trim()) {
+    const refVal = shot.reference_video.trim();
+    if (refVal.toLowerCase() === 'auto') {
+      const autoPath = path.resolve(rendersDir, episodeName, 'previz', `${shotId}_previz.mp4`);
+      if (!config.isPathContained(rendersDir, autoPath)) {
+        throw new Error(`Đường dẫn previz tự động không an toàn: ${autoPath}`);
+      }
+      if (!fs.existsSync(autoPath)) {
+        throw new Error(
+          `Không tìm thấy video 3D previz tự động cho ${shotId} tại: ${autoPath}. ` +
+          `Hãy chạy "./videogen previz <storyboard.json>" hoặc "./videogen render <storyboard.json> --with-previz" trước.`
+        );
+      }
+      resolved.push(normalizeIngredientSpec({ type: 'video', path: autoPath }, normCtx));
+    } else {
+      resolved.push(normalizeIngredientSpec({ type: 'video', path: refVal }, normCtx));
+    }
+  }
+
+  const rawList = Array.isArray(shot && shot.ingredients)
+    ? shot.ingredients
+    : (Array.isArray(shot && shot.characters) ? shot.characters : []);
+
+  for (const entry of rawList) {
+    resolved.push(normalizeIngredientSpec(entry, normCtx));
+  }
+
+  return resolved;
+}
+
+/**
+ * Pure helper: compute deterministic fingerprint for resolved ingredients so updates
+ * to local media reference files invalidate Flow render caches cleanly.
+ */
+function computeIngredientFingerprint(resolvedIngredients = []) {
+  if (!Array.isArray(resolvedIngredients) || resolvedIngredients.length === 0) return '';
+  return resolvedIngredients.map(ing => {
+    if (!ing) return '';
+    if (ing.path) {
+      try {
+        if (fs.existsSync(ing.path)) {
+          const stat = fs.statSync(ing.path);
+          const fileHash = crypto.createHash('md5').update(fs.readFileSync(ing.path)).digest('hex').slice(0, 12);
+          return `${ing.type}:${ing.name}:${path.resolve(ing.path)}:${stat.size}:${Math.trunc(stat.mtimeMs)}:${fileHash}`;
+        }
+      } catch {}
+      return `${ing.type}:${ing.name}:${path.resolve(ing.path)}:missing`;
+    }
+    return `${ing.type}:${ing.name}`;
+  }).join('|');
+}
+
+/**
+ * Pure helper: compute shot content hash including prompt, mode/resolution, and media ingredient fingerprints.
+ */
+function computeShotContentHash(shot = {}, options = {}) {
+  const promptText = shot.image_prompt || shot.flow_prompt || shot.prompt || '';
+  const modeKey = options.isShotImage ? 'image' : String(options.resolution || '1080p');
+  const ingFp = computeIngredientFingerprint(options.ingredients || []);
+  const payload = ingFp ? `${promptText}:${modeKey}:${ingFp}` : `${promptText}:${modeKey}`;
+  return crypto.createHash('md5').update(payload).digest('hex');
+}
+
+/**
+ * Pure helper: determine whether a cached video file can be skipped.
+ * When a shot uses local media ingredients (e.g. 3D previz reference_video), a changed
+ * contentHash invalidates the cache so updated previz footage triggers a clean re-render.
+ */
+function shouldSkipCachedVideo(outFile, hashFile, contentHash, hasLocalMediaIngredients = false) {
+  if (!outFile || !fs.existsSync(outFile)) return { skip: false, reason: 'missing' };
+  const probe = verifyVideoFileWithFfprobe(outFile);
+  if (!probe.valid) {
+    return { skip: false, reason: probe.reason || 'invalid_video', probe };
+  }
+  if (hasLocalMediaIngredients) {
+    if (!hashFile || !fs.existsSync(hashFile)) {
+      return { skip: false, reason: 'media_ingredient_hash_missing', probe };
+    }
+    const storedHash = fs.readFileSync(hashFile, 'utf8').trim();
+    if (storedHash !== contentHash) {
+      return { skip: false, reason: 'media_ingredient_changed', probe };
+    }
+  }
+  return { skip: true, reason: 'valid_cached', probe };
+}
+
+/**
+ * Pure helper: match bilingual VI/EN Google Flow Ingredients picker tab labels.
+ */
+function matchIngredientTabLabel(label, type) {
+  const norm = normalizeIngredientLabel(label);
+  const t = String(type || '').trim().toLowerCase();
+  if (!norm || !t) return false;
+  const tabMap = {
+    character: new Set(['nhân vật', 'characters', 'character']),
+    video: new Set(['video', 'videos']),
+    image: new Set(['hình ảnh', 'ảnh', 'images', 'image'])
+  };
+  const allowed = tabMap[t];
+  return Boolean(allowed && allowed.has(norm));
+}
+
+/**
+ * Pure helper: exact accessible-name matcher for Google Flow ingredient options.
+ * Default type='character' preserves legacy behavior verbatim: matches "<name> Nhân vật",
+ * "<name> Character", or exact "<name>" ONLY — NEVER substring matching.
+ * When type='video' or 'image', matches exact typed suffixes ("Video", "Hình ảnh", "Image")
+ * or exact bare name / filename stem without substring collisions.
+ */
+function matchExactIngredientOption(options, targetName, opts = {}) {
+  const type = String((opts && opts.type) || 'character').trim().toLowerCase();
   const cleanTarget = normalizeIngredientLabel(targetName);
   if (!cleanTarget || !Array.isArray(options) || options.length === 0) return null;
 
-  const exactCandidates = new Set([
-    `${cleanTarget} nhân vật`,
-    `${cleanTarget} character`,
-    cleanTarget
-  ]);
+  const targetVariants = [cleanTarget];
+  if (type === 'video') {
+    const stem = cleanTarget.replace(/\.(mp4|mov|webm)$/i, '');
+    if (stem && stem !== cleanTarget) targetVariants.push(stem);
+  } else if (type === 'image') {
+    const stem = cleanTarget.replace(/\.(png|jpe?g|webp)$/i, '');
+    if (stem && stem !== cleanTarget) targetVariants.push(stem);
+  }
+
+  const typedSuffixesByType = {
+    character: ['nhân vật', 'character'],
+    video: ['video', 'videos'],
+    image: ['hình ảnh', 'ảnh', 'image', 'images']
+  };
+  const suffixes = typedSuffixesByType[type] || typedSuffixesByType.character;
+
+  const typedCandidates = new Set();
+  const bareCandidates = new Set();
+  for (const v of targetVariants) {
+    bareCandidates.add(v);
+    for (const sfx of suffixes) {
+      typedCandidates.add(`${v} ${sfx}`);
+    }
+  }
 
   const roleOptions = options.filter(o => o && typeof o === 'object' && o.role === 'option');
   const pool = roleOptions.length > 0 ? roleOptions : options;
 
-  // Pass 1: prefer "<name> Nhân vật" / "<name> Character"
+  // Pass 1: prefer "<name> <TypeSuffix>"
   for (const item of pool) {
     const rawText = typeof item === 'string' ? item : (item.text || '');
     const rawAria = typeof item === 'object' && item ? (item.ariaLabel || item.aria || '') : '';
     const normText = normalizeIngredientLabel(rawText);
     const normAria = normalizeIngredientLabel(rawAria);
-    if (normText === `${cleanTarget} nhân vật` || normText === `${cleanTarget} character` ||
-        normAria === `${cleanTarget} nhân vật` || normAria === `${cleanTarget} character`) {
+    if (typedCandidates.has(normText) || typedCandidates.has(normAria)) {
       return item;
     }
   }
 
-  // Pass 2: exact bare name match (still zero substring matching)
+  // Pass 2: exact bare name / stem match (still zero substring matching)
   for (const item of pool) {
     const rawText = typeof item === 'string' ? item : (item.text || '');
     const rawAria = typeof item === 'object' && item ? (item.ariaLabel || item.aria || '') : '';
     const normText = normalizeIngredientLabel(rawText);
     const normAria = normalizeIngredientLabel(rawAria);
-    if (exactCandidates.has(normText) || exactCandidates.has(normAria)) {
+    if (bareCandidates.has(normText) || bareCandidates.has(normAria)) {
       return item;
     }
   }
@@ -187,7 +432,8 @@ function matchExactIngredientOption(options, targetName) {
   return null;
 }
 
-async function tryClickExactOverlayOption(cdp, charName) {
+async function tryClickExactOverlayOption(cdp, targetName, options = {}) {
+  const type = (options && options.type) || 'character';
   const descriptors = await cdp.evaluate(`(() => {
     const panes = Array.from(document.querySelectorAll('.cdk-overlay-pane'));
     const allOptions = panes.flatMap(p => Array.from(p.querySelectorAll('[role="option"], button[role="option"]')));
@@ -202,7 +448,7 @@ async function tryClickExactOverlayOption(cdp, charName) {
     }));
   })()`);
 
-  const hit = matchExactIngredientOption(descriptors, charName);
+  const hit = matchExactIngredientOption(descriptors, targetName, { type });
   if (!hit || typeof hit.index !== 'number') return false;
 
   return await cdp.evaluate(`((targetIndex) => {
@@ -219,8 +465,362 @@ async function tryClickExactOverlayOption(cdp, charName) {
   })(${hit.index})`);
 }
 
-// 3a. Attach an ingredient via Flow's Ingredients picker ("Thêm thành phần vào ô nhập câu lệnh") with exact matching
-async function addIngredient(charName, options = {}) {
+async function switchIngredientTab(cdp, tabType) {
+  const tabs = await cdp.evaluate(`(() => {
+    const candidates = Array.from(document.querySelectorAll('.cdk-overlay-pane [role="tab"], .cdk-overlay-pane button, .cdk-overlay-pane mat-list-item'));
+    return candidates.map((el, index) => ({
+      index,
+      text: el.innerText || el.textContent || '',
+      ariaLabel: el.getAttribute('aria-label') || ''
+    }));
+  })()`);
+
+  if (!Array.isArray(tabs) || tabs.length === 0) return false;
+  const hit = tabs.find(t => matchIngredientTabLabel(t.text, tabType) || matchIngredientTabLabel(t.ariaLabel, tabType));
+  if (!hit || typeof hit.index !== 'number') return false;
+
+  return await cdp.evaluate(`((targetIndex) => {
+    const candidates = Array.from(document.querySelectorAll('.cdk-overlay-pane [role="tab"], .cdk-overlay-pane button, .cdk-overlay-pane mat-list-item'));
+    const el = candidates[targetIndex];
+    if (!el) return false;
+    el.click();
+    return true;
+  })(${hit.index})`);
+}
+
+async function dismissIngredientsOverlay(cdp) {
+  try {
+    const stillOpen = await cdp.evaluate(`(() => {
+      return Array.from(document.querySelectorAll('.cdk-overlay-pane button')).some(b => {
+        const t = (b.innerText || '').trim();
+        return t.includes('Thêm vào câu lệnh') || t.includes('Add to prompt') || t.includes('Tải nội dung') || t.includes('Upload');
+      });
+    })()`);
+    if (stillOpen) {
+      await cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', windowsVirtualKeyCode: 27, text: '' }).catch(() => {});
+      await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', windowsVirtualKeyCode: 27, text: '' }).catch(() => {});
+      await sleep(200);
+    }
+  } catch {}
+}
+
+/**
+ * Pure helper: pick the upload action button index from `.cdk-overlay-pane` candidates,
+ * excluding `[role="tab"]` elements and exact tab labels ("Tệp tải lên", "Uploads") so
+ * clicking upload never selects the Uploads tab instead of the file upload trigger.
+ */
+function findUploadButtonIndex(candidates = []) {
+  if (!Array.isArray(candidates) || candidates.length === 0) return -1;
+  const tabLabels = new Set([
+    'tệp tải lên', 'uploads', 'tất cả', 'all',
+    'video', 'videos', 'hình ảnh', 'ảnh', 'images', 'image',
+    'nhân vật', 'characters', 'character'
+  ]);
+
+  const filtered = candidates
+    .map((c, idx) => ({
+      idx: typeof c.index === 'number' ? c.index : idx,
+      role: String(c.role || '').trim().toLowerCase(),
+      inTab: Boolean(c.inTab),
+      text: String(c.text || '').replace(/\s+/g, ' ').trim().toLowerCase(),
+      aria: String(c.ariaLabel || c.aria || '').replace(/\s+/g, ' ').trim().toLowerCase()
+    }))
+    .filter(c => {
+      if (c.role === 'tab' || c.inTab) return false;
+      if (c.text && tabLabels.has(c.text) && !c.aria.includes('tải nội dung') && !c.aria.includes('upload file') && !c.aria.includes('upload media')) {
+        return false;
+      }
+      return true;
+    });
+
+  // Pass 1: prefer explicit upload-action labels
+  const explicit = filtered.find(c =>
+    c.text.includes('tải nội dung') ||
+    c.text.includes('upload file') ||
+    c.text.includes('upload media') ||
+    c.text.includes('upload...') ||
+    c.aria.includes('tải nội dung') ||
+    c.aria.includes('upload file') ||
+    c.aria.includes('upload media')
+  );
+  if (explicit) return explicit.idx;
+
+  // Pass 2: fallback to non-tab bare upload buttons
+  const fallback = filtered.find(c =>
+    c.text.includes('tải lên') ||
+    c.text.includes('upload') ||
+    c.aria.includes('tải lên') ||
+    c.aria.includes('upload')
+  );
+  return fallback ? fallback.idx : -1;
+}
+
+/**
+ * Upload a local video or image file into Google Flow's Ingredients picker via CDP
+ * and attach it to the active prompt. Local path uploads always upload fresh file
+ * content; selecting existing Flow library assets uses `{ type, name }` via `addIngredient`.
+ */
+async function uploadMediaIngredient(filePath, options = {}) {
+  const {
+    type = 'video',
+    timeoutSec = 90,
+    pollIntervalMs = 500
+  } = options;
+
+  const normType = String(type || 'video').trim().toLowerCase();
+  if (normType !== 'video' && normType !== 'image') {
+    throw new Error(`uploadMediaIngredient chỉ hỗ trợ type "video" hoặc "image" (nhận được "${type}").`);
+  }
+
+  const absPath = path.resolve(String(filePath || ''));
+  if (!filePath || !fs.existsSync(absPath)) {
+    throw new Error(`Không tìm thấy file media reference để tải lên Google Flow: ${absPath}`);
+  }
+
+  const ext = path.extname(absPath).toLowerCase();
+  if (normType === 'video' && !VIDEO_INGREDIENT_EXTS.has(ext)) {
+    throw new Error(`Định dạng video không được hỗ trợ (${ext}): ${absPath}`);
+  }
+  if (normType === 'image' && !IMAGE_INGREDIENT_EXTS.has(ext)) {
+    throw new Error(`Định dạng ảnh không được hỗ trợ (${ext}): ${absPath}`);
+  }
+
+  if (normType === 'video') {
+    const probe = verifyVideoFileWithFfprobe(absPath);
+    if (!probe.valid) {
+      throw new Error(`File video reference không hợp lệ hoặc bị hỏng (${probe.reason}): ${absPath}`);
+    }
+  } else {
+    const stat = fs.statSync(absPath);
+    if (!stat.isFile() || stat.size < 100) {
+      throw new Error(`File ảnh reference trống hoặc không hợp lệ (${stat.size} bytes): ${absPath}`);
+    }
+  }
+
+  const winPath = config.toWinUploadPath(absPath);
+  const filename = path.basename(absPath);
+  const stem = path.basename(absPath, ext);
+  const waitStep = Math.max(10, Math.min(Number(pollIntervalMs) || 500, 1000));
+  const cdp = await getFlowClient(options.cdp);
+
+  try {
+    // 1. Open Ingredients picker
+    const opened = await cdp.evaluate(`(() => {
+      const addBtn = document.querySelector(
+        'button[aria-label="Thêm thành phần vào ô nhập câu lệnh"], button[aria-label="Add ingredient to prompt"], button[aria-label="Add ingredients to prompt"], button.add-menu-trigger'
+      );
+      if (!addBtn) return { opened: false };
+      addBtn.click();
+      return { opened: true };
+    })()`);
+
+    if (!opened || !opened.opened) {
+      throw new Error('Không tìm thấy nút mở menu Thành phần (Ingredients picker) trên Google Flow.');
+    }
+    await sleep(Math.min(waitStep, 500));
+
+    // 2. Switch to target tab (Video / Hình ảnh)
+    const switched = await switchIngredientTab(cdp, normType);
+    if (switched) await sleep(Math.min(waitStep, 400));
+
+    // 3. Intercept file chooser & upload fresh local file via CDP
+    let interceptEnabled = false;
+    let fileChooserEvent = null;
+    const onFileChooser = (params) => {
+      fileChooserEvent = params;
+    };
+
+    try {
+      await cdp.send('Page.enable');
+      await cdp.send('DOM.enable');
+      await cdp.send('Page.setInterceptFileChooserDialog', { enabled: true });
+      interceptEnabled = true;
+      if (typeof cdp.on === 'function') {
+        cdp.on('Page.fileChooserOpened', onFileChooser);
+      }
+
+      const uploadCandidates = await cdp.evaluate(`(() => {
+        const btns = Array.from(document.querySelectorAll('.cdk-overlay-pane button, .cdk-overlay-pane [role="button"], .cdk-overlay-pane label'));
+        return btns.map((el, index) => ({
+          index,
+          role: el.getAttribute('role') || '',
+          inTab: Boolean(el.closest('[role="tab"]')),
+          text: el.innerText || el.textContent || '',
+          ariaLabel: el.getAttribute('aria-label') || ''
+        }));
+      })()`);
+
+      const uploadBtnIndex = findUploadButtonIndex(uploadCandidates);
+      let clickedUpload = false;
+
+      if (uploadBtnIndex >= 0) {
+        const clickRes = await cdp.send('Runtime.evaluate', {
+          expression: `((targetIndex) => {
+            const btns = Array.from(document.querySelectorAll('.cdk-overlay-pane button, .cdk-overlay-pane [role="button"], .cdk-overlay-pane label'));
+            const uploadBtn = btns[targetIndex];
+            if (!uploadBtn) return { clicked: false };
+            uploadBtn.click();
+            return { clicked: true, label: (uploadBtn.innerText || '').trim() };
+          })(${uploadBtnIndex})`,
+          userGesture: true,
+          returnByValue: true
+        });
+        clickedUpload = Boolean(clickRes && clickRes.result && clickRes.result.value && clickRes.result.value.clicked);
+
+        if (clickedUpload) {
+          for (let tick = 0; tick < 8; tick++) {
+            if (fileChooserEvent) break;
+            await sleep(Math.min(waitStep, 250));
+          }
+        }
+      }
+
+      if (fileChooserEvent && fileChooserEvent.backendNodeId) {
+        await cdp.send('DOM.setFileInputFiles', {
+          files: [winPath],
+          backendNodeId: fileChooserEvent.backendNodeId
+        });
+      } else {
+        const doc = await cdp.send('DOM.getDocument', { depth: -1 });
+        const rootId = doc && doc.root && doc.root.nodeId;
+        const query = rootId
+          ? await cdp.send('DOM.querySelector', { nodeId: rootId, selector: 'input[type="file"]' })
+          : null;
+        if (query && query.nodeId) {
+          await cdp.send('DOM.setFileInputFiles', {
+            files: [winPath],
+            nodeId: query.nodeId
+          });
+        } else {
+          throw new Error(
+            clickedUpload
+              ? 'Đã bấm nút tải lên nhưng không bắt được hộp thoại chọn file hoặc thẻ input[type="file"] trên Google Flow.'
+              : 'Không tìm thấy nút "Tải nội dung..." / "Upload..." trong menu Thành phần Google Flow.'
+          );
+        }
+      }
+    } finally {
+      if (typeof cdp.off === 'function') {
+        cdp.off('Page.fileChooserOpened', onFileChooser);
+      } else if (typeof cdp.removeListener === 'function') {
+        cdp.removeListener('Page.fileChooserOpened', onFileChooser);
+      }
+      if (interceptEnabled) {
+        await cdp.send('Page.setInterceptFileChooserDialog', { enabled: false }).catch(() => {});
+      }
+    }
+
+    // 4. Poll overlay until upload/transcoding spinners clear AND "Thêm vào câu lệnh" / "Add to prompt" is enabled
+    const deadline = Date.now() + Math.max(1, Number(timeoutSec) || 90) * 1000;
+    let readyToInsert = false;
+
+    while (Date.now() < deadline) {
+      const state = await cdp.evaluate(`(() => {
+        const errorNodes = Array.from(document.querySelectorAll(
+          'mat-snack-bar-container, [role="alert"], .mdc-snackbar__label, .cdk-overlay-pane [class*="error"]'
+        ));
+        for (const n of errorNodes) {
+          const txt = (n.innerText || n.textContent || '').replace(/\\s+/g, ' ').trim();
+          const low = txt.toLowerCase();
+          if (txt && (
+            low.includes('không thể tải') || low.includes('failed to upload') ||
+            low.includes('upload failed') || low.includes('unsupported') ||
+            low.includes('không được hỗ trợ') || low.includes('quá lớn') ||
+            low.includes('too large') || low.includes('lỗi tải') ||
+            low.includes('không thành công') || low.includes('error uploading')
+          )) {
+            return { errorText: txt };
+          }
+        }
+
+        const panes = Array.from(document.querySelectorAll('.cdk-overlay-pane'));
+        const hasSpinner = panes.some(p => Boolean(
+          p.querySelector('mat-progress-spinner, [role="progressbar"], mat-progress-bar, [class*="spinner"], [class*="loading"] svg')
+        ));
+
+        const insertBtn = Array.from(document.querySelectorAll('.cdk-overlay-pane button, button')).find(b => {
+          const t = (b.innerText || b.textContent || '').replace(/\\s+/g, ' ').trim();
+          return t.includes('Thêm vào câu lệnh') || t.includes('Add to prompt');
+        });
+        const insertEnabled = Boolean(
+          insertBtn && !insertBtn.disabled && insertBtn.getAttribute('aria-disabled') !== 'true'
+        );
+
+        return { errorText: null, hasSpinner, insertFound: Boolean(insertBtn), insertEnabled };
+      })()`);
+
+      if (state && state.errorText) {
+        await dismissIngredientsOverlay(cdp);
+        throw new Error(`Google Flow từ chối tải lên file "${filename}": ${state.errorText}`);
+      }
+
+      if (state && !state.hasSpinner && state.insertEnabled) {
+        readyToInsert = true;
+        break;
+      }
+
+      await sleep(waitStep);
+    }
+
+    if (!readyToInsert) {
+      await dismissIngredientsOverlay(cdp);
+      throw new Error(`Timeout sau ${timeoutSec}s khi chờ Google Flow tải lên và xử lý file "${filename}".`);
+    }
+
+    // 5. Click "Thêm vào câu lệnh" / "Add to prompt" and verify chip attachment
+    const attachRes = await cdp.evaluate(`(async (rawName) => {
+      const insertBtn = Array.from(document.querySelectorAll('.cdk-overlay-pane button, button')).find(b => {
+        const t = (b.innerText || b.textContent || '').replace(/\\s+/g, ' ').trim();
+        return t.includes('Thêm vào câu lệnh') || t.includes('Add to prompt');
+      });
+      if (!insertBtn || insertBtn.disabled || insertBtn.getAttribute('aria-disabled') === 'true') {
+        return { ok: false, reason: 'insert_button_unavailable', chips: [] };
+      }
+      insertBtn.click();
+      await new Promise(r => setTimeout(r, 350));
+
+      const chips = Array.from(document.querySelectorAll(
+        '.ProseMirror .mention-chip, flow-character-ingredient-chip, flow-ingredient-chip, flow-video-ingredient-chip, flow-image-ingredient-chip, [class*="ingredient-chip"]'
+      )).map(c => (c.innerText || c.textContent || '').replace(/\\s+/g, ' ').trim()).filter(Boolean);
+
+      return { ok: true, name: rawName, chips };
+    })(${JSON.stringify(stem)})`);
+
+    if (!attachRes || !attachRes.ok) {
+      await dismissIngredientsOverlay(cdp);
+      throw new Error(`Không thể gắn media reference "${filename}" vào câu lệnh (${(attachRes && attachRes.reason) || 'unknown'}).`);
+    }
+
+    await dismissIngredientsOverlay(cdp);
+    return {
+      ok: true,
+      type: normType,
+      name: stem,
+      filename,
+      path: absPath,
+      winPath,
+      chips: attachRes.chips || []
+    };
+  } finally {
+    if (cdp && typeof cdp.close === 'function') {
+      cdp.close();
+    }
+  }
+}
+
+// 3a. Attach an ingredient via Flow's Ingredients picker ("Thêm thành phần vào ô nhập câu lệnh") with exact matching.
+// Accepts either a legacy character string or a normalized ingredient object { type, name, path }.
+async function addIngredient(spec, options = {}) {
+  const normalized = normalizeIngredientSpec(spec, options);
+  if (normalized.path && (normalized.type === 'video' || normalized.type === 'image')) {
+    return await uploadMediaIngredient(normalized.path, {
+      ...options,
+      type: normalized.type
+    });
+  }
+
+  const targetName = normalized.name;
+  const targetType = normalized.type;
   const cdp = await getFlowClient(options.cdp);
   try {
     const opened = await cdp.evaluate(`(() => {
@@ -233,28 +833,19 @@ async function addIngredient(charName, options = {}) {
     })()`);
 
     if (opened && opened.fallbackToMention) {
-      return await addCharacter(charName, { ...options, cdp, skipIngredientPicker: true });
+      if (targetType !== 'character') {
+        throw new Error(`Không tìm thấy menu Thành phần để gắn ${targetType} "${targetName}".`);
+      }
+      return await addCharacter(targetName, { ...options, cdp, skipIngredientPicker: true });
     }
     await sleep(700);
 
-    let clicked = await tryClickExactOverlayOption(cdp, charName);
+    let clicked = await tryClickExactOverlayOption(cdp, targetName, { type: targetType });
     if (!clicked) {
-      const switchedTab = await cdp.evaluate(`(() => {
-        const norm = (s) => String(s || '').replace(/^@/, '').replace(/\\s+/g, ' ').trim().toLowerCase();
-        const tabCandidates = Array.from(document.querySelectorAll('.cdk-overlay-pane [role="tab"], .cdk-overlay-pane button, .cdk-overlay-pane mat-list-item'));
-        const charTab = tabCandidates.find(el => {
-          const t = norm(el.innerText || '');
-          return t === 'nhân vật' || t === 'characters' || t === 'character';
-        });
-        if (charTab) {
-          charTab.click();
-          return true;
-        }
-        return false;
-      })()`);
+      const switchedTab = await switchIngredientTab(cdp, targetType);
       if (switchedTab) {
         await sleep(600);
-        clicked = await tryClickExactOverlayOption(cdp, charName);
+        clicked = await tryClickExactOverlayOption(cdp, targetName, { type: targetType });
       }
     }
 
@@ -268,17 +859,17 @@ async function addIngredient(charName, options = {}) {
         else searchInput.value = query;
         searchInput.dispatchEvent(new Event('input', { bubbles: true }));
         return true;
-      })(${JSON.stringify(String(charName || '').replace(/^@/, ''))})`);
+      })(${JSON.stringify(String(targetName || '').replace(/^@/, ''))})`);
       if (searched) {
         await sleep(500);
-        clicked = await tryClickExactOverlayOption(cdp, charName);
+        clicked = await tryClickExactOverlayOption(cdp, targetName, { type: targetType });
       }
     }
 
     if (!clicked) {
       await cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', windowsVirtualKeyCode: 27, text: '' }).catch(() => {});
       await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', windowsVirtualKeyCode: 27, text: '' }).catch(() => {});
-      throw new Error('Không tìm thấy chính xác thành phần "' + charName + '" trong menu Thành phần');
+      throw new Error('Không tìm thấy chính xác thành phần "' + targetName + '" trong menu Thành phần');
     }
 
     await sleep(550);
@@ -292,25 +883,17 @@ async function addIngredient(charName, options = {}) {
         await new Promise(r => setTimeout(r, 600));
       }
 
-      const chips = Array.from(document.querySelectorAll('.ProseMirror .mention-chip, flow-character-ingredient-chip, flow-ingredient-chip'))
+      const chips = Array.from(document.querySelectorAll('.ProseMirror .mention-chip, flow-character-ingredient-chip, flow-ingredient-chip, flow-video-ingredient-chip, flow-image-ingredient-chip'))
         .map(c => (c.innerText || '').replace(/\\s+/g, ' ').trim());
-      return { ok: true, character: rawTargetName, chips };
-    })(${JSON.stringify(charName)})`);
+      return { ok: true, character: rawTargetName, name: rawTargetName, chips };
+    })(${JSON.stringify(targetName)})`);
 
-    // Dismiss overlay if still open
-    await cdp.evaluate(`(() => {
-      const hasAddBtn = Array.from(document.querySelectorAll('.cdk-overlay-pane button')).some(b => (b.innerText || '').includes('Thêm vào câu lệnh') || (b.innerText || '').includes('Add to prompt'));
-      return hasAddBtn;
-    })()`).then(async (stillOpen) => {
-      if (stillOpen) {
-        await cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', windowsVirtualKeyCode: 27, text: '' }).catch(() => {});
-        await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', windowsVirtualKeyCode: 27, text: '' }).catch(() => {});
-        await sleep(250);
-      }
-    }).catch(() => {});
-    return res;
+    await dismissIngredientsOverlay(cdp);
+    return { ...res, type: targetType };
   } finally {
-    cdp.close();
+    if (cdp && typeof cdp.close === 'function') {
+      cdp.close();
+    }
   }
 }
 
@@ -1925,7 +2508,15 @@ async function renderStoryboard(sb, options = {}) {
       const ext = isShotImage ? '.png' : '.mp4';
       const outFile = path.join(epRenderDir, `${shotId}${ext}`);
       const promptText = s.image_prompt || s.flow_prompt || s.prompt || '';
-      const contentHash = crypto.createHash('md5').update(promptText + ':' + (isShotImage ? 'image' : resolution)).digest('hex');
+      const resolvedIngredients = isShotImage
+        ? []
+        : resolveShotIngredients(s, { sb, sbPath, episodeName, shotId });
+      const hasLocalMediaIngredients = resolvedIngredients.some(ing => Boolean(ing.path));
+      const contentHash = computeShotContentHash(s, {
+        isShotImage,
+        resolution,
+        ingredients: resolvedIngredients
+      });
       const hashFile = path.join(epRenderDir, `.${shotId}.hash`);
 
       if (!force) {
@@ -1935,12 +2526,13 @@ async function renderStoryboard(sb, options = {}) {
             continue;
           }
         } else if (fs.existsSync(outFile)) {
-          const existingProbe = verifyVideoFileWithFfprobe(outFile);
-          if (existingProbe.valid) {
+          const cacheDecision = shouldSkipCachedVideo(outFile, hashFile, contentHash, hasLocalMediaIngredients);
+          if (cacheDecision.skip) {
+            const existingProbe = cacheDecision.probe;
             console.log(`[✓] [${i + 1}/${shots.length}] ${shotId}: Đã tồn tại & đạt kiểm định ffprobe (${existingProbe.width}x${existingProbe.height}, ${existingProbe.duration.toFixed(2)}s), bỏ qua (dùng --force để render lại).`);
             continue;
           } else {
-            console.warn(`[!] [${i + 1}/${shots.length}] ${shotId}: File hiện có không đạt ffprobe (${existingProbe.reason}), sẽ render lại.`);
+            console.warn(`[!] [${i + 1}/${shots.length}] ${shotId}: Cache vô hiệu (${cacheDecision.reason}), sẽ render lại.`);
           }
         }
       }
@@ -1970,10 +2562,8 @@ async function renderStoryboard(sb, options = {}) {
         } else {
           const maxAttempts = 3;
           let activePrompt = promptText;
-          const ingredientsList = Array.isArray(s.ingredients)
-            ? s.ingredients
-            : (Array.isArray(s.characters) ? s.characters : []);
-          const effectiveFlowMode = flowCfg.flowMode || (Array.isArray(s.ingredients) ? 'ingredients' : null);
+          const hasTypedIngredients = Boolean(s.reference_video) || (Array.isArray(s.ingredients) && s.ingredients.length > 0);
+          const effectiveFlowMode = flowCfg.flowMode || (hasTypedIngredients ? 'ingredients' : null);
 
           for (let attempt = 1; attempt <= maxAttempts; attempt++) {
             try {
@@ -1988,9 +2578,10 @@ async function renderStoryboard(sb, options = {}) {
                 cdp: sharedCdp
               });
               await clearCharacters({ cdp: sharedCdp });
-              for (const ingName of ingredientsList) {
-                console.log(`    [-] Gắn thành phần chính xác: "${ingName}"`);
-                await addIngredient(ingName, { cdp: sharedCdp });
+              for (const ing of resolvedIngredients) {
+                const label = ing.path ? `${ing.type}: ${path.basename(ing.path)}` : `${ing.type}: "${ing.name}"`;
+                console.log(`    [-] Gắn thành phần chính xác (${label})`);
+                await addIngredient(ing, { cdp: sharedCdp });
               }
               console.log(`    [-] Gửi câu lệnh (lần ${attempt}/${maxAttempts}): "${activePrompt.slice(0, 50)}..."`);
               const submitRes = await submitPrompt(activePrompt, { cdp: sharedCdp });
@@ -2113,7 +2704,14 @@ module.exports = {
   detectInsufficientCredits,
   classifyFlowShotError,
   normalizeIngredientLabel,
+  normalizeIngredientSpec,
+  resolveShotIngredients,
+  computeIngredientFingerprint,
+  computeShotContentHash,
+  shouldSkipCachedVideo,
+  matchIngredientTabLabel,
   matchExactIngredientOption,
+  findUploadButtonIndex,
   verifyVideoFileWithFfprobe,
   getCandidateDownloadDirs,
   findLatestMp4InDirs,
@@ -2126,6 +2724,7 @@ module.exports = {
   pruneFlowDomMemory,
   getStatus,
   clearCharacters,
+  uploadMediaIngredient,
   addIngredient,
   addCharacter,
   submitPrompt,
