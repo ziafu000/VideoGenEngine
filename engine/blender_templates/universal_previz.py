@@ -236,21 +236,15 @@ def eval_track(track_or_val, t_norm, default_val, is_vec3=False):
     if t >= pts[-1][0]:
         return pts[-1][1]
 
-    # Detect whether easing tags are attached to segment starts or segment ends
-    easing_on_start = (pts[0][2] is not None) and (pts[-1][2] is None)
-
     for i in range(len(pts) - 1):
         t0, v0, e0 = pts[i]
-        t1, v1, e1 = pts[i + 1]
+        t1, v1, _e1 = pts[i + 1]
         if t0 <= t <= t1:
             span = t1 - t0
             if span <= 1e-9:
                 return v1
             u = (t - t0) / span
-            if easing_on_start:
-                seg_ease = e0 or e1 or "ease_in_out"
-            else:
-                seg_ease = e1 or e0 or "ease_in_out"
+            seg_ease = e0 or "ease_in_out"
             w = eval_easing(u, seg_ease)
             if is_vec3:
                 return (
@@ -747,10 +741,24 @@ def setup_lookdev_environment(scene, environment):
     setup_studio_lights()
 
 
+def reset_cycles_to_cpu(scene):
+    scene.cycles.device = "CPU"
+    try:
+        cycles_addon = bpy.context.preferences.addons.get("cycles")
+        if cycles_addon is not None:
+            prefs = cycles_addon.preferences
+            prefs.compute_device_type = "NONE"
+            prefs.get_devices()
+            for dev in prefs.devices:
+                dev.use = False
+    except Exception:
+        pass
+
+
 def configure_cycles_device(scene, requested_device="cpu"):
     requested = str(requested_device or "cpu").strip().lower()
     if requested == "cpu":
-        scene.cycles.device = "CPU"
+        reset_cycles_to_cpu(scene)
         print("[previz] Cycles device: CPU (requested)", flush=True)
         return ("CPU", False)
 
@@ -788,7 +796,7 @@ def configure_cycles_device(scene, requested_device="cpu"):
     except Exception as exc:
         print(f"[previz] Cycles GPU probe failed: {exc}", flush=True)
 
-    scene.cycles.device = "CPU"
+    reset_cycles_to_cpu(scene)
     print(f"[previz] Cycles device: CPU (fallback from '{requested}'; no compatible GPU detected)", flush=True)
     return ("CPU", False)
 
@@ -796,6 +804,10 @@ def configure_cycles_device(scene, requested_device="cpu"):
 def configure_cycles_denoising(scene, denoise=False, gpu_active=False):
     if not denoise:
         scene.cycles.use_denoising = False
+        try:
+            scene.cycles.denoising_use_gpu = False
+        except Exception:
+            pass
         return
     try:
         scene.cycles.use_denoising = True
@@ -809,11 +821,10 @@ def configure_cycles_denoising(scene, denoise=False, gpu_active=False):
         scene.cycles.denoising_prefilter = "ACCURATE"
     except Exception:
         pass
-    if gpu_active:
-        try:
-            scene.cycles.denoising_use_gpu = True
-        except Exception:
-            pass
+    try:
+        scene.cycles.denoising_use_gpu = bool(gpu_active)
+    except Exception:
+        pass
 
 
 def setup_camera_rig(scene, cam_cfg, frame_start, frame_end):
@@ -991,9 +1002,7 @@ def apply_part_in_reveals(root_obj, part_in_list, frame_start, frame_end):
     if not isinstance(part_in_list, list) or not part_in_list:
         return
 
-    meshes = [o for o in ([root_obj] + list(root_obj.children_recursive)) if o.type == "MESH"]
-    denom = max(1, frame_end - frame_start)
-
+    rules = {}
     for entry in part_in_list:
         if not isinstance(entry, (list, tuple)) or len(entry) < 2:
             continue
@@ -1002,31 +1011,37 @@ def apply_part_in_reveals(root_obj, part_in_list, frame_start, frame_end):
             continue
         t_in = max(0.0, min(1.0, float(entry[1])))
         pop_dur = clamp(entry[2], 0.01, 0.5, 0.08) if len(entry) >= 3 else 0.08
+        rules[pat] = (t_in, pop_dur)
 
-        matched = []
-        for obj in meshes:
-            cands = [normalize_part_name(obj.name), normalize_part_name(getattr(obj.data, "name", ""))]
-            if pat in cands or any(pat in c for c in cands):
-                matched.append(obj)
+    if not rules:
+        return
 
-        for obj in matched:
-            orig_scale = tuple(obj.scale)
-            for fr in range(frame_start, frame_end + 1):
-                t_norm = (fr - frame_start) / float(denom)
-                if t_norm < t_in:
-                    obj.scale = (0.0, 0.0, 0.0)
-                    obj.hide_render = True
-                elif t_norm < t_in + pop_dur:
-                    u = (t_norm - t_in) / pop_dur
-                    f = eval_easing(u, "power3_out")
-                    obj.scale = (orig_scale[0] * f, orig_scale[1] * f, orig_scale[2] * f)
-                    obj.hide_render = False
-                else:
-                    obj.scale = orig_scale
-                    obj.hide_render = False
-                obj.keyframe_insert(data_path="scale", frame=fr)
-                obj.keyframe_insert(data_path="hide_render", frame=fr)
-            set_fcurve_interpolation(obj, "linear")
+    patterns = list(rules.keys())
+    meshes = [o for o in ([root_obj] + list(root_obj.children_recursive)) if o.type == "MESH"]
+    orig_scales = [tuple(obj.scale) for obj in meshes]
+    denom = max(1, frame_end - frame_start)
+
+    for obj, orig_scale in zip(meshes, orig_scales):
+        matched_pat = match_part_pattern(obj, patterns)
+        if matched_pat is None:
+            continue
+        t_in, pop_dur = rules[matched_pat]
+        for fr in range(frame_start, frame_end + 1):
+            t_norm = (fr - frame_start) / float(denom)
+            if t_norm < t_in:
+                obj.scale = (0.0, 0.0, 0.0)
+                obj.hide_render = True
+            elif t_norm < t_in + pop_dur:
+                u = (t_norm - t_in) / pop_dur
+                f = eval_easing(u, "power3_out")
+                obj.scale = (orig_scale[0] * f, orig_scale[1] * f, orig_scale[2] * f)
+                obj.hide_render = False
+            else:
+                obj.scale = orig_scale
+                obj.hide_render = False
+            obj.keyframe_insert(data_path="scale", frame=fr)
+            obj.keyframe_insert(data_path="hide_render", frame=fr)
+        set_fcurve_interpolation(obj, "linear")
 
 
 def apply_build_z_reveal(root_obj, asset_name, build_z_track, frame_start, frame_end):
@@ -1221,12 +1236,12 @@ def configure_render_engine(scene, style, job):
 
 def fallback_to_cycles_clay(scene, seed=7):
     scene.render.engine = "CYCLES"
-    scene.cycles.device = "CPU"
+    reset_cycles_to_cpu(scene)
     scene.cycles.samples = 8
     scene.cycles.max_bounces = 2
     scene.cycles.diffuse_bounces = 1
     scene.cycles.glossy_bounces = 0
-    scene.cycles.use_denoising = False
+    configure_cycles_denoising(scene, denoise=False, gpu_active=False)
     scene.cycles.seed = int(seed)
     try:
         scene.cycles.use_animated_seed = False
@@ -1246,10 +1261,10 @@ def render_depth_pass(scene, cam_obj, target_obj, depth_dir):
     dist = max(1.0, (cam_obj.location - target_obj.location).length)
 
     scene.render.engine = "CYCLES"
-    scene.cycles.device = "CPU"
+    reset_cycles_to_cpu(scene)
     scene.cycles.samples = 1
     scene.cycles.max_bounces = 0
-    scene.cycles.use_denoising = False
+    configure_cycles_denoising(scene, denoise=False, gpu_active=False)
     scene.render.film_transparent = False
     scene.render.image_settings.color_mode = "RGB"
 
@@ -1290,7 +1305,11 @@ def run_job(job_path):
     frames_dir = job["frames_dir"]
     os.makedirs(frames_dir, exist_ok=True)
 
-    total_frames = max(2, int(round(duration * fps)))
+    raw_total_frames = job.get("total_frames")
+    if raw_total_frames is not None:
+        total_frames = max(2, int(raw_total_frames))
+    else:
+        total_frames = max(2, int(math.floor(duration * fps + 0.5)))
     frame_start = 1
     frame_end = total_frames
 
@@ -1401,11 +1420,12 @@ def run_job(job_path):
     else:
         render_indices = list(range(total_frames))
 
+    denoise = bool(job.get("denoise", style == "lookdev"))
     rendered_count = 0
     skipped_count = 0
     seed = int(job.get("seed", 7))
 
-    for pos, idx in enumerate(render_indices):
+    for idx in render_indices:
         fr = frame_start + idx
         out_png = os.path.join(frames_dir, f"frame_{fr:04d}.png")
         if resume and os.path.exists(out_png) and os.path.getsize(out_png) > 0:
@@ -1413,21 +1433,39 @@ def run_job(job_path):
             print(f"[previz] {shot_id} frame {idx + 1}/{total_frames} (resumed/skipped)", flush=True)
             continue
 
+        tmp_png = os.path.join(frames_dir, f".tmp_frame_{fr:04d}_{os.getpid()}.png")
         scene.frame_set(fr)
-        scene.render.filepath = out_png
+        scene.render.filepath = tmp_png
         print(f"[previz] {shot_id} frame {idx + 1}/{total_frames}", flush=True)
         try:
-            bpy.ops.render.render(write_still=True)
-        except Exception as exc:
-            if pos == 0 and engine_used == "BLENDER_WORKBENCH":
-                print(f"[previz] Workbench render failed ({exc}), falling back to Cycles CPU clay...", file=sys.stderr, flush=True)
-                fallback_to_cycles_clay(scene, seed=seed)
-                engine_used = "CYCLES"
-                device_backend = "CPU"
-                gpu_active = False
+            try:
                 bpy.ops.render.render(write_still=True)
-            else:
-                raise
+            except Exception as exc:
+                if rendered_count == 0 and engine_used == "BLENDER_WORKBENCH":
+                    print(f"[previz] Workbench render failed ({exc}), falling back to Cycles CPU clay...", file=sys.stderr, flush=True)
+                    fallback_to_cycles_clay(scene, seed=seed)
+                    engine_used = "CYCLES"
+                    device_backend = "CPU"
+                    gpu_active = False
+                    bpy.ops.render.render(write_still=True)
+                elif engine_used == "CYCLES" and gpu_active:
+                    print(f"[previz] Cycles GPU ({device_backend}) render failed ({exc}), falling back to Cycles CPU...", file=sys.stderr, flush=True)
+                    reset_cycles_to_cpu(scene)
+                    configure_cycles_denoising(scene, denoise=denoise, gpu_active=False)
+                    device_backend = "CPU"
+                    gpu_active = False
+                    bpy.ops.render.render(write_still=True)
+                else:
+                    raise
+            if not os.path.exists(tmp_png) or os.path.getsize(tmp_png) == 0:
+                raise RuntimeError(f"Blender render produced missing or empty frame: {tmp_png}")
+            os.replace(tmp_png, out_png)
+        finally:
+            if os.path.exists(tmp_png):
+                try:
+                    os.unlink(tmp_png)
+                except OSError:
+                    pass
         rendered_count += 1
 
     first_frame = os.path.join(frames_dir, f"frame_{frame_start:04d}.png")

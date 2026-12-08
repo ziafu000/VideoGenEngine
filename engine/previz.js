@@ -185,13 +185,9 @@ function normalizeGradeConfig(raw) {
   if (typeof raw === 'object' && !Array.isArray(raw)) {
     const allowedKeys = Object.keys(GRADE_NUMERIC_BOUNDS);
     const inputKeys = Object.keys(raw);
-    for (const k of inputKeys) {
-      if (!allowedKeys.includes(k)) {
-        throw new Error(`Invalid previz grade property "${k}": allowed fields are ${allowedKeys.join(', ')}`);
-      }
-    }
-    const resolved = {
-      preset: 'custom',
+
+    let presetKey = 'custom';
+    let base = {
       rs: 0,
       gs: 0,
       bs: 0,
@@ -200,7 +196,37 @@ function normalizeGradeConfig(raw) {
       saturation: 1,
       black_lift: 0
     };
+
+    if (Object.prototype.hasOwnProperty.call(raw, 'preset') && raw.preset !== undefined && raw.preset !== null) {
+      if (typeof raw.preset !== 'string') {
+        throw new Error(`Invalid previz grade preset: expected string, got ${typeof raw.preset}`);
+      }
+      const key = raw.preset.trim().toLowerCase();
+      if (key === 'none' || key === '') {
+        const extraKeys = inputKeys.filter(k => k !== 'preset');
+        if (extraKeys.length > 0) {
+          throw new Error(`Invalid previz grade property "${extraKeys[0]}": cannot combine preset "none" with numeric fields`);
+        }
+        return null;
+      }
+      if (key === 'custom') {
+        presetKey = 'custom';
+      } else if (Object.prototype.hasOwnProperty.call(GRADE_PRESETS, key)) {
+        presetKey = key;
+        base = { ...GRADE_PRESETS[key] };
+      } else {
+        throw new Error(
+          `Invalid previz grade preset "${raw.preset}": allowed presets are neutral_ink, warm_studio, custom, none`
+        );
+      }
+    }
+
+    const resolved = { preset: presetKey, ...base };
     for (const k of inputKeys) {
+      if (k === 'preset') continue;
+      if (!allowedKeys.includes(k)) {
+        throw new Error(`Invalid previz grade property "${k}": allowed fields are ${allowedKeys.join(', ')}`);
+      }
       const val = raw[k];
       if (typeof val !== 'number' || !Number.isFinite(val)) {
         throw new Error(`Invalid previz grade.${k}: must be a finite number`);
@@ -222,7 +248,7 @@ function normalizeGradeConfig(raw) {
  */
 function buildGradeFilterChain(grade) {
   if (!grade) return [];
-  const norm = typeof grade === 'string' || !grade.preset ? normalizeGradeConfig(grade) : grade;
+  const norm = normalizeGradeConfig(grade);
   if (!norm) return [];
 
   const filters = [];
@@ -581,10 +607,10 @@ function buildPrevizEncodeArgs({
   if (validatedBackdrop) {
     const hexColor = `0x${validatedBackdrop.slice(1)}`;
     const postChain = gradeFilters.length > 0 ? `,${gradeFilters.join(',')}` : '';
-    const filterComplex = `[0:v][1:v]overlay=shortest=1:format=auto${postChain},format=yuv420p[vout]`;
+    const filterComplex = `[0:v]format=rgb24[bg];[bg][1:v]overlay=shortest=1:format=rgb${postChain},format=yuv420p[vout]`;
     return [
       '-nostdin', '-y',
-      '-f', 'lavfi', '-i', `color=c=${hexColor}:s=${width}x${height}:r=${fps}`,
+      '-f', 'lavfi', '-i', `color=c=${hexColor}:s=${width}x${height}:r=${fps},format=rgb24`,
       '-framerate', String(fps),
       ...startArgs,
       '-i', config.toWinPath(framesPattern),
@@ -638,10 +664,10 @@ function buildStillPostProcessArgs({
   if (validatedBackdrop) {
     const hexColor = `0x${validatedBackdrop.slice(1)}`;
     const postChain = gradeFilters.length > 0 ? `,${gradeFilters.join(',')}` : '';
-    const filterComplex = `[0:v][1:v]overlay=shortest=1:format=auto${postChain}[vout]`;
+    const filterComplex = `[0:v]format=rgb24[bg];[bg][1:v]overlay=shortest=1:format=rgb${postChain}[vout]`;
     return [
       '-nostdin', '-y',
-      '-f', 'lavfi', '-i', `color=c=${hexColor}:s=${width}x${height}:d=1`,
+      '-f', 'lavfi', '-i', `color=c=${hexColor}:s=${width}x${height}:d=1,format=rgb24`,
       '-i', config.toWinPath(inputPng),
       '-filter_complex', filterComplex,
       '-map', '[vout]',
@@ -893,6 +919,7 @@ async function renderPrevizForShot(shot, sb = {}, options = {}) {
       height: resolvedConfig.height,
       fps: resolvedConfig.fps,
       duration_seconds: resolvedConfig.duration_seconds,
+      total_frames: resolvedConfig.total_frames,
       style: resolvedConfig.style,
       environment: resolvedConfig.environment,
       device: resolvedConfig.device,
@@ -1033,7 +1060,6 @@ async function renderPrevizForShot(shot, sb = {}, options = {}) {
     if (!probe.valid) {
       throw new Error(`Video 3D previz xuất ra không đạt kiểm định ffprobe (${probe.reason}): ${mp4Path}`);
     }
-    fullShotVerified = true;
 
     // Post-process exported keyframes with matching backdrop/grade when configured
     if (resolvedConfig.export_keyframes && (resolvedConfig.backdrop_color || resolvedConfig.grade)) {
@@ -1063,6 +1089,7 @@ async function renderPrevizForShot(shot, sb = {}, options = {}) {
     }
 
     fs.writeFileSync(hashFile, hash, 'utf8');
+    fullShotVerified = true;
     console.log(`  [✓] [3D Previz] ${shotId} -> ${mp4Path} (${probe.width}x${probe.height}, ${probe.duration.toFixed(2)}s)`);
 
     return {

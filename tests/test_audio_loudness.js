@@ -72,6 +72,15 @@ console.log('=== RUNNING AUDIO LOUDNESS NORMALIZATION & TELEMETRY TEST SUITE ===
     assert.strictEqual(clampedOtherSide.target_lufs, -5);
     assert.strictEqual(clampedOtherSide.true_peak_dbtp, -9);
     assert.strictEqual(clampedOtherSide.lra, 1);
+
+    // Top-level sb.normalize alias and I/TP/LRA shorthands are not supported (canonical audio_mix.normalize only)
+    assert.strictEqual(compositor.resolveLoudnessConfig({ normalize: true }).enabled, false);
+    const ignoredShorthands = compositor.resolveLoudnessConfig({
+      audio_mix: { normalize: { enabled: true, I: -20, TP: -3, LRA: 5 } }
+    });
+    assert.strictEqual(ignoredShorthands.target_lufs, -14);
+    assert.strictEqual(ignoredShorthands.true_peak_dbtp, -1.5);
+    assert.strictEqual(ignoredShorthands.lra, 11);
     console.log('  [PASS] resolveLoudnessConfig defaults, opt-in & safe clamping verified.\n');
 
     // Test 2: parseLoudnormJson deterministic parsing (valid, noisy stderr, -inf silence, invalid)
@@ -113,6 +122,7 @@ console.log('=== RUNNING AUDIO LOUDNESS NORMALIZATION & TELEMETRY TEST SUITE ===
     // Test 3: buildLoudnormPass1Args & buildLoudnormPass2Args construction
     console.log('Test 3: 2-pass FFmpeg loudnorm argument builders...');
     const p1Args = compositor.buildLoudnormPass1Args('/tmp/test.mp4', { target_lufs: -14, true_peak_dbtp: -1.5, lra: 11 });
+    assert.ok(p1Args.includes('-vn'), 'Pass 1 loudness measurement must disable video decoding via -vn');
     assert.ok(p1Args.includes('-f') && p1Args.includes('null') && p1Args[p1Args.length - 1] === '-');
     assert.ok(p1Args.some(a => a.includes('loudnorm=I=-14:TP=-1.5:LRA=11:print_format=json')));
 
@@ -130,7 +140,32 @@ console.log('=== RUNNING AUDIO LOUDNESS NORMALIZATION & TELEMETRY TEST SUITE ===
       p2Args[afIdx + 1].includes('measured_I=-23.45:measured_TP=-6.12:measured_LRA=4.20:measured_thresh=-33.90:offset=0.01:linear=true'),
       'Pass 2 filter must include all measured 2-pass parameters and linear=true'
     );
-    console.log('  [PASS] 2-pass FFmpeg loudnorm argument arrays verified.\n');
+
+    // Null measured values (e.g. from -inf) must throw instead of coercing null -> 0
+    for (const badMeasured of [
+      { integrated_lufs: -20, true_peak_dbtp: -3, lra: 4, threshold: null, target_offset: 0.1 },
+      { integrated_lufs: -20, true_peak_dbtp: -3, lra: null, input_lra: null, threshold: -30, target_offset: 0.1 },
+      { integrated_lufs: -20, true_peak_dbtp: -3, lra: 4, threshold: -30, target_offset: null }
+    ]) {
+      assert.throws(
+        () => compositor.buildLoudnormPass2Args('/tmp/in.mp4', '/tmp/out.mp4', badMeasured),
+        /must all be finite numbers/i
+      );
+    }
+
+    // Partial -inf (finite input_i/input_tp but -inf input_thresh or input_lra or target_offset) must return ok:false and skip gracefully
+    const dummyInput = path.join(tmpDir, 'partial_inf_input.mp4');
+    const dummyOut = path.join(tmpDir, 'partial_inf_out.mp4');
+    fs.writeFileSync(dummyInput, Buffer.from('DUMMY_MP4'));
+    const partialInfStderr = '[Parsed_loudnorm_0 @ 0x1] {\n  "input_i" : "-20.50",\n  "input_tp" : "-4.10",\n  "input_lra" : "0.00",\n  "input_thresh" : "-inf",\n  "target_offset" : "0.50"\n}';
+    const mockSpawnPartialInf = () => ({ status: 0, stdout: '', stderr: partialInfStderr, error: null });
+    const partialMeasured = compositor.measureAudioLoudness(dummyInput, { spawnFn: mockSpawnPartialInf });
+    assert.strictEqual(partialMeasured.ok, false, 'Partial -inf in input_thresh must not return ok:true');
+    assert.strictEqual(partialMeasured.reason, 'silent_or_unmeasurable_audio');
+    const partialNorm = compositor.applyLoudnessNormalization(dummyInput, dummyOut, { spawnFn: mockSpawnPartialInf });
+    assert.strictEqual(partialNorm.skipped, true, 'Partial -inf must skip gracefully instead of throwing in Pass 2');
+    assert.ok(fs.existsSync(dummyOut));
+    console.log('  [PASS] 2-pass FFmpeg loudnorm argument arrays & partial -inf handling verified.\n');
 
     // Test 4: Real synthetic FFmpeg E2E loudness measurement & 2-pass normalization + silent-cinema opt-in hook
     console.log('Test 4: Real FFmpeg synthetic 2-pass loudness normalization & telemetry...');

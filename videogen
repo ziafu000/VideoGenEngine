@@ -345,10 +345,6 @@ async function main() {
         let device = undefined;
         let gpu = undefined;
         let denoise = undefined;
-        let environment = undefined;
-        let backdropColor = undefined;
-        let grade = undefined;
-        let samples = undefined;
         let still = undefined;
         let frames = undefined;
         let resume = undefined;
@@ -360,10 +356,23 @@ async function main() {
         for (let i = 0; i < rest.length; i++) {
           const tok = rest[i];
           const takeVal = (prefix) => {
-            if (tok.startsWith(`${prefix}=`)) return stripQuotes(tok.slice(prefix.length + 1));
-            if (tok === prefix && i + 1 < rest.length) {
-              i++;
-              return stripQuotes(rest[i]);
+            if (tok === prefix || tok.startsWith(`${prefix}=`)) {
+              let rawVal;
+              if (tok.startsWith(`${prefix}=`)) {
+                rawVal = tok.slice(prefix.length + 1);
+              } else {
+                if (i + 1 >= rest.length) {
+                  console.error(`[!] Thiếu giá trị cho cờ ${prefix}`);
+                  process.exit(1);
+                }
+                rawVal = rest[++i];
+              }
+              const val = stripQuotes(rawVal).trim();
+              if (!val || val.startsWith('--')) {
+                console.error(`[!] Giá trị không hợp lệ cho cờ ${prefix}: "${rawVal}"`);
+                process.exit(1);
+              }
+              return val;
             }
             return null;
           };
@@ -377,25 +386,26 @@ async function main() {
           const vStyle = takeVal('--style');
           if (vStyle !== null) { style = vStyle; continue; }
           const vFps = takeVal('--fps');
-          if (vFps !== null) { fps = parseInt(vFps, 10); continue; }
+          if (vFps !== null) {
+            if (!/^\d+$/.test(vFps) || parseInt(vFps, 10) < 1) {
+              console.error(`[!] Giá trị không hợp lệ cho cờ --fps: "${vFps}"`);
+              process.exit(1);
+            }
+            fps = parseInt(vFps, 10);
+            continue;
+          }
           const vDevice = takeVal('--device');
           if (vDevice !== null) { device = vDevice; continue; }
-          const vEnv = takeVal('--environment');
-          if (vEnv !== null) { environment = vEnv; continue; }
-          const vBackdrop = takeVal('--backdrop-color');
-          if (vBackdrop !== null) { backdropColor = vBackdrop; continue; }
-          const vGrade = takeVal('--grade');
-          if (vGrade !== null) { grade = vGrade; continue; }
-          const vSamples = takeVal('--samples');
-          if (vSamples !== null) { samples = parseInt(vSamples, 10); continue; }
           const vStill = takeVal('--still');
           if (vStill !== null) { still = vStill; continue; }
           const vFrames = takeVal('--frames');
           if (vFrames !== null) { frames = vFrames; continue; }
 
-          if (!tok.startsWith('--')) {
-            targetShots.push(tok);
+          if (tok.startsWith('--')) {
+            console.error(`[!] Cờ không được hỗ trợ cho lệnh previz: ${tok}`);
+            process.exit(1);
           }
+          targetShots.push(tok);
         }
 
         const { path: sbPath, data: sb } = loadStoryboard(sbArg);
@@ -407,10 +417,6 @@ async function main() {
           device,
           gpu,
           denoise,
-          environment,
-          backdropColor,
-          grade,
-          samples,
           still,
           frames,
           resume,

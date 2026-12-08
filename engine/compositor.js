@@ -208,7 +208,7 @@ function resolveLoudnessConfig(sb = {}, options = {}) {
     ? options.normalize
     : ((sb && sb.audio_mix && sb.audio_mix.normalize !== undefined)
       ? sb.audio_mix.normalize
-      : (sb && sb.normalize !== undefined ? sb.normalize : false));
+      : false);
 
   if (raw === null || raw === undefined || raw === false) {
     return { ...defaults, enabled: false };
@@ -220,9 +220,9 @@ function resolveLoudnessConfig(sb = {}, options = {}) {
     const enabled = raw.enabled !== undefined ? Boolean(raw.enabled) : true;
     return {
       enabled,
-      target_lufs: clampNum(raw.target_lufs ?? raw.I, -70, -5, defaults.target_lufs),
-      true_peak_dbtp: clampNum(raw.true_peak_dbtp ?? raw.TP, -9, 0, defaults.true_peak_dbtp),
-      lra: clampNum(raw.lra ?? raw.LRA, 1, 50, defaults.lra)
+      target_lufs: clampNum(raw.target_lufs, -70, -5, defaults.target_lufs),
+      true_peak_dbtp: clampNum(raw.true_peak_dbtp, -9, 0, defaults.true_peak_dbtp),
+      lra: clampNum(raw.lra, 1, 50, defaults.lra)
     };
   }
   return { ...defaults, enabled: false };
@@ -268,6 +268,7 @@ function buildLoudnormPass1Args(filePath, opts = {}) {
     '-nostdin',
     '-hide_banner',
     '-i', config.toWinPath(filePath),
+    '-vn',
     '-af', `loudnorm=I=${cfg.target_lufs}:TP=${cfg.true_peak_dbtp}:LRA=${cfg.lra}:print_format=json`,
     '-f', 'null',
     '-'
@@ -279,11 +280,15 @@ function buildLoudnormPass1Args(filePath, opts = {}) {
  */
 function buildLoudnormPass2Args(inputPath, outputPath, measured, opts = {}) {
   const cfg = resolveLoudnessConfig({}, { normalize: opts.target_lufs !== undefined || opts.true_peak_dbtp !== undefined || opts.lra !== undefined ? { enabled: true, ...opts } : true });
-  const mI = Number(measured.integrated_lufs ?? measured.input_i);
-  const mTP = Number(measured.true_peak_dbtp ?? measured.input_tp);
-  const mLRA = Number(measured.lra ?? measured.input_lra);
-  const mThresh = Number(measured.threshold ?? measured.input_thresh);
-  const offset = Number(measured.target_offset ?? 0);
+  const extractFinite = (a, b) => {
+    const v = a !== undefined ? a : b;
+    return (v === null || v === undefined || v === '') ? NaN : Number(v);
+  };
+  const mI = extractFinite(measured.integrated_lufs, measured.input_i);
+  const mTP = extractFinite(measured.true_peak_dbtp, measured.input_tp);
+  const mLRA = extractFinite(measured.lra, measured.input_lra);
+  const mThresh = extractFinite(measured.threshold, measured.input_thresh);
+  const offset = measured.target_offset === undefined ? 0 : extractFinite(measured.target_offset, undefined);
 
   if (![mI, mTP, mLRA, mThresh, offset].every(Number.isFinite)) {
     throw new Error('buildLoudnormPass2Args: measured loudness values must all be finite numbers');
@@ -294,23 +299,18 @@ function buildLoudnormPass2Args(inputPath, outputPath, measured, opts = {}) {
     `measured_I=${mI.toFixed(2)}:measured_TP=${mTP.toFixed(2)}:measured_LRA=${mLRA.toFixed(2)}:` +
     `measured_thresh=${mThresh.toFixed(2)}:offset=${offset.toFixed(2)}:linear=true:print_format=summary`;
 
-  const args = [
+  return [
     '-nostdin',
     '-y',
-    '-i', config.toWinPath(inputPath)
-  ];
-  if (!opts.audioOnly) {
-    args.push('-c:v', 'copy');
-  }
-  args.push(
+    '-i', config.toWinPath(inputPath),
+    '-c:v', 'copy',
     '-af', filter,
     '-c:a', 'aac',
     '-b:a', '192k',
     '-ar', '48000',
     '-movflags', '+faststart',
     config.toWinPath(outputPath)
-  );
-  return args;
+  ];
 }
 
 /**
@@ -334,7 +334,14 @@ function measureAudioLoudness(filePath, opts = {}) {
   if (!parsed) {
     return { ok: false, reason: `loudnorm_parse_failed (exit=${res.status})`, raw: null };
   }
-  if (parsed.input_i === null || parsed.input_tp === null) {
+  const allFinite = [
+    parsed.input_i,
+    parsed.input_tp,
+    parsed.input_lra,
+    parsed.input_thresh,
+    parsed.target_offset
+  ].every(v => typeof v === 'number' && Number.isFinite(v));
+  if (!allFinite) {
     return {
       ok: false,
       reason: 'silent_or_unmeasurable_audio',
@@ -395,7 +402,7 @@ function applyLoudnessNormalization(inputPath, outputPath, opts = {}) {
   const tmpOut = path.join(outDir, `.loudnorm_${process.pid}_${Date.now()}${ext}`);
 
   try {
-    const pass2Args = buildLoudnormPass2Args(inputPath, tmpOut, before, { ...cfg, audioOnly: opts.audioOnly });
+    const pass2Args = buildLoudnormPass2Args(inputPath, tmpOut, before, cfg);
     const res = spawnFn('ffmpeg', pass2Args, {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
