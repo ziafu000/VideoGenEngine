@@ -155,10 +155,12 @@ console.log(JSON.stringify({
     // Windows npm .cmd shim parsing resolves directly to Node + JS entrypoint (zero shell / EINVAL immunity)
     const fakeWinBinDir = path.join(tmpDir, 'win_npm_bin');
     const fakeJsEntry = path.join(fakeWinBinDir, 'node_modules', 'forma-3d', 'bin', 'forma.js');
+    const fakeNpmPrefixEntry = path.join(fakeWinBinDir, 'node_modules', 'npm', 'bin', 'npm-prefix.js');
     const fakeNpxEntry = path.join(fakeWinBinDir, 'node_modules', 'npm', 'bin', 'npx-cli.js');
     fs.mkdirSync(path.dirname(fakeJsEntry), { recursive: true });
     fs.mkdirSync(path.dirname(fakeNpxEntry), { recursive: true });
     fs.writeFileSync(fakeJsEntry, '// stub\n', 'utf8');
+    fs.writeFileSync(fakeNpmPrefixEntry, '// stub\n', 'utf8');
     fs.writeFileSync(fakeNpxEntry, '// stub\n', 'utf8');
 
     const fakeCmdShim = path.join(fakeWinBinDir, 'forma-3d.cmd');
@@ -169,11 +171,46 @@ console.log(JSON.stringify({
     assert.deepStrictEqual(resolvedShim.prefixArgs, [fakeJsEntry]);
 
     const fakeNpxCmd = path.join(fakeWinBinDir, 'npx.cmd');
-    fs.writeFileSync(fakeNpxCmd, '@ECHO OFF\r\nSET "NODE_EXE=%~dp0\\node.exe"\r\nSET "NPX_CLI_JS=%~dp0\\node_modules\\npm\\bin\\npx-cli.js"\r\n"%NODE_EXE%" "%NPX_CLI_JS%" %*\r\n', 'utf8');
+    fs.writeFileSync(
+      fakeNpxCmd,
+      [
+        '@ECHO OFF',
+        'SETLOCAL',
+        'SET "NODE_EXE=%~dp0\\node.exe"',
+        'SET "NPM_PREFIX_JS=%~dp0\\node_modules\\npm\\bin\\npm-prefix.js"',
+        'SET "NPX_CLI_JS=%~dp0\\node_modules\\npm\\bin\\npx-cli.js"',
+        'FOR /F "delims=" %%F IN (\'CALL "%NODE_EXE%" "%NPM_PREFIX_JS%"\') DO (',
+        '  SET "NPM_PREFIX_NPX_CLI_JS=%%F\\node_modules\\npm\\bin\\npx-cli.js"',
+        ')',
+        'IF EXIST "%NPM_PREFIX_NPX_CLI_JS%" (',
+        '  SET "NPX_CLI_JS=%NPM_PREFIX_NPX_CLI_JS%"',
+        ')',
+        '"%NODE_EXE%" "%NPX_CLI_JS%" %*'
+      ].join('\r\n') + '\r\n',
+      'utf8'
+    );
     const resolvedNpxShim = forma.resolveWindowsCmdShim(fakeNpxCmd);
-    assert.ok(resolvedNpxShim, 'Must resolve %~dp0 npx.cmd shim to Node + JS entrypoint');
+    assert.ok(resolvedNpxShim, 'Must resolve %~dp0 npx.cmd shim to Node + npx-cli.js entrypoint');
     assert.strictEqual(resolvedNpxShim.bin, process.execPath);
-    assert.deepStrictEqual(resolvedNpxShim.prefixArgs, [fakeNpxEntry]);
+    assert.deepStrictEqual(resolvedNpxShim.prefixArgs, [fakeNpxEntry], 'Must resolve NPX_CLI_JS (npx-cli.js), not NPM_PREFIX_JS (npm-prefix.js)');
+
+    const brokenNpxCmd = path.join(fakeWinBinDir, 'npx_broken.cmd');
+    fs.writeFileSync(
+      brokenNpxCmd,
+      [
+        '@ECHO OFF',
+        'SET "NODE_EXE=%~dp0\\node.exe"',
+        'SET "NPM_PREFIX_JS=%~dp0\\node_modules\\npm\\bin\\npm-prefix.js"',
+        'SET "NPX_CLI_JS=%~dp0\\node_modules\\npm\\bin\\missing-npx-cli.js"',
+        '"%NODE_EXE%" "%NPX_CLI_JS%" %*'
+      ].join('\r\n') + '\r\n',
+      'utf8'
+    );
+    assert.strictEqual(
+      forma.resolveWindowsCmdShim(brokenNpxCmd),
+      null,
+      'Must return null when invoked NPX_CLI_JS target is missing instead of falling back to npm-prefix.js'
+    );
 
     const unresolvableCmd = path.join(fakeWinBinDir, 'opaque.cmd');
     fs.writeFileSync(unresolvableCmd, '@ECHO OFF\r\necho opaque wrapper\r\n', 'utf8');

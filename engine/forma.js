@@ -19,15 +19,41 @@ function resolveWindowsCmdShim(cmdFilePath) {
   try {
     const content = fs.readFileSync(cmdFilePath, 'utf8');
     const dir = path.dirname(cmdFilePath);
-    const matches = content.match(/(?:%dp0%|%~dp0)[\\/]?([^"\r\n]+\.(?:cjs|mjs|js))"/i)
-      || content.match(/(?:%dp0%|%~dp0)[\\/]?([^\s"']+\.(?:cjs|mjs|js))/i);
-    if (matches && matches[1]) {
-      const rel = matches[1].replace(/^[\\/]+/, '').replace(/[\\/]+/g, path.sep);
+    const extractRelJs = (text) => {
+      const m = text.match(/(?:%dp0%|%~dp0)[\\/]?([^"\r\n]+\.(?:cjs|mjs|js))"/i)
+        || text.match(/(?:%dp0%|%~dp0)[\\/]?([^\s"']+\.(?:cjs|mjs|js))/i);
+      return m ? m[1] : null;
+    };
+    const tryResolveRel = (relPath) => {
+      if (!relPath) return null;
+      const rel = relPath.replace(/^[\\/]+/, '').replace(/[\\/]+/g, path.sep);
       const candidate = path.resolve(dir, rel);
-      if (fs.existsSync(candidate)) {
-        return { bin: process.execPath, prefixArgs: [candidate] };
+      return fs.existsSync(candidate) ? { bin: process.execPath, prefixArgs: [candidate] } : null;
+    };
+
+    const lines = content.split(/\r?\n/);
+    const invokeLines = lines.filter(l => /%\*/.test(l) && !/^\s*(?:rem\b|::)/i.test(l));
+
+    if (invokeLines.length > 0) {
+      for (const line of invokeLines) {
+        const direct = tryResolveRel(extractRelJs(line));
+        if (direct) return direct;
+
+        const varMatches = Array.from(line.matchAll(/%([A-Za-z_][A-Za-z0-9_]*)%/g)).reverse();
+        for (const vm of varMatches) {
+          const varName = vm[1];
+          const setRe = new RegExp(`^\\s*set\\s+"?${varName}=`, 'i');
+          for (const candidateLine of lines) {
+            if (!setRe.test(candidateLine)) continue;
+            const resolved = tryResolveRel(extractRelJs(candidateLine));
+            if (resolved) return resolved;
+          }
+        }
       }
+      return null;
     }
+
+    return tryResolveRel(extractRelJs(content));
   } catch {}
   return null;
 }
