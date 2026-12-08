@@ -164,8 +164,7 @@ function normalizeIngredientSpec(entry, context = {}) {
       type: 'character',
       name: trimmed,
       path: null,
-      filename: null,
-      reuseExisting: true
+      filename: null
     };
   }
 
@@ -174,9 +173,6 @@ function normalizeIngredientSpec(entry, context = {}) {
   }
 
   let rawType = String(entry.type || '').trim().toLowerCase();
-  if (rawType === 'char' || rawType === 'characters') rawType = 'character';
-  else if (rawType === 'vid' || rawType === 'videos') rawType = 'video';
-  else if (rawType === 'img' || rawType === 'images') rawType = 'image';
 
   const rawPath = typeof entry.path === 'string' && entry.path.trim() ? entry.path.trim() : null;
   if (!rawType) {
@@ -227,8 +223,7 @@ function normalizeIngredientSpec(entry, context = {}) {
       type: rawType,
       name: (typeof entry.name === 'string' && entry.name.trim()) ? entry.name.trim() : stem,
       path: absPath,
-      filename,
-      reuseExisting: entry.reuseExisting !== false
+      filename
     };
   }
 
@@ -241,8 +236,7 @@ function normalizeIngredientSpec(entry, context = {}) {
     type: rawType,
     name,
     path: null,
-    filename: null,
-    reuseExisting: entry.reuseExisting !== false
+    filename: null
   };
 }
 
@@ -514,13 +508,64 @@ async function dismissIngredientsOverlay(cdp) {
 }
 
 /**
+ * Pure helper: pick the upload action button index from `.cdk-overlay-pane` candidates,
+ * excluding `[role="tab"]` elements and exact tab labels ("Tệp tải lên", "Uploads") so
+ * clicking upload never selects the Uploads tab instead of the file upload trigger.
+ */
+function findUploadButtonIndex(candidates = []) {
+  if (!Array.isArray(candidates) || candidates.length === 0) return -1;
+  const tabLabels = new Set([
+    'tệp tải lên', 'uploads', 'tất cả', 'all',
+    'video', 'videos', 'hình ảnh', 'ảnh', 'images', 'image',
+    'nhân vật', 'characters', 'character'
+  ]);
+
+  const filtered = candidates
+    .map((c, idx) => ({
+      idx: typeof c.index === 'number' ? c.index : idx,
+      role: String(c.role || '').trim().toLowerCase(),
+      inTab: Boolean(c.inTab),
+      text: String(c.text || '').replace(/\s+/g, ' ').trim().toLowerCase(),
+      aria: String(c.ariaLabel || c.aria || '').replace(/\s+/g, ' ').trim().toLowerCase()
+    }))
+    .filter(c => {
+      if (c.role === 'tab' || c.inTab) return false;
+      if (c.text && tabLabels.has(c.text) && !c.aria.includes('tải nội dung') && !c.aria.includes('upload file') && !c.aria.includes('upload media')) {
+        return false;
+      }
+      return true;
+    });
+
+  // Pass 1: prefer explicit upload-action labels
+  const explicit = filtered.find(c =>
+    c.text.includes('tải nội dung') ||
+    c.text.includes('upload file') ||
+    c.text.includes('upload media') ||
+    c.text.includes('upload...') ||
+    c.aria.includes('tải nội dung') ||
+    c.aria.includes('upload file') ||
+    c.aria.includes('upload media')
+  );
+  if (explicit) return explicit.idx;
+
+  // Pass 2: fallback to non-tab bare upload buttons
+  const fallback = filtered.find(c =>
+    c.text.includes('tải lên') ||
+    c.text.includes('upload') ||
+    c.aria.includes('tải lên') ||
+    c.aria.includes('upload')
+  );
+  return fallback ? fallback.idx : -1;
+}
+
+/**
  * Upload a local video or image file into Google Flow's Ingredients picker via CDP
- * and attach it to the active prompt.
+ * and attach it to the active prompt. Local path uploads always upload fresh file
+ * content; selecting existing Flow library assets uses `{ type, name }` via `addIngredient`.
  */
 async function uploadMediaIngredient(filePath, options = {}) {
   const {
     type = 'video',
-    reuseExisting = true,
     timeoutSec = 90,
     pollIntervalMs = 500
   } = options;
@@ -577,45 +622,11 @@ async function uploadMediaIngredient(filePath, options = {}) {
     }
     await sleep(Math.min(waitStep, 500));
 
-    // 2. Switch to target tab (Video / Hình ảnh / Tệp tải lên)
-    let switched = await switchIngredientTab(cdp, normType);
+    // 2. Switch to target tab (Video / Hình ảnh)
+    const switched = await switchIngredientTab(cdp, normType);
     if (switched) await sleep(Math.min(waitStep, 400));
 
-    // 3. Optional reuse of existing uploaded media item
-    if (reuseExisting) {
-      let existingHit = await tryClickExactOverlayOption(cdp, filename, { type: normType });
-      if (!existingHit) {
-        existingHit = await tryClickExactOverlayOption(cdp, stem, { type: normType });
-      }
-      if (!existingHit) {
-        const switchedUploads = await switchIngredientTab(cdp, 'upload');
-        if (switchedUploads) {
-          await sleep(Math.min(waitStep, 400));
-          existingHit = await tryClickExactOverlayOption(cdp, filename, { type: normType })
-            || await tryClickExactOverlayOption(cdp, stem, { type: normType });
-        }
-      }
-      if (existingHit) {
-        await sleep(Math.min(waitStep, 400));
-        const res = await cdp.evaluate(`(async (rawName) => {
-          const insertBtn = Array.from(document.querySelectorAll('.cdk-overlay-pane button, button')).find(b => {
-            const t = (b.innerText || '').trim();
-            return t.includes('Thêm vào câu lệnh') || t.includes('Add to prompt');
-          });
-          if (insertBtn && !insertBtn.disabled && insertBtn.getAttribute('aria-disabled') !== 'true') {
-            insertBtn.click();
-            await new Promise(r => setTimeout(r, 350));
-          }
-          const chips = Array.from(document.querySelectorAll('.ProseMirror .mention-chip, flow-character-ingredient-chip, flow-ingredient-chip, flow-video-ingredient-chip, flow-image-ingredient-chip, [class*="ingredient-chip"]'))
-            .map(c => (c.innerText || '').replace(/\\s+/g, ' ').trim());
-          return { ok: true, reused: true, name: rawName, chips };
-        })(${JSON.stringify(stem)})`);
-        await dismissIngredientsOverlay(cdp);
-        return { ...res, type: normType, path: absPath, filename, winPath };
-      }
-    }
-
-    // 4. Intercept file chooser & upload local file via CDP
+    // 3. Intercept file chooser & upload fresh local file via CDP
     let interceptEnabled = false;
     let fileChooserEvent = null;
     const onFileChooser = (params) => {
@@ -633,12 +644,31 @@ async function uploadMediaIngredient(filePath, options = {}) {
 
       const clickRes = await cdp.send('Runtime.evaluate', {
         expression: `(() => {
+          const tabLabels = new Set([
+            'tệp tải lên', 'uploads', 'tất cả', 'all',
+            'video', 'videos', 'hình ảnh', 'ảnh', 'images', 'image',
+            'nhân vật', 'characters', 'character'
+          ]);
           const btns = Array.from(document.querySelectorAll('.cdk-overlay-pane button, .cdk-overlay-pane [role="button"], .cdk-overlay-pane label'));
-          const uploadBtn = btns.find(el => {
+          const eligible = btns.filter(el => {
+            const role = (el.getAttribute('role') || '').trim().toLowerCase();
+            if (role === 'tab' || el.closest('[role="tab"]')) return false;
             const t = (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim().toLowerCase();
-            const aria = (el.getAttribute('aria-label') || '').trim().toLowerCase();
-            return t.includes('tải nội dung') || t.includes('tải lên') || t.includes('upload') ||
-                   aria.includes('tải nội dung') || aria.includes('upload');
+            const aria = (el.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+            if (t && tabLabels.has(t) && !aria.includes('tải nội dung') && !aria.includes('upload file') && !aria.includes('upload media')) {
+              return false;
+            }
+            return true;
+          });
+          const uploadBtn = eligible.find(el => {
+            const t = (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+            const aria = (el.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+            return t.includes('tải nội dung') || t.includes('upload file') || t.includes('upload media') || t.includes('upload...') ||
+                   aria.includes('tải nội dung') || aria.includes('upload file') || aria.includes('upload media');
+          }) || eligible.find(el => {
+            const t = (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+            const aria = (el.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+            return t.includes('tải lên') || t.includes('upload') || aria.includes('tải lên') || aria.includes('upload');
           });
           if (uploadBtn) {
             uploadBtn.click();
@@ -692,7 +722,7 @@ async function uploadMediaIngredient(filePath, options = {}) {
       }
     }
 
-    // 5. Poll overlay until upload/transcoding spinners clear AND "Thêm vào câu lệnh" / "Add to prompt" is enabled
+    // 4. Poll overlay until upload/transcoding spinners clear AND "Thêm vào câu lệnh" / "Add to prompt" is enabled
     const deadline = Date.now() + Math.max(1, Number(timeoutSec) || 90) * 1000;
     let readyToInsert = false;
 
@@ -749,7 +779,7 @@ async function uploadMediaIngredient(filePath, options = {}) {
       throw new Error(`Timeout sau ${timeoutSec}s khi chờ Google Flow tải lên và xử lý file "${filename}".`);
     }
 
-    // 6. Click "Thêm vào câu lệnh" / "Add to prompt" and verify chip attachment
+    // 5. Click "Thêm vào câu lệnh" / "Add to prompt" and verify chip attachment
     const attachRes = await cdp.evaluate(`(async (rawName) => {
       const insertBtn = Array.from(document.querySelectorAll('.cdk-overlay-pane button, button')).find(b => {
         const t = (b.innerText || b.textContent || '').replace(/\\s+/g, ' ').trim();
@@ -776,7 +806,6 @@ async function uploadMediaIngredient(filePath, options = {}) {
     await dismissIngredientsOverlay(cdp);
     return {
       ok: true,
-      reused: false,
       type: normType,
       name: stem,
       filename,
@@ -792,14 +821,13 @@ async function uploadMediaIngredient(filePath, options = {}) {
 }
 
 // 3a. Attach an ingredient via Flow's Ingredients picker ("Thêm thành phần vào ô nhập câu lệnh") with exact matching.
-// Accepts either a legacy character string or a normalized ingredient object { type, name, path, reuseExisting }.
+// Accepts either a legacy character string or a normalized ingredient object { type, name, path }.
 async function addIngredient(spec, options = {}) {
   const normalized = normalizeIngredientSpec(spec, options);
   if (normalized.path && (normalized.type === 'video' || normalized.type === 'image')) {
     return await uploadMediaIngredient(normalized.path, {
       ...options,
-      type: normalized.type,
-      reuseExisting: normalized.reuseExisting
+      type: normalized.type
     });
   }
 
@@ -2695,6 +2723,7 @@ module.exports = {
   shouldSkipCachedVideo,
   matchIngredientTabLabel,
   matchExactIngredientOption,
+  findUploadButtonIndex,
   verifyVideoFileWithFfprobe,
   getCandidateDownloadDirs,
   findLatestMp4InDirs,

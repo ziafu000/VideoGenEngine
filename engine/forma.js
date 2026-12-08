@@ -8,6 +8,72 @@ const VALID_VIEWS = new Set(['quad', 'front', 'back', 'right', 'left', 'top', 'i
 const VALID_UNITS = new Set(['m', 'cm', 'mm', 'um', 'in', 'ft']);
 
 /**
+ * Parse a Windows npm `.cmd`/`.bat` shim to extract its underlying Node.js JS entrypoint
+ * so Node >= 20.12.2 can execute it directly via `process.execPath` without shell interpolation
+ * or `EINVAL` on `.cmd` shims.
+ */
+function resolveWindowsCmdShim(cmdFilePath) {
+  if (!cmdFilePath || !/\.(cmd|bat)$/i.test(cmdFilePath) || !fs.existsSync(cmdFilePath)) {
+    return null;
+  }
+  try {
+    const content = fs.readFileSync(cmdFilePath, 'utf8');
+    const dir = path.dirname(cmdFilePath);
+    // Standard npm shim patterns: "%dp0%\node_modules\...\cli.js" or "%~dp0\node_modules\...\cli.js"
+    const matches = content.match(/"%(?:~)?dp0%\\([^"]+\.(?:cjs|mjs|js))"/i)
+      || content.match(/%(?:~)?dp0%\\([^\s"']+\.(?:cjs|mjs|js))/i);
+    if (matches && matches[1]) {
+      const rel = matches[1].replace(/\\/g, path.sep);
+      const candidate = path.resolve(dir, rel);
+      if (fs.existsSync(candidate)) {
+        return { bin: process.execPath, prefixArgs: [candidate] };
+      }
+    }
+  } catch {}
+  return null;
+}
+
+/**
+ * Resolve an executable candidate safely on native Windows (`win32`) as well as POSIX,
+ * avoiding `ENOENT` on bare npm global shims and `EINVAL` on `.cmd` shims under Node >= 20.12.2.
+ */
+function resolveCandidateForSpawn(bin, options = {}) {
+  const platform = options.platform || process.platform;
+  if (platform !== 'win32') {
+    return { bin, prefixArgs: [] };
+  }
+
+  let resolvedPath = bin;
+  if (!path.isAbsolute(bin) && !fs.existsSync(bin)) {
+    try {
+      const whereRes = spawnSync('where.exe', [bin], {
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+        timeout: 3000
+      });
+      if (!whereRes.error && whereRes.status === 0) {
+        const lines = String(whereRes.stdout || '').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+        // Prefer .exe first, then .cmd/.bat shim
+        const exeHit = lines.find(l => /\.exe$/i.test(l));
+        const cmdHit = lines.find(l => /\.(cmd|bat)$/i.test(l));
+        resolvedPath = exeHit || cmdHit || lines[0] || bin;
+      }
+    } catch {}
+  }
+
+  if (/\.(cmd|bat)$/i.test(resolvedPath)) {
+    const shimTarget = resolveWindowsCmdShim(resolvedPath);
+    if (shimTarget) return shimTarget;
+    return {
+      bin: process.env.ComSpec || 'cmd.exe',
+      prefixArgs: ['/d', '/s', '/c', resolvedPath]
+    };
+  }
+
+  return { bin: resolvedPath, prefixArgs: [] };
+}
+
+/**
  * Probe available Forma 3D (forma-3d / sculta-3d) executable without shell interpolation.
  * Discovery order: FORMA_BIN -> forma -> forma-3d -> sculta -> sculta-3d -> npx -y forma-3d.
  *
@@ -19,6 +85,7 @@ const VALID_UNITS = new Set(['m', 'cm', 'mm', 'um', 'in', 'ft']);
 function findFormaRunner(options = {}) {
   const allowNpxFallback = options.allowNpxFallback !== false;
   const env = options.env || process.env;
+  const platform = options.platform || process.platform;
   const candidates = [];
 
   if (env.FORMA_BIN && String(env.FORMA_BIN).trim()) {
@@ -27,11 +94,12 @@ function findFormaRunner(options = {}) {
   candidates.push('forma', 'forma-3d', 'sculta', 'sculta-3d');
 
   const seen = new Set();
-  for (const bin of candidates) {
-    if (!bin || seen.has(bin)) continue;
-    seen.add(bin);
+  for (const rawBin of candidates) {
+    if (!rawBin || seen.has(rawBin)) continue;
+    seen.add(rawBin);
     try {
-      const res = spawnSync(bin, ['--version'], {
+      const resolved = resolveCandidateForSpawn(rawBin, { platform });
+      const res = spawnSync(resolved.bin, [...resolved.prefixArgs, '--version'], {
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'pipe'],
         timeout: 5000
@@ -39,10 +107,10 @@ function findFormaRunner(options = {}) {
       if (!res.error && res.status === 0) {
         const version = String(res.stdout || res.stderr || '').trim().split(/\r?\n/)[0] || 'unknown';
         return {
-          bin,
-          prefixArgs: [],
+          bin: resolved.bin,
+          prefixArgs: resolved.prefixArgs,
           version,
-          label: bin,
+          label: rawBin,
           isFallback: false
         };
       }
@@ -50,19 +118,20 @@ function findFormaRunner(options = {}) {
   }
 
   if (allowNpxFallback) {
-    const npxBin = process.platform === 'win32' ? 'npx.cmd' : 'npx';
+    const npxLabel = platform === 'win32' ? 'npx.cmd' : 'npx';
     try {
-      const res = spawnSync(npxBin, ['--version'], {
+      const resolved = resolveCandidateForSpawn(npxLabel, { platform });
+      const res = spawnSync(resolved.bin, [...resolved.prefixArgs, '--version'], {
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'pipe'],
         timeout: 4000
       });
       if (!res.error && res.status === 0) {
         return {
-          bin: npxBin,
-          prefixArgs: ['-y', 'forma-3d'],
+          bin: resolved.bin,
+          prefixArgs: [...resolved.prefixArgs, '-y', 'forma-3d'],
           version: 'npx-fallback',
-          label: `${npxBin} -y forma-3d`,
+          label: `${npxLabel} -y forma-3d`,
           isFallback: true
         };
       }
@@ -150,7 +219,13 @@ function generateAssetFromPipe(options = {}) {
 
   let previewPath = null;
   if (preview === true) {
-    previewPath = resolvedOut.replace(/\.[^.]+$/, '') + '_preview.png';
+    previewPath = path.join(
+      path.dirname(resolvedOut),
+      `${path.basename(resolvedOut, path.extname(resolvedOut))}_preview.png`
+    );
+    if (outPath && !config.isPathContained(allowedRoot, previewPath)) {
+      throw new Error(`Đường dẫn xuất ảnh preview 3D nằm ngoài vùng cho phép (${allowedRoot}): ${previewPath}`);
+    }
   } else if (typeof preview === 'string' && preview.trim()) {
     previewPath = path.isAbsolute(preview)
       ? path.resolve(preview)
@@ -163,18 +238,25 @@ function generateAssetFromPipe(options = {}) {
   const hashSidecar = `${resolvedOut}.hash`;
   const statsSidecar = `${resolvedOut}.stats.json`;
 
-  // Check deterministic MD5 cache
+  // Check deterministic MD5 cache (including preview view/size match when preview is requested)
   if (!force && fs.existsSync(resolvedOut) && fs.statSync(resolvedOut).size > 0) {
     const hashMatches = isDefaultCachePath
       || (fs.existsSync(hashSidecar) && fs.readFileSync(hashSidecar, 'utf8').trim() === hash);
-    const previewReady = !previewPath || (fs.existsSync(previewPath) && fs.statSync(previewPath).size > 0);
+    let cachedStats = null;
+    try {
+      if (fs.existsSync(statsSidecar)) {
+        cachedStats = JSON.parse(fs.readFileSync(statsSidecar, 'utf8'));
+      }
+    } catch {}
+    const previewMetaMatches = !previewPath || Boolean(
+      cachedStats &&
+      cachedStats.preview &&
+      cachedStats.preview.view === safeView &&
+      cachedStats.preview.size === safeSize &&
+      (!cachedStats.preview.path || path.resolve(cachedStats.preview.path) === path.resolve(previewPath))
+    );
+    const previewReady = !previewPath || (fs.existsSync(previewPath) && fs.statSync(previewPath).size > 0 && previewMetaMatches);
     if (hashMatches && previewReady) {
-      let cachedStats = null;
-      try {
-        if (fs.existsSync(statsSidecar)) {
-          cachedStats = JSON.parse(fs.readFileSync(statsSidecar, 'utf8'));
-        }
-      } catch {}
       return {
         ok: true,
         glbPath: resolvedOut,
@@ -251,8 +333,12 @@ function generateAssetFromPipe(options = {}) {
     ok: parsed.ok !== false,
     elapsed_ms: parsed.elapsed_ms,
     parts: parsed.parts || {},
-    warnings: parsed.warnings || []
-  } : { ok: true };
+    warnings: parsed.warnings || [],
+    preview: previewPath ? { path: previewPath, view: safeView, size: safeSize } : null
+  } : {
+    ok: true,
+    preview: previewPath ? { path: previewPath, view: safeView, size: safeSize } : null
+  };
 
   try {
     fs.writeFileSync(hashSidecar, hash, 'utf8');
@@ -319,6 +405,8 @@ function ensureAssetFromSpec(assetSpec, baseDir = config.PROJECT_DIR) {
 
 module.exports = {
   findFormaRunner,
+  resolveWindowsCmdShim,
+  resolveCandidateForSpawn,
   computePipeHash,
   generateAssetFromPipe,
   ensureAssetFromSpec

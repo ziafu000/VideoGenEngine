@@ -116,7 +116,7 @@ function resolvePrevizConfig(shot = {}, sb = {}, options = {}) {
 
   const rawStyle = options.style || shotPreviz.style || sbPreviz.style || 'clay';
   const normStyle = String(rawStyle).trim().toLowerCase();
-  const style = ['clay', 'lit', 'eevee_lit', 'wireframe'].includes(normStyle) ? normStyle : 'clay';
+  const style = ['clay', 'lit', 'wireframe'].includes(normStyle) ? normStyle : 'clay';
 
   const rawFps = options.fps ?? shotPreviz.fps ?? sbPreviz.fps ?? 24;
   const fps = Math.max(1, Math.min(60, parseInt(rawFps, 10) || 24));
@@ -336,7 +336,7 @@ async function renderPrevizForShot(shot, sb = {}, options = {}) {
   const depthFramesDir = path.join(tempWorkDir, 'depth_frames');
   const jobJsonPath = path.join(tempWorkDir, 'job.json');
 
-  const toBlenderPath = (p) => (p && blenderInfo.isWinExe ? config.toWinPath(p) : p);
+  const toBlenderPath = (p) => (p && blenderInfo.isWinExe ? config.toWinPath(p, { forceWin: true }) : p);
 
   fs.mkdirSync(framesDir, { recursive: true });
   if (resolvedConfig.export_depth) {

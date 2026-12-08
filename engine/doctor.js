@@ -369,7 +369,7 @@ function checkOptional3DCapabilities(options = {}) {
 
   try {
     const forma = options.formaModule || require('./forma');
-    formaRunner = forma.findFormaRunner({ allowNpxFallback: false }) || forma.findFormaRunner({ allowNpxFallback: true });
+    formaRunner = forma.findFormaRunner({ allowNpxFallback: true });
   } catch {}
 
   if (formaRunner && !formaRunner.isFallback) {

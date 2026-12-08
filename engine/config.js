@@ -224,8 +224,9 @@ const IS_FFMPEG_ELF = (() => {
 })();
 
 // Robust cross-platform path conversion (Native Windows / macOS / Linux / WSL)
-function toWinPath(p) {
+function toWinPath(p, options = {}) {
   if (!p) return p;
+  const forceWin = Boolean(options && options.forceWin);
   const rawStr = String(p);
   const rawMntMatch = rawStr.match(/^\/mnt\/([a-zA-Z])\/(.*)/);
   if (rawMntMatch && process.platform === 'win32') {
@@ -236,7 +237,7 @@ function toWinPath(p) {
 
   const stack = new Error().stack || '';
   const directCaller = stack.split('\n')[2] || '';
-  const isBrowserCaller = !/compositor\.js/.test(directCaller) && /youtube_uploader|facebook_uploader|tiktok_uploader|board\.js|flow\.js/.test(stack);
+  const isBrowserCaller = forceWin || (!/compositor\.js/.test(directCaller) && /youtube_uploader|facebook_uploader|tiktok_uploader|board\.js|flow\.js/.test(stack));
   const abs = path.resolve(p);
   const cacheKey = `${isBrowserCaller ? 'W:' : 'F:'}${abs}`;
   if (winPathCache.has(cacheKey)) {

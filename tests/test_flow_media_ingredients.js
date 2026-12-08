@@ -26,11 +26,11 @@ class MockCDPClient extends EventEmitter {
     super();
     this.scenario = scenario;
     this.calls = [];
-    this.evalIndex = 0;
     this.pollCount = 0;
     this.closedCount = 0;
     this.interceptStates = [];
     this.fileInputCalls = [];
+    this.clickedOverlayOption = false;
     this.overlayOpen = true;
   }
 
@@ -90,19 +90,16 @@ class MockCDPClient extends EventEmitter {
     if (expr.includes('.cdk-overlay-pane [role="tab"]') && expr.includes('el.click()')) {
       return true;
     }
-    // 4. Overlay option descriptors
+    // 4. Overlay option descriptors (for { type, name } existing library selection)
     if (expr.includes('character-tile-container') && expr.includes('ariaLabel')) {
       return this.scenario.existingOptions || [];
     }
     // 5. Click matched overlay option
     if (expr.includes('scrollIntoView') && expr.includes('el.click()')) {
+      this.clickedOverlayOption = true;
       return true;
     }
-    // 6. Reuse click insert
-    if (expr.includes('reused: true')) {
-      return { ok: true, reused: true, name: 'reused_clip', chips: ['reused_clip'] };
-    }
-    // 7. Polling spinners + error snackbar + insert button enabled
+    // 6. Polling spinners + error snackbar + insert button enabled
     if (expr.includes('mat-progress-spinner') && expr.includes('insertEnabled')) {
       this.pollCount++;
       if (this.scenario.snackbarError) {
@@ -114,9 +111,13 @@ class MockCDPClient extends EventEmitter {
       }
       return { errorText: null, hasSpinner: false, insertFound: true, insertEnabled: true };
     }
-    // 8. Final attach & chip verify
+    // 7. Final attach & chip verify (uploadMediaIngredient)
     if (expr.includes('insert_button_unavailable')) {
       return { ok: true, name: this.scenario.chipName || 'shot_01_previz', chips: [this.scenario.chipName || 'shot_01_previz'] };
+    }
+    // 8. Existing library attach (addIngredient by name)
+    if (expr.includes('character: rawTargetName')) {
+      return { ok: true, character: this.scenario.chipName || 'ExistingClip', name: this.scenario.chipName || 'ExistingClip', chips: [this.scenario.chipName || 'ExistingClip'] };
     }
     // 9. Dismiss overlay check
     if (expr.includes('Tải nội dung') && expr.includes('.some')) {
@@ -131,11 +132,11 @@ class MockCDPClient extends EventEmitter {
 (async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vg-flow-media-test-'));
   try {
-    // Test 1: Backward-compatible string & typed ingredient normalization + resolution
+    // Test 1: Backward-compatible string & strict typed ingredient normalization + resolution
     console.log('Test 1: normalizeIngredientSpec & resolveShotIngredients...');
     const sampleVid = path.join(tmpDir, 'ref_motion.mp4');
     const sampleImg = path.join(tmpDir, 'ref_frame.png');
-    createSyntheticMp4(sampleVid, 'navy', 1.0);
+    createSyntheticMp4(sampleVid, 'testsrc', 1.2);
     fs.writeFileSync(sampleImg, Buffer.alloc(256, 0x89));
 
     const legacyStr = flow.normalizeIngredientSpec('Hero_A');
@@ -143,8 +144,7 @@ class MockCDPClient extends EventEmitter {
       type: 'character',
       name: 'Hero_A',
       path: null,
-      filename: null,
-      reuseExisting: true
+      filename: null
     });
 
     const typedVideo = flow.normalizeIngredientSpec({ type: 'video', path: sampleVid });
@@ -153,11 +153,22 @@ class MockCDPClient extends EventEmitter {
     assert.strictEqual(typedVideo.name, 'ref_motion');
     assert.strictEqual(typedVideo.filename, 'ref_motion.mp4');
 
+    const inferredVideo = flow.normalizeIngredientSpec({ path: sampleVid });
+    assert.strictEqual(inferredVideo.type, 'video', 'Omitted type must infer video from .mp4 extension');
+
+    const inferredImage = flow.normalizeIngredientSpec({ path: sampleImg });
+    assert.strictEqual(inferredImage.type, 'image', 'Omitted type must infer image from .png extension');
+
     const typedImage = flow.normalizeIngredientSpec({ type: 'image', path: sampleImg, name: 'StyleRef' });
     assert.strictEqual(typedImage.type, 'image');
     assert.strictEqual(typedImage.name, 'StyleRef');
     assert.strictEqual(typedImage.path, sampleImg);
 
+    // Reject undocumented shorthand/plural aliases and invalid extensions/types
+    assert.throws(() => flow.normalizeIngredientSpec({ type: 'vid', path: sampleVid }), /không được hỗ trợ/i);
+    assert.throws(() => flow.normalizeIngredientSpec({ type: 'videos', path: sampleVid }), /không được hỗ trợ/i);
+    assert.throws(() => flow.normalizeIngredientSpec({ type: 'img', path: sampleImg }), /không được hỗ trợ/i);
+    assert.throws(() => flow.normalizeIngredientSpec({ type: 'char', name: 'Hero' }), /không được hỗ trợ/i);
     assert.throws(() => flow.normalizeIngredientSpec({ type: 'video', path: path.join(tmpDir, 'bad.txt') }), /không được hỗ trợ/i);
     assert.throws(() => flow.normalizeIngredientSpec({ type: 'image', path: path.join(tmpDir, 'bad.mp4') }), /không được hỗ trợ/i);
     assert.throws(() => flow.normalizeIngredientSpec({ type: 'audio', name: 'x' }), /không được hỗ trợ/i);
@@ -199,7 +210,7 @@ class MockCDPClient extends EventEmitter {
     assert.strictEqual(autoIngs.length, 1);
     assert.strictEqual(autoIngs[0].type, 'video');
     assert.strictEqual(autoIngs[0].path, autoPrevizPath);
-    console.log('  [PASS] Ingredient normalization, legacy compatibility & reference_video: "auto" verified.\n');
+    console.log('  [PASS] Strict ingredient normalization, legacy compatibility & reference_video: "auto" verified.\n');
 
     // Test 2: Content hash invalidation when previz reference file changes
     console.log('Test 2: computeShotContentHash & shouldSkipCachedVideo invalidation...');
@@ -224,8 +235,8 @@ class MockCDPClient extends EventEmitter {
     assert.strictEqual(skipChanged.reason, 'media_ingredient_changed');
     console.log('  [PASS] Media ingredient fingerprint invalidates cache cleanly on update.\n');
 
-    // Test 3: Bilingual tab matching & multi-type exact option matching
-    console.log('Test 3: matchIngredientTabLabel & matchExactIngredientOption (video/image/character)...');
+    // Test 3: Bilingual tab matching, upload button disambiguation & multi-type exact option matching
+    console.log('Test 3: matchIngredientTabLabel, findUploadButtonIndex & matchExactIngredientOption...');
     assert.strictEqual(flow.matchIngredientTabLabel('Tất cả', 'all'), true);
     assert.strictEqual(flow.matchIngredientTabLabel('All', 'all'), true);
     assert.strictEqual(flow.matchIngredientTabLabel('Video', 'video'), true);
@@ -237,6 +248,27 @@ class MockCDPClient extends EventEmitter {
     assert.strictEqual(flow.matchIngredientTabLabel('Tệp tải lên', 'upload'), true);
     assert.strictEqual(flow.matchIngredientTabLabel('Uploads', 'upload'), true);
     assert.strictEqual(flow.matchIngredientTabLabel('Video', 'image'), false);
+
+    // Upload trigger selection must never match the earlier "Tệp tải lên" / "Uploads" tab
+    const pickerButtonsVi = [
+      { index: 0, role: 'tab', text: 'Tất cả', ariaLabel: '' },
+      { index: 1, role: 'tab', text: 'Tệp tải lên', ariaLabel: '' },
+      { index: 2, role: '', text: 'Uploads', ariaLabel: '' },
+      { index: 3, role: 'button', text: 'Tải nội dung...', ariaLabel: '' }
+    ];
+    assert.strictEqual(flow.findUploadButtonIndex(pickerButtonsVi), 3, 'Must skip role=tab & exact tab labels and pick Tải nội dung...');
+
+    const pickerButtonsEn = [
+      { index: 0, role: 'tab', text: 'Uploads', ariaLabel: '' },
+      { index: 1, role: 'button', text: 'Upload file', ariaLabel: '' }
+    ];
+    assert.strictEqual(flow.findUploadButtonIndex(pickerButtonsEn), 1, 'Must skip Uploads tab and pick Upload file');
+
+    const onlyTabs = [
+      { index: 0, role: 'tab', text: 'Tệp tải lên', ariaLabel: '' },
+      { index: 1, role: '', text: 'Uploads', ariaLabel: '' }
+    ];
+    assert.strictEqual(flow.findUploadButtonIndex(onlyTabs), -1, 'Must return -1 when only tab buttons exist');
 
     const mixedOptions = [
       { role: 'option', text: 'shot_01_previz_v2 Video' },
@@ -256,10 +288,10 @@ class MockCDPClient extends EventEmitter {
 
     assert.strictEqual(flow.matchExactIngredientOption(mixedOptions, 'shot_01', { type: 'video' }), null, 'Prefix must never match');
     assert.strictEqual(flow.matchExactIngredientOption(mixedOptions, 'Hero', { type: 'video' }), null, 'Character option must not match video query');
-    console.log('  [PASS] Bilingual tab labels & typed exact ingredient option matching verified.\n');
+    console.log('  [PASS] Bilingual tabs, upload button disambiguation & typed exact matching verified.\n');
 
-    // Test 4: Mocked CDP uploadMediaIngredient state machine
-    console.log('Test 4: Mocked CDP uploadMediaIngredient (intercept, spinner wait, reuse, fallback, snackbar error, cleanup)...');
+    // Test 4: Mocked CDP uploadMediaIngredient state machine & fresh-upload guarantee
+    console.log('Test 4: Mocked CDP uploadMediaIngredient (always fresh upload, intercept, spinner wait, fallback, error cleanup)...');
 
     // 4a. Reject corrupt video before touching CDP
     const corruptVid = path.join(tmpDir, 'corrupt.mp4');
@@ -269,18 +301,22 @@ class MockCDPClient extends EventEmitter {
       /không hợp lệ hoặc bị hỏng/i
     );
 
-    // 4b. Normal upload via Page.fileChooserOpened -> DOM.setFileInputFiles -> spinner poll -> attach -> cleanup
-    const mockUpload = new MockCDPClient({ readyAtPoll: 3, backendNodeId: 9001, chipName: 'ref_motion' });
+    // 4b. Local path upload ALWAYS uploads fresh content even when a same-named option already exists in Flow
+    const mockUpload = new MockCDPClient({
+      readyAtPoll: 3,
+      backendNodeId: 9001,
+      chipName: 'ref_motion',
+      existingOptions: [{ index: 0, role: 'option', text: 'ref_motion Video', ariaLabel: '' }]
+    });
     const uploadRes = await flow.uploadMediaIngredient(sampleVid, {
       type: 'video',
-      reuseExisting: false,
       timeoutSec: 10,
       pollIntervalMs: 15,
       cdp: mockUpload
     });
     assert.strictEqual(uploadRes.ok, true);
-    assert.strictEqual(uploadRes.reused, false);
-    assert.strictEqual(mockUpload.fileInputCalls.length, 1);
+    assert.strictEqual(mockUpload.fileInputCalls.length, 1, 'Local file upload must ALWAYS upload fresh bytes via DOM.setFileInputFiles');
+    assert.strictEqual(mockUpload.clickedOverlayOption, false, 'Local file upload must not silently reuse an old Flow library item by filename');
     assert.strictEqual(mockUpload.fileInputCalls[0].backendNodeId, 9001);
     assert.strictEqual(mockUpload.pollCount, 3, 'Must poll until spinner clears and button enables');
     assert.deepStrictEqual(mockUpload.interceptStates, [true, false], 'Must enable and deterministically disable fileChooser intercept in finally');
@@ -291,7 +327,6 @@ class MockCDPClient extends EventEmitter {
     const mockFallback = new MockCDPClient({ emitFileChooser: false, fallbackInputNodeId: 8080, readyAtPoll: 1, chipName: 'ref_motion' });
     const fbRes = await flow.uploadMediaIngredient(sampleVid, {
       type: 'video',
-      reuseExisting: false,
       timeoutSec: 10,
       pollIntervalMs: 15,
       cdp: mockFallback
@@ -301,26 +336,22 @@ class MockCDPClient extends EventEmitter {
     assert.strictEqual(mockFallback.fileInputCalls[0].nodeId, 8080);
     assert.deepStrictEqual(mockFallback.interceptStates, [true, false]);
 
-    // 4d. Reuse existing uploaded item when present
-    const mockReuse = new MockCDPClient({
-      existingOptions: [{ index: 0, role: 'option', text: 'ref_motion Video', ariaLabel: '' }]
+    // 4d. Selecting an existing Flow library asset explicitly via { type: 'video', name: 'ExistingClip' } skips upload
+    const mockExistingByName = new MockCDPClient({
+      chipName: 'ExistingClip',
+      existingOptions: [{ index: 0, role: 'option', text: 'ExistingClip Video', ariaLabel: '' }]
     });
-    const reuseRes = await flow.uploadMediaIngredient(sampleVid, {
-      type: 'video',
-      reuseExisting: true,
-      pollIntervalMs: 15,
-      cdp: mockReuse
-    });
-    assert.strictEqual(reuseRes.ok, true);
-    assert.strictEqual(reuseRes.reused, true);
-    assert.strictEqual(mockReuse.fileInputCalls.length, 0, 'Reusing existing option must skip file upload');
+    const byNameRes = await flow.addIngredient({ type: 'video', name: 'ExistingClip' }, { cdp: mockExistingByName });
+    assert.strictEqual(byNameRes.ok, true);
+    assert.strictEqual(byNameRes.type, 'video');
+    assert.strictEqual(mockExistingByName.clickedOverlayOption, true, 'Explicit { type, name } must select existing Flow library option');
+    assert.strictEqual(mockExistingByName.fileInputCalls.length, 0, 'Explicit { type, name } must not trigger file upload');
 
     // 4e. Early error snackbar detection + guaranteed intercept cleanup
     const mockErr = new MockCDPClient({ snackbarError: 'Unsupported video format / Upload failed' });
     await assert.rejects(
       () => flow.uploadMediaIngredient(sampleVid, {
         type: 'video',
-        reuseExisting: false,
         timeoutSec: 10,
         pollIntervalMs: 15,
         cdp: mockErr
@@ -332,14 +363,14 @@ class MockCDPClient extends EventEmitter {
 
     // 4f. addIngredient delegates typed local media object to uploadMediaIngredient
     const mockDelegate = new MockCDPClient({ readyAtPoll: 1, chipName: 'ref_motion' });
-    const delRes = await flow.addIngredient({ type: 'video', path: sampleVid, reuseExisting: false }, {
+    const delRes = await flow.addIngredient({ type: 'video', path: sampleVid }, {
       cdp: mockDelegate,
       pollIntervalMs: 15
     });
     assert.strictEqual(delRes.ok, true);
     assert.strictEqual(mockDelegate.fileInputCalls.length, 1);
 
-    console.log('  [PASS] Mocked CDP upload state machine, fallback, reuse, error abort & cleanup verified.\n');
+    console.log('  [PASS] Mocked CDP upload state machine, fresh-upload guarantee, { type, name } library lookup, fallback & cleanup verified.\n');
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

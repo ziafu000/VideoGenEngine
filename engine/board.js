@@ -246,16 +246,28 @@ function findAudioFile(projectName, baseName, shotId, s) {
 }
 
 /**
- * Locate 3D previz video file for a given shot across potential naming conventions
+ * Locate 3D previz video file for a given shot across potential naming conventions.
+ * Accepts optional `extraDirs` (e.g., series_id, project.id) so previz lookup matches
+ * `engine/previz.js` & `engine/flow.js` folder priority even when `series_id` and `project_name` differ.
  */
-function findPrevizFile(projectName, baseName, shotId) {
-  const safeProject = config.sanitizeIdentifier(projectName, projectName);
-  const safeBase = config.sanitizeIdentifier(baseName, baseName);
+function findPrevizFile(projectName, baseName, shotId, extraDirs = []) {
+  const dirNames = [];
+  const pushName = (n) => {
+    if (!n || typeof n !== 'string') return;
+    dirNames.push(n);
+    const safe = config.sanitizeIdentifier(n, n);
+    if (safe && safe !== n) dirNames.push(safe);
+  };
+  if (Array.isArray(extraDirs)) {
+    for (const d of extraDirs) pushName(d);
+  } else if (typeof extraDirs === 'string') {
+    pushName(extraDirs);
+  }
+  pushName(projectName);
+  pushName(baseName);
+
   const candidates = Array.from(new Set([
-    path.join(config.RENDERS_DIR, projectName, 'previz', `${shotId}_previz.mp4`),
-    path.join(config.RENDERS_DIR, safeProject, 'previz', `${shotId}_previz.mp4`),
-    path.join(config.RENDERS_DIR, baseName, 'previz', `${shotId}_previz.mp4`),
-    path.join(config.RENDERS_DIR, safeBase, 'previz', `${shotId}_previz.mp4`),
+    ...dirNames.map(d => path.join(config.RENDERS_DIR, d, 'previz', `${shotId}_previz.mp4`)),
     path.join(config.RENDERS_DIR, 'previz', `${shotId}_previz.mp4`)
   ]));
 
@@ -401,7 +413,11 @@ function generateBoard(storyboardData, options = {}) {
     const render = findRenderFile(projectName, baseName, shotId);
     if (render) renderedCount++;
 
-    const previz = findPrevizFile(projectName, baseName, shotId);
+    const previz = findPrevizFile(projectName, baseName, shotId, [
+      sb.series_id,
+      sb.project && sb.project.id,
+      sb.project_name
+    ]);
 
     const audio = findAudioFile(projectName, baseName, shotId, s);
     if (audio) audioReadyCount++;
@@ -562,13 +578,16 @@ function generateBoard(storyboardData, options = {}) {
   </style>
 
   <script>
-    // Universal Media Path Resolver for both .lavish/ and Windows Desktop
+    // Universal Media Path Resolver for both .lavish/ and Windows Desktop (IMG & VIDEO)
     window.addEventListener('error', function(e) {
-      if (e.target && e.target.tagName === 'IMG' && !e.target.dataset.triedFallback) {
+      if (e.target && (e.target.tagName === 'IMG' || e.target.tagName === 'VIDEO') && !e.target.dataset.triedFallback) {
         e.target.dataset.triedFallback = 'true';
-        var src = e.target.src || '';
+        var src = e.target.currentSrc || e.target.src || '';
         if (src.indexOf('/.lavish/renders/') !== -1) {
           e.target.src = src.replace('/.lavish/renders/', '/renders/');
+          if (e.target.tagName === 'VIDEO' && typeof e.target.load === 'function') {
+            e.target.load();
+          }
         }
       }
     }, true);
@@ -1405,13 +1424,16 @@ function generateBoard(storyboardData, options = {}) {
       '<span id="pill_text" class="text-amber-200/90 font-semibold">Live Sync: <span id="pill_ready_count" class="font-extrabold text-[#fffbeb]">' + totalReady + '</span>/' + totalCount + '</span>';
     document.body.appendChild(statusPill);
 
-    // Automatic broken image fallback for WSL / Desktop path resolution
+    // Automatic broken media fallback for WSL / Desktop path resolution (IMG & VIDEO)
     window.addEventListener('error', (e) => {
-      if (e.target && e.target.tagName === 'IMG' && !e.target.dataset.triedFallback) {
+      if (e.target && (e.target.tagName === 'IMG' || e.target.tagName === 'VIDEO') && !e.target.dataset.triedFallback) {
         e.target.dataset.triedFallback = 'true';
-        const src = e.target.src || '';
+        const src = e.target.currentSrc || e.target.src || '';
         if (src.indexOf('/.lavish/renders/') !== -1) {
           e.target.src = src.replace('/.lavish/renders/', '/renders/');
+          if (e.target.tagName === 'VIDEO' && typeof e.target.load === 'function') {
+            e.target.load();
+          }
         }
       }
     }, true);
@@ -1463,11 +1485,19 @@ function generateBoard(storyboardData, options = {}) {
             return resolve(false);
           }
 
-          // 1. Update Card in Grid View
+          // 1. Update Card in Grid View (preserving existing 3D previz video + A/B toggle when present)
           const mediaBox = item.querySelector('.media-preview-box');
           if (mediaBox) {
+            const previzMarkup = (s.hasPreviz && s.previzRelPath)
+              ? '<video src="' + (prefix + s.previzRelPath) + '" controls preload="metadata" class="media-previz-el hidden w-full h-full object-cover"></video>' +
+                '<div class="previz-ab-toggle absolute top-2 right-2 z-20 flex items-center rounded-md overflow-hidden border border-amber-500/50 bg-[#1c1917]/90 backdrop-blur-xs shadow-lg font-mono text-[10px] font-bold" data-shot-id="' + shotId + '">' +
+                  '<button type="button" class="ab-btn-final px-2 py-0.5 bg-amber-500 text-[#1c1917] cursor-pointer" onclick="switchShotMediaView(this, \'final\')">Final</button>' +
+                  '<button type="button" class="ab-btn-previz px-2 py-0.5 text-cyan-300 hover:text-white cursor-pointer" onclick="switchShotMediaView(this, \'previz\')">3D Previz</button>' +
+                '</div>'
+              : '';
             mediaBox.innerHTML =
-              '<img src="' + workingUrl + '" alt="' + shotId + '" data-shot-id="' + shotId + '" loading="lazy" class="w-full h-full object-cover cursor-pointer" onclick="openLightboxFor(this.dataset.shotId)">' +
+              '<img src="' + workingUrl + '" alt="' + shotId + '" data-shot-id="' + shotId + '" loading="lazy" class="media-final-el w-full h-full object-cover cursor-pointer" onclick="openLightboxFor(this.dataset.shotId)">' +
+              previzMarkup +
               '<div class="absolute inset-x-0 bottom-0 px-3 py-1.5 bg-gradient-to-t from-black/95 via-black/70 to-transparent flex items-center justify-between text-xs font-mono pointer-events-none">' +
                 '<div class="flex items-center gap-1.5 text-amber-100">' +
                   '<span class="font-bold text-amber-300 text-sm">#' + (s.shotNum || '') + '</span>' +

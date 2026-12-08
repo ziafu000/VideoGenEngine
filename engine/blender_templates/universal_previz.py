@@ -391,7 +391,7 @@ def configure_render_engine(scene, style, cycles_samples=12):
         except Exception:
             pass
 
-    if norm_style in ("lit", "eevee_lit", "studio"):
+    if norm_style == "lit":
         # Fast headless Cycles CPU 3-point studio lighting (avoids Mesa Eevee Next stalls)
         scene.render.engine = "CYCLES"
         scene.cycles.device = "CPU"
