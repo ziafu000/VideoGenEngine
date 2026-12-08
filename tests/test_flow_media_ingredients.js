@@ -31,7 +31,14 @@ class MockCDPClient extends EventEmitter {
     this.interceptStates = [];
     this.fileInputCalls = [];
     this.clickedOverlayOption = false;
+    this.clickedUploadIndex = -1;
     this.overlayOpen = true;
+    this.uploadCandidates = scenario.uploadCandidates || [
+      { index: 0, role: 'tab', inTab: true, text: 'Tất cả', ariaLabel: '' },
+      { index: 1, role: 'tab', inTab: true, text: 'Tệp tải lên', ariaLabel: '' },
+      { index: 2, role: '', inTab: false, text: 'Uploads', ariaLabel: '' },
+      { index: 3, role: 'button', inTab: false, text: 'Tải nội dung...', ariaLabel: '' }
+    ];
   }
 
   isOpen() { return true; }
@@ -45,7 +52,16 @@ class MockCDPClient extends EventEmitter {
       return {};
     }
     if (method === 'Runtime.evaluate' && params.userGesture) {
-      if (this.scenario.emitFileChooser !== false) {
+      const idxMatch = String(params.expression || '').match(/\}\)\((\d+)\)\s*$/);
+      const targetIndex = idxMatch ? parseInt(idxMatch[1], 10) : -1;
+      const targetBtn = this.uploadCandidates.find(c => c.index === targetIndex);
+      if (!targetBtn) {
+        return { result: { value: { clicked: false } } };
+      }
+      this.clickedUploadIndex = targetIndex;
+      const isActualUploadTrigger = targetBtn.role !== 'tab' && !targetBtn.inTab &&
+        /tải nội dung|upload file|upload media|upload\.\.\./i.test(`${targetBtn.text} ${targetBtn.ariaLabel}`);
+      if (isActualUploadTrigger && this.scenario.emitFileChooser !== false) {
         setTimeout(() => {
           this.emit('Page.fileChooserOpened', {
             frameId: 'frame-1',
@@ -54,13 +70,16 @@ class MockCDPClient extends EventEmitter {
           });
         }, 5);
       }
-      return { result: { value: { clicked: true, label: 'Tải nội dung...' } } };
+      return { result: { value: { clicked: true, label: targetBtn.text } } };
     }
     if (method === 'DOM.getDocument') {
       return { root: { nodeId: 1 } };
     }
     if (method === 'DOM.querySelector') {
-      return { nodeId: this.scenario.fallbackInputNodeId || 777 };
+      const nodeId = this.scenario.fallbackInputNodeId !== undefined
+        ? this.scenario.fallbackInputNodeId
+        : 777;
+      return { nodeId };
     }
     if (method === 'DOM.setFileInputFiles') {
       this.fileInputCalls.push(params);
@@ -76,7 +95,11 @@ class MockCDPClient extends EventEmitter {
     if (expr.includes('add-menu-trigger')) {
       return { opened: true };
     }
-    // 2. Tab listing
+    // 2. Upload button candidate descriptors
+    if (expr.includes('inTab') && expr.includes('ariaLabel')) {
+      return this.uploadCandidates;
+    }
+    // 3. Tab listing
     if (expr.includes('[role="tab"]') && expr.includes('ariaLabel')) {
       return [
         { index: 0, text: 'Tất cả', ariaLabel: '' },
@@ -237,16 +260,15 @@ class MockCDPClient extends EventEmitter {
 
     // Test 3: Bilingual tab matching, upload button disambiguation & multi-type exact option matching
     console.log('Test 3: matchIngredientTabLabel, findUploadButtonIndex & matchExactIngredientOption...');
-    assert.strictEqual(flow.matchIngredientTabLabel('Tất cả', 'all'), true);
-    assert.strictEqual(flow.matchIngredientTabLabel('All', 'all'), true);
     assert.strictEqual(flow.matchIngredientTabLabel('Video', 'video'), true);
     assert.strictEqual(flow.matchIngredientTabLabel('Videos', 'video'), true);
     assert.strictEqual(flow.matchIngredientTabLabel('Hình ảnh', 'image'), true);
     assert.strictEqual(flow.matchIngredientTabLabel('Images', 'image'), true);
     assert.strictEqual(flow.matchIngredientTabLabel('Nhân vật', 'character'), true);
     assert.strictEqual(flow.matchIngredientTabLabel('Characters', 'character'), true);
-    assert.strictEqual(flow.matchIngredientTabLabel('Tệp tải lên', 'upload'), true);
-    assert.strictEqual(flow.matchIngredientTabLabel('Uploads', 'upload'), true);
+    assert.strictEqual(flow.matchIngredientTabLabel('Tất cả', 'all'), false);
+    assert.strictEqual(flow.matchIngredientTabLabel('Tệp tải lên', 'upload'), false);
+    assert.strictEqual(flow.matchIngredientTabLabel('Uploads', 'uploads'), false);
     assert.strictEqual(flow.matchIngredientTabLabel('Video', 'image'), false);
 
     // Upload trigger selection must never match the earlier "Tệp tải lên" / "Uploads" tab
@@ -315,6 +337,7 @@ class MockCDPClient extends EventEmitter {
       cdp: mockUpload
     });
     assert.strictEqual(uploadRes.ok, true);
+    assert.strictEqual(mockUpload.clickedUploadIndex, 3, 'Must select index 3 (Tải nội dung...) via findUploadButtonIndex, skipping tab buttons 0..2');
     assert.strictEqual(mockUpload.fileInputCalls.length, 1, 'Local file upload must ALWAYS upload fresh bytes via DOM.setFileInputFiles');
     assert.strictEqual(mockUpload.clickedOverlayOption, false, 'Local file upload must not silently reuse an old Flow library item by filename');
     assert.strictEqual(mockUpload.fileInputCalls[0].backendNodeId, 9001);
@@ -322,6 +345,21 @@ class MockCDPClient extends EventEmitter {
     assert.deepStrictEqual(mockUpload.interceptStates, [true, false], 'Must enable and deterministically disable fileChooser intercept in finally');
     assert.strictEqual(mockUpload.listenerCount('Page.fileChooserOpened'), 0, 'Must clean up Page.fileChooserOpened listener in finally');
     assert.ok(uploadRes.chips.includes('ref_motion'));
+
+    // 4b2. When overlay only contains tab buttons (no upload trigger) and no file input, must not click tabs and must reject
+    const mockTabsOnly = new MockCDPClient({
+      uploadCandidates: [
+        { index: 0, role: 'tab', inTab: true, text: 'Tệp tải lên', ariaLabel: '' },
+        { index: 1, role: '', inTab: false, text: 'Uploads', ariaLabel: '' }
+      ],
+      fallbackInputNodeId: 0
+    });
+    await assert.rejects(
+      () => flow.uploadMediaIngredient(sampleVid, { type: 'video', timeoutSec: 5, pollIntervalMs: 15, cdp: mockTabsOnly }),
+      /Không tìm thấy nút "Tải nội dung\.\.\."/i
+    );
+    assert.strictEqual(mockTabsOnly.clickedUploadIndex, -1, 'Must never click a tab button when no upload action button exists');
+    assert.deepStrictEqual(mockTabsOnly.interceptStates, [true, false]);
 
     // 4c. Fallback to DOM.querySelector('input[type="file"]') when no fileChooserOpened fires
     const mockFallback = new MockCDPClient({ emitFileChooser: false, fallbackInputNodeId: 8080, readyAtPoll: 1, chipName: 'ref_motion' });

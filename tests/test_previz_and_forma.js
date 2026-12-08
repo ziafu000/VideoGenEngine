@@ -2,6 +2,7 @@ const assert = require('assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const vm = require('vm');
 const { execFileSync } = require('child_process');
 const config = require('../engine/config');
 const forma = require('../engine/forma');
@@ -154,14 +155,34 @@ console.log(JSON.stringify({
     // Windows npm .cmd shim parsing resolves directly to Node + JS entrypoint (zero shell / EINVAL immunity)
     const fakeWinBinDir = path.join(tmpDir, 'win_npm_bin');
     const fakeJsEntry = path.join(fakeWinBinDir, 'node_modules', 'forma-3d', 'bin', 'forma.js');
+    const fakeNpxEntry = path.join(fakeWinBinDir, 'node_modules', 'npm', 'bin', 'npx-cli.js');
     fs.mkdirSync(path.dirname(fakeJsEntry), { recursive: true });
+    fs.mkdirSync(path.dirname(fakeNpxEntry), { recursive: true });
     fs.writeFileSync(fakeJsEntry, '// stub\n', 'utf8');
+    fs.writeFileSync(fakeNpxEntry, '// stub\n', 'utf8');
+
     const fakeCmdShim = path.join(fakeWinBinDir, 'forma-3d.cmd');
     fs.writeFileSync(fakeCmdShim, '@ECHO off\r\n"%dp0%\\node.exe" "%dp0%\\node_modules\\forma-3d\\bin\\forma.js" %*\r\n', 'utf8');
     const resolvedShim = forma.resolveWindowsCmdShim(fakeCmdShim);
-    assert.ok(resolvedShim, 'Must resolve npm .cmd shim to Node + JS entrypoint');
+    assert.ok(resolvedShim, 'Must resolve %dp0% npm .cmd shim to Node + JS entrypoint');
     assert.strictEqual(resolvedShim.bin, process.execPath);
     assert.deepStrictEqual(resolvedShim.prefixArgs, [fakeJsEntry]);
+
+    const fakeNpxCmd = path.join(fakeWinBinDir, 'npx.cmd');
+    fs.writeFileSync(fakeNpxCmd, '@ECHO OFF\r\nSET "NODE_EXE=%~dp0\\node.exe"\r\nSET "NPX_CLI_JS=%~dp0\\node_modules\\npm\\bin\\npx-cli.js"\r\n"%NODE_EXE%" "%NPX_CLI_JS%" %*\r\n', 'utf8');
+    const resolvedNpxShim = forma.resolveWindowsCmdShim(fakeNpxCmd);
+    assert.ok(resolvedNpxShim, 'Must resolve %~dp0 npx.cmd shim to Node + JS entrypoint');
+    assert.strictEqual(resolvedNpxShim.bin, process.execPath);
+    assert.deepStrictEqual(resolvedNpxShim.prefixArgs, [fakeNpxEntry]);
+
+    const unresolvableCmd = path.join(fakeWinBinDir, 'opaque.cmd');
+    fs.writeFileSync(unresolvableCmd, '@ECHO OFF\r\necho opaque wrapper\r\n', 'utf8');
+    assert.strictEqual(forma.resolveWindowsCmdShim(unresolvableCmd), null, 'Unresolvable .cmd shim must return null');
+    assert.strictEqual(
+      forma.resolveCandidateForSpawn(unresolvableCmd, { platform: 'win32' }),
+      null,
+      'resolveCandidateForSpawn must return null instead of falling back to cmd.exe'
+    );
 
     // ensureAssetFromSpec passthrough for non-Forma asset
     const plainAsset = { primitive: 'cube', pos: [0, 0, 1] };
@@ -292,12 +313,164 @@ console.log(JSON.stringify({
     assert.ok(html.includes(`renders/${boardTestProject}/previz/shot_01_previz.mp4`), 'Board must embed previz <video> src');
     assert.ok(html.includes(`renders/${boardSeriesId}/previz/shot_series_previz.mp4`), 'Board must resolve series_id previz <video> src');
     assert.ok(html.includes('previz-ab-toggle'), 'Shot with both Final & Previz must render A/B toggle');
-    assert.ok(html.includes("switchShotMediaView(this, 'final')"), 'A/B toggle must wire Final switch');
-    assert.ok(html.includes("switchShotMediaView(this, 'previz')"), 'A/B toggle must wire 3D Previz switch');
-    assert.ok(html.includes("e.target.tagName === 'VIDEO'"), 'Fallback listener must also handle VIDEO elements');
-    assert.ok(html.includes('s.hasPreviz && s.previzRelPath'), 'Hot-DOM polling must preserve previz A/B toggle when final render lands');
     assert.ok(html.includes('#4 QUEUED'), 'Shot without final or previz must still show QUEUED');
-    console.log('  [PASS] Director\'s Board 3D previz badge, series_id lookup, VIDEO fallback & A/B toggle verified.\n');
+
+    // Execute the generated board's inline <script> blocks in a Node vm sandbox to verify runtime behavior
+    const inlineScripts = [];
+    const scriptRegex = /<script(?:\s+[^>]*)?>([\s\S]*?)<\/script>/gi;
+    let scriptMatch;
+    while ((scriptMatch = scriptRegex.exec(html)) !== null) {
+      const body = scriptMatch[1].trim();
+      if (body) inlineScripts.push(body);
+    }
+    assert.ok(inlineScripts.length >= 2, 'Generated board must contain head and body inline scripts');
+
+    const errorListeners = [];
+    const makeClassList = (initial = []) => {
+      const set = new Set(initial);
+      return {
+        add(...cls) { cls.forEach(c => set.add(c)); },
+        remove(...cls) { cls.forEach(c => set.delete(c)); },
+        contains(c) { return set.has(c); },
+        toggle(c, force) {
+          const shouldAdd = force === undefined ? !set.has(c) : Boolean(force);
+          if (shouldAdd) set.add(c);
+          else set.delete(c);
+          return shouldAdd;
+        }
+      };
+    };
+    const makeCard = (shotId) => {
+      const attrs = { 'data-shot-id': shotId, 'data-rendered': 'false' };
+      const mediaBox = { innerHTML: '' };
+      return {
+        mediaBox,
+        getAttribute(k) { return attrs[k] ?? null; },
+        setAttribute(k, v) { attrs[k] = String(v); },
+        querySelector(sel) { return sel === '.media-preview-box' ? mediaBox : null; }
+      };
+    };
+
+    const cardShot01 = makeCard('shot_01');
+    const cardShot03 = makeCard('shot_03');
+    const pendingCards = [cardShot01, cardShot03];
+
+    class MockImage {
+      set src(val) {
+        this._src = val;
+        queueMicrotask(() => {
+          if (val.includes('shot_01.png') || val.includes('shot_03.png')) {
+            if (typeof this.onload === 'function') this.onload();
+          } else if (typeof this.onerror === 'function') {
+            this.onerror();
+          }
+        });
+      }
+      get src() { return this._src; }
+    }
+
+    const sandbox = {
+      window: {
+        location: { pathname: '/project/.lavish/previz_board.html' },
+        addEventListener(type, fn) {
+          if (type === 'error') errorListeners.push(fn);
+        }
+      },
+      document: {
+        title: '',
+        body: { appendChild() {} },
+        createElement() { return { id: '', className: '', innerHTML: '' }; },
+        getElementById() { return null; },
+        addEventListener() {},
+        querySelector() { return null; },
+        querySelectorAll(sel) {
+          if (sel === '.shot-card[data-rendered="false"]') return pendingCards;
+          return [];
+        }
+      },
+      Image: MockImage,
+      setInterval() { return 1; },
+      clearInterval() {},
+      setTimeout,
+      clearTimeout,
+      console
+    };
+    vm.createContext(sandbox);
+    for (const code of inlineScripts) {
+      vm.runInContext(code, sandbox);
+    }
+
+    // Behavioral check 1: every registered error fallback listener rewrites /.lavish/renders/ -> /renders/ and reloads VIDEO elements
+    assert.ok(errorListeners.length >= 2, 'Both head and body media fallback listeners must be registered');
+    for (const listener of errorListeners) {
+      const videoTarget = {
+        tagName: 'VIDEO',
+        src: `file:///repo/.lavish/renders/${boardTestProject}/previz/shot_01_previz.mp4`,
+        currentSrc: `file:///repo/.lavish/renders/${boardTestProject}/previz/shot_01_previz.mp4`,
+        dataset: {},
+        loadCalls: 0,
+        load() { this.loadCalls++; }
+      };
+      listener({ target: videoTarget });
+      assert.strictEqual(
+        videoTarget.src,
+        `file:///repo/renders/${boardTestProject}/previz/shot_01_previz.mp4`,
+        'VIDEO error fallback must rewrite /.lavish/renders/ to /renders/'
+      );
+      assert.strictEqual(videoTarget.loadCalls, 1, 'VIDEO error fallback must call video.load() after rewriting src');
+      assert.strictEqual(videoTarget.dataset.triedFallback, 'true');
+
+      const imgTarget = {
+        tagName: 'IMG',
+        src: `file:///repo/.lavish/renders/${boardTestProject}/shot_02.png`,
+        currentSrc: `file:///repo/.lavish/renders/${boardTestProject}/shot_02.png`,
+        dataset: {}
+      };
+      listener({ target: imgTarget });
+      assert.strictEqual(imgTarget.src, `file:///repo/renders/${boardTestProject}/shot_02.png`);
+    }
+
+    // Behavioral check 2: pollPendingShots preserves .media-previz-el & .previz-ab-toggle when final render lands on a previz shot
+    await sandbox.pollPendingShots();
+    assert.strictEqual(cardShot01.getAttribute('data-rendered'), 'true');
+    assert.ok(
+      cardShot01.mediaBox.innerHTML.includes(`../renders/${boardTestProject}/previz/shot_01_previz.mp4`),
+      'pollPendingShots must preserve previz <video> src when final render lands'
+    );
+    assert.ok(cardShot01.mediaBox.innerHTML.includes('media-previz-el'), 'pollPendingShots must keep .media-previz-el');
+    assert.ok(cardShot01.mediaBox.innerHTML.includes('previz-ab-toggle'), 'pollPendingShots must render .previz-ab-toggle');
+    assert.ok(cardShot01.mediaBox.innerHTML.includes('media-final-el'), 'pollPendingShots must render the new final <img>');
+    assert.strictEqual(cardShot03.getAttribute('data-rendered'), 'true');
+    assert.strictEqual(cardShot03.mediaBox.innerHTML.includes('previz-ab-toggle'), false, 'Shot without previz must not render A/B toggle');
+
+    // Behavioral check 3: switchShotMediaView toggles visibility & pauses active VIDEO when switching Final <-> 3D Previz
+    let finalPaused = 0;
+    let previzPaused = 0;
+    const mockFinalEl = { tagName: 'VIDEO', paused: false, pause() { finalPaused++; this.paused = true; }, classList: makeClassList([]) };
+    const mockPrevizEl = { tagName: 'VIDEO', paused: false, pause() { previzPaused++; this.paused = true; }, classList: makeClassList(['hidden']) };
+    const mockFinalBtn = { classList: makeClassList(['bg-amber-500', 'text-[#1c1917]']) };
+    const mockPrevizBtn = { classList: makeClassList(['text-cyan-300']) };
+    const mockToggleBox = {
+      querySelector(sel) {
+        if (sel === '.media-final-el') return mockFinalEl;
+        if (sel === '.media-previz-el') return mockPrevizEl;
+        if (sel === '.ab-btn-final') return mockFinalBtn;
+        if (sel === '.ab-btn-previz') return mockPrevizBtn;
+        return null;
+      }
+    };
+    const mockBtn = { closest(sel) { return sel === '.media-preview-box' ? mockToggleBox : null; } };
+    sandbox.switchShotMediaView(mockBtn, 'previz');
+    assert.strictEqual(mockFinalEl.classList.contains('hidden'), true);
+    assert.strictEqual(mockPrevizEl.classList.contains('hidden'), false);
+    assert.strictEqual(finalPaused, 1);
+    mockPrevizEl.paused = false;
+    sandbox.switchShotMediaView(mockBtn, 'final');
+    assert.strictEqual(mockFinalEl.classList.contains('hidden'), false);
+    assert.strictEqual(mockPrevizEl.classList.contains('hidden'), true);
+    assert.strictEqual(previzPaused, 1);
+
+    console.log('  [PASS] Director\'s Board 3D previz badge, series_id lookup, VIDEO fallback & A/B toggle runtime behavior verified.\n');
 
     // Test 5: doctor.js optional 3D capabilities (single probe, non-fatal when missing, valid shape when present)
     console.log('Test 5: doctor.checkOptional3DCapabilities...');

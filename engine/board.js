@@ -1491,8 +1491,8 @@ function generateBoard(storyboardData, options = {}) {
             const previzMarkup = (s.hasPreviz && s.previzRelPath)
               ? '<video src="' + (prefix + s.previzRelPath) + '" controls preload="metadata" class="media-previz-el hidden w-full h-full object-cover"></video>' +
                 '<div class="previz-ab-toggle absolute top-2 right-2 z-20 flex items-center rounded-md overflow-hidden border border-amber-500/50 bg-[#1c1917]/90 backdrop-blur-xs shadow-lg font-mono text-[10px] font-bold" data-shot-id="' + shotId + '">' +
-                  '<button type="button" class="ab-btn-final px-2 py-0.5 bg-amber-500 text-[#1c1917] cursor-pointer" onclick="switchShotMediaView(this, \'final\')">Final</button>' +
-                  '<button type="button" class="ab-btn-previz px-2 py-0.5 text-cyan-300 hover:text-white cursor-pointer" onclick="switchShotMediaView(this, \'previz\')">3D Previz</button>' +
+                  '<button type="button" class="ab-btn-final px-2 py-0.5 bg-amber-500 text-[#1c1917] cursor-pointer" onclick="switchShotMediaView(this, \\'final\\')">Final</button>' +
+                  '<button type="button" class="ab-btn-previz px-2 py-0.5 text-cyan-300 hover:text-white cursor-pointer" onclick="switchShotMediaView(this, \\'previz\\')">3D Previz</button>' +
                 '</div>'
               : '';
             mediaBox.innerHTML =

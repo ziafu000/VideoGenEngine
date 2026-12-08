@@ -19,11 +19,10 @@ function resolveWindowsCmdShim(cmdFilePath) {
   try {
     const content = fs.readFileSync(cmdFilePath, 'utf8');
     const dir = path.dirname(cmdFilePath);
-    // Standard npm shim patterns: "%dp0%\node_modules\...\cli.js" or "%~dp0\node_modules\...\cli.js"
-    const matches = content.match(/"%(?:~)?dp0%\\([^"]+\.(?:cjs|mjs|js))"/i)
-      || content.match(/%(?:~)?dp0%\\([^\s"']+\.(?:cjs|mjs|js))/i);
+    const matches = content.match(/(?:%dp0%|%~dp0)[\\/]?([^"\r\n]+\.(?:cjs|mjs|js))"/i)
+      || content.match(/(?:%dp0%|%~dp0)[\\/]?([^\s"']+\.(?:cjs|mjs|js))/i);
     if (matches && matches[1]) {
-      const rel = matches[1].replace(/\\/g, path.sep);
+      const rel = matches[1].replace(/^[\\/]+/, '').replace(/[\\/]+/g, path.sep);
       const candidate = path.resolve(dir, rel);
       if (fs.existsSync(candidate)) {
         return { bin: process.execPath, prefixArgs: [candidate] };
@@ -62,12 +61,7 @@ function resolveCandidateForSpawn(bin, options = {}) {
   }
 
   if (/\.(cmd|bat)$/i.test(resolvedPath)) {
-    const shimTarget = resolveWindowsCmdShim(resolvedPath);
-    if (shimTarget) return shimTarget;
-    return {
-      bin: process.env.ComSpec || 'cmd.exe',
-      prefixArgs: ['/d', '/s', '/c', resolvedPath]
-    };
+    return resolveWindowsCmdShim(resolvedPath);
   }
 
   return { bin: resolvedPath, prefixArgs: [] };
@@ -99,6 +93,7 @@ function findFormaRunner(options = {}) {
     seen.add(rawBin);
     try {
       const resolved = resolveCandidateForSpawn(rawBin, { platform });
+      if (!resolved) continue;
       const res = spawnSync(resolved.bin, [...resolved.prefixArgs, '--version'], {
         encoding: 'utf8',
         stdio: ['ignore', 'pipe', 'pipe'],
@@ -121,19 +116,21 @@ function findFormaRunner(options = {}) {
     const npxLabel = platform === 'win32' ? 'npx.cmd' : 'npx';
     try {
       const resolved = resolveCandidateForSpawn(npxLabel, { platform });
-      const res = spawnSync(resolved.bin, [...resolved.prefixArgs, '--version'], {
-        encoding: 'utf8',
-        stdio: ['ignore', 'pipe', 'pipe'],
-        timeout: 4000
-      });
-      if (!res.error && res.status === 0) {
-        return {
-          bin: resolved.bin,
-          prefixArgs: [...resolved.prefixArgs, '-y', 'forma-3d'],
-          version: 'npx-fallback',
-          label: `${npxLabel} -y forma-3d`,
-          isFallback: true
-        };
+      if (resolved) {
+        const res = spawnSync(resolved.bin, [...resolved.prefixArgs, '--version'], {
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'pipe'],
+          timeout: 4000
+        });
+        if (!res.error && res.status === 0) {
+          return {
+            bin: resolved.bin,
+            prefixArgs: [...resolved.prefixArgs, '-y', 'forma-3d'],
+            version: 'npx-fallback',
+            label: `${npxLabel} -y forma-3d`,
+            isFallback: true
+          };
+        }
       }
     } catch {}
   }

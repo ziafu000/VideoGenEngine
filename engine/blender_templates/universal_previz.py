@@ -154,15 +154,15 @@ def create_humanoid_mannequin(name="HumanoidMannequin"):
 
 def spawn_primitive(prim_type, name="Primitive"):
     p = str(prim_type).strip().lower()
-    if p in ("humanoid_mannequin", "mannequin", "humanoid"):
+    if p == "humanoid_mannequin":
         return create_humanoid_mannequin(name)
 
     root = bpy.data.objects.new(name, None)
     bpy.context.collection.objects.link(root)
 
-    if p in ("cube", "box"):
+    if p == "cube":
         bpy.ops.mesh.primitive_cube_add(size=1.0, location=(0.0, 0.0, 0.0))
-    elif p in ("sphere", "uv_sphere"):
+    elif p == "sphere":
         bpy.ops.mesh.primitive_uv_sphere_add(segments=24, ring_count=16, radius=0.5, location=(0.0, 0.0, 0.0))
     elif p == "cylinder":
         bpy.ops.mesh.primitive_cylinder_add(vertices=24, radius=0.5, depth=1.0, location=(0.0, 0.0, 0.0))
@@ -523,7 +523,7 @@ def run_job(job_path):
         if asset.get("path"):
             root = import_external_mesh(asset["path"], name=name)
         else:
-            prim = asset.get("primitive") or asset.get("type") or "cube"
+            prim = asset.get("primitive") or "cube"
             root = spawn_primitive(prim, name=name)
 
         root.location = to_vec3(asset.get("pos"), (0.0, 0.0, 0.0))

@@ -359,12 +359,9 @@ function matchIngredientTabLabel(label, type) {
   const t = String(type || '').trim().toLowerCase();
   if (!norm || !t) return false;
   const tabMap = {
-    all: new Set(['tất cả', 'all']),
     character: new Set(['nhân vật', 'characters', 'character']),
     video: new Set(['video', 'videos']),
-    image: new Set(['hình ảnh', 'ảnh', 'images', 'image']),
-    upload: new Set(['tệp tải lên', 'tải lên', 'uploads', 'upload']),
-    uploads: new Set(['tệp tải lên', 'tải lên', 'uploads', 'upload'])
+    image: new Set(['hình ảnh', 'ảnh', 'images', 'image'])
   };
   const allowed = tabMap[t];
   return Boolean(allowed && allowed.has(norm));
@@ -642,49 +639,40 @@ async function uploadMediaIngredient(filePath, options = {}) {
         cdp.on('Page.fileChooserOpened', onFileChooser);
       }
 
-      const clickRes = await cdp.send('Runtime.evaluate', {
-        expression: `(() => {
-          const tabLabels = new Set([
-            'tệp tải lên', 'uploads', 'tất cả', 'all',
-            'video', 'videos', 'hình ảnh', 'ảnh', 'images', 'image',
-            'nhân vật', 'characters', 'character'
-          ]);
-          const btns = Array.from(document.querySelectorAll('.cdk-overlay-pane button, .cdk-overlay-pane [role="button"], .cdk-overlay-pane label'));
-          const eligible = btns.filter(el => {
-            const role = (el.getAttribute('role') || '').trim().toLowerCase();
-            if (role === 'tab' || el.closest('[role="tab"]')) return false;
-            const t = (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim().toLowerCase();
-            const aria = (el.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim().toLowerCase();
-            if (t && tabLabels.has(t) && !aria.includes('tải nội dung') && !aria.includes('upload file') && !aria.includes('upload media')) {
-              return false;
-            }
-            return true;
-          });
-          const uploadBtn = eligible.find(el => {
-            const t = (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim().toLowerCase();
-            const aria = (el.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim().toLowerCase();
-            return t.includes('tải nội dung') || t.includes('upload file') || t.includes('upload media') || t.includes('upload...') ||
-                   aria.includes('tải nội dung') || aria.includes('upload file') || aria.includes('upload media');
-          }) || eligible.find(el => {
-            const t = (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim().toLowerCase();
-            const aria = (el.getAttribute('aria-label') || '').replace(/\\s+/g, ' ').trim().toLowerCase();
-            return t.includes('tải lên') || t.includes('upload') || aria.includes('tải lên') || aria.includes('upload');
-          });
-          if (uploadBtn) {
+      const uploadCandidates = await cdp.evaluate(`(() => {
+        const btns = Array.from(document.querySelectorAll('.cdk-overlay-pane button, .cdk-overlay-pane [role="button"], .cdk-overlay-pane label'));
+        return btns.map((el, index) => ({
+          index,
+          role: el.getAttribute('role') || '',
+          inTab: Boolean(el.closest('[role="tab"]')),
+          text: el.innerText || el.textContent || '',
+          ariaLabel: el.getAttribute('aria-label') || ''
+        }));
+      })()`);
+
+      const uploadBtnIndex = findUploadButtonIndex(uploadCandidates);
+      let clickedUpload = false;
+
+      if (uploadBtnIndex >= 0) {
+        const clickRes = await cdp.send('Runtime.evaluate', {
+          expression: `((targetIndex) => {
+            const btns = Array.from(document.querySelectorAll('.cdk-overlay-pane button, .cdk-overlay-pane [role="button"], .cdk-overlay-pane label'));
+            const uploadBtn = btns[targetIndex];
+            if (!uploadBtn) return { clicked: false };
             uploadBtn.click();
             return { clicked: true, label: (uploadBtn.innerText || '').trim() };
+          })(${uploadBtnIndex})`,
+          userGesture: true,
+          returnByValue: true
+        });
+        clickedUpload = Boolean(clickRes && clickRes.result && clickRes.result.value && clickRes.result.value.clicked);
+
+        if (clickedUpload) {
+          for (let tick = 0; tick < 8; tick++) {
+            if (fileChooserEvent) break;
+            await sleep(Math.min(waitStep, 250));
           }
-          return { clicked: false };
-        })()`,
-        userGesture: true,
-        returnByValue: true
-      });
-
-      const clickedUpload = Boolean(clickRes && clickRes.result && clickRes.result.value && clickRes.result.value.clicked);
-
-      for (let tick = 0; tick < 8; tick++) {
-        if (fileChooserEvent) break;
-        await sleep(Math.min(waitStep, 250));
+        }
       }
 
       if (fileChooserEvent && fileChooserEvent.backendNodeId) {
