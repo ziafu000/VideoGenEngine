@@ -45,7 +45,7 @@ function probeBlenderCandidate(binPath) {
 
 /**
  * Discover installed Blender binary across Linux/macOS/Windows/WSL.
- * Order: BLENDER_BIN -> `blender` on PATH -> WSL Windows Program Files (highest version first) -> OS defaults.
+ * Order: BLENDER_BIN -> `blender` on PATH -> macOS app bundle / Windows & WSL Program Files (highest version first).
  */
 function findBlenderBinary(options = {}) {
   const env = options.env || process.env;

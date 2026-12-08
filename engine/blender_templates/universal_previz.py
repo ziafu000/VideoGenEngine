@@ -284,7 +284,6 @@ def setup_camera_rig(scene, cam_cfg, frame_start, frame_end):
 
     distance = float(cam_cfg.get("distance", 5.5))
     elev_deg = float(cam_cfg.get("elevation_deg", 22.0))
-    elev_rad = math.radians(elev_deg)
     start_az_deg = float(cam_cfg.get("start_angle_deg", -35.0))
 
     def spherical_pos(az_deg, dist, el_deg):
