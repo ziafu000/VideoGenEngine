@@ -225,14 +225,14 @@ Or launch Chrome manually with `--remote-debugging-port=9222 --user-data-dir="<A
 | `./videogen assemble <sb>` | **Compositor** | Stitches video clips (single-pass Concat Filter) or static cuts (`ffconcat`), mixes audio tracks (with optional 2-pass `audio_mix.normalize` loudness normalization & `LUFS / dBTP / LRA` telemetry), burns optional hardsubs, or runs silent-cinema mode (`xfade` + Unicode/logo cards). |
 | `./videogen verify <video> [ts...]` | **Visual QA** | Extracts high-resolution keyframes at specified timestamps for visual verification. |
 | `./videogen shorts <sb> [video]` | **Shorts Extraction** | Extracts 9:16 vertical highlight clips from a 16:9 master using cinematic blur framing and ASS hook/CTA overlays. |
-| `./videogen thumb <sb> [prompt] [--vertical] [--provider=<name>] [--image-model=<id>]` | **Thumbnails** | Generates 16:9 or 9:16 thumbnails via `engine/providers/` (default `google-flow` / `Nano Banana 3`) and upscales to 1080p. |
+| `./videogen thumb <sb> [prompt] [--vertical] [--count=<N>] [--provider=<name>] [--model=<id>] [--image-model=<id>]` | **Thumbnails** | Generates 16:9 or 9:16 thumbnails via `engine/providers/` (default `google-flow` / `Nano Banana 3`) and upscales to 1080p. |
 | `./videogen archive <sb>` | **Archival** | Migrates raw clips, audio, and final video to external paths (`DEST_ORIGINAL`, `DEST_FINAL`) and purges temp folders. |
 | `./videogen upload <sb> [--channel <id_or_alias>] [--schedule "DD/MM/YYYY HH:mm"]` | **YouTube Studio** | Uploads/schedules master video via CDP with fail-closed channel ID verification and prechecks warning bypass (defaults to `unlisted`; `run`/`loop` default to `private`). |
 | `./videogen facebook <sb> [video] [--draft] [--schedule "DD/MM/YYYY HH:mm"]` | **Facebook Reels** | Uploads/schedules 9:16 video to Meta Business Suite via CDP (`--draft` saves for review). |
 | `./videogen tiktok <sb \| video.mp4> [thumb.jpg] ["caption"] [--schedule "DD/MM/YYYY HH:mm"]` | **TikTok Studio** | Uploads/schedules 9:16 video to TikTok Studio via CDP. |
 | `./videogen podcast-short <clip_spec.json> [--style=both\|clean\|motion] [--voice=original\|dub] [--out-dir=dir]` | **9:16 Clip & Motion Overlay** | Cuts a 1080×1920 clip using framing crops and renders a clean ASS variant and/or a HyperFrames motion-overlay variant driven purely by `spec.scenes`. |
-| **`./videogen run <sb> [--720p] [--force]`** | **Full Pipeline** | Executes the end-to-end pipeline autonomously from storyboard to master video (auto-creating `characters[]` when defined and skipping TTS in silent-cinema mode). |
-| **`./videogen loop [sbs...] [--draft] [--no-upload] [--720p] [--force]`** | **Batch Loop** | Runs sequential batch production across specified storyboards or all `storyboards/*.json`. |
+| **`./videogen run <sb> [--provider=<name>] [--model=<id>] [--image-model=<id>] [--720p] [--force]`** | **Full Pipeline** | Executes the end-to-end pipeline autonomously from storyboard to master video (auto-creating `characters[]` when defined and skipping TTS in silent-cinema mode). |
+| **`./videogen loop [sbs...] [--provider=<name>] [--model=<id>] [--image-model=<id>] [--draft] [--no-upload] [--720p] [--force]`** | **Batch Loop** | Runs sequential batch production across specified storyboards or all `storyboards/*.json`. |
 
 ### 3D Base Reference, Commercial Lookdev, Forma Parametric Assets & Flow Media References (Opt-In)
 For shots that need exact 3D camera blocking, commercial PBR lookdev, or custom geometry before Google Flow stylization, start from `examples/storyboards/template_3d_previz_16x9.json` or `examples/storyboards/template_3d_lookdev_16x9.json`:
@@ -336,7 +336,7 @@ VideoGen/
 │   ├── vieneu_engine.py      # Local VieNeu-TTS v3 Turbo engine (48 kHz)
 │   ├── f5_engine.py          # Local F5-TTS zero-shot voice cloning engine
 │   ├── voice_profiles.example.json # Runtime stock fallback profile map for VieNeu-TTS
-│   ├── thumbnail.js          # Google Flow image-mode 16:9 thumbnail generator & 1080p scaler
+│   ├── thumbnail.js          # 16:9 / 9:16 thumbnail generator via engine/providers/ & 1080p scaler
 │   ├── subtitles.js          # Dual-Zone ASS & Kinetic Shorts ASS subtitle generator
 │   ├── compositor.js         # FFmpeg Concat Filter, static-cut `ffconcat`, silent-cinema & mixing
 │   ├── shorts.js             # Vertical 9:16 Shorts highlight extractor (cinematic blur canvas)

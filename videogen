@@ -7,7 +7,7 @@
  * 
  * Usage:
  *   ./videogen bridge                      Check or start Chrome CDP bridge
- *   ./videogen render <storyboard> [shots] Render Google Flow clips
+ *   ./videogen render <storyboard> [shots] Render visuals via Unified Provider Registry
  *   ./videogen voice <storyboard> [shots]  Generate ElevenLabs voiceovers
  *   ./videogen subs <storyboard>           Generate Dual-Zone or Shorts ASS subtitles
  *   ./videogen assemble <storyboard>       Stitch, pad, mix, and burn subtitles

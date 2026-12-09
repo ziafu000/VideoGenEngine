@@ -46,7 +46,7 @@ VideoGen/
 │   ├── vieneu_engine.py      # Local VieNeu-TTS v3 Turbo neural engine (48 kHz)
 │   ├── f5_engine.py          # Local F5-TTS zero-shot voice cloning engine
 │   ├── voice_profiles.example.json # Runtime stock fallback profile map for VieNeu-TTS
-│   ├── thumbnail.js          # Google Flow image-mode 16:9 thumbnail generator & 1080p scaler
+│   ├── thumbnail.js          # 16:9 / 9:16 thumbnail generator via engine/providers/ & 1080p scaler
 │   ├── subtitles.js          # Subtitle generator (Dual-Zone ASS & Kinetic Shorts ASS)
 │   ├── compositor.js         # FFmpeg Concat Filter, static-cut ffconcat, silent-cinema & mixing
 │   ├── shorts.js             # Vertical 9:16 Shorts highlight extractor (cinematic blur canvas)
