@@ -6,12 +6,12 @@ printf '%s\n' "🔍 [Pre-Commit Guard] Đang quét toàn bộ file staged kiểm
 
 REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
 
-# Structural pattern for YouTube Channel IDs (UC[a-zA-Z0-9_-]{22})
-PATTERN="(^|[^a-zA-Z0-9_-])UC[a-zA-Z0-9_-]{22}($|[^a-zA-Z0-9_-])"
+# Structural pattern for YouTube Channel IDs (UC[a-zA-Z0-9_-]{22}) & common gateway API key prefixes
+PATTERN="(^|[^a-zA-Z0-9_-])UC[a-zA-Z0-9_-]{22}($|[^a-zA-Z0-9_-])|sk-proj-[a-zA-Z0-9_-]{20,}|sk-or-v1-[a-f0-9]{32,}|vck_[a-zA-Z0-9]{20,}"
 
 # Load custom private tokens from local gitignored .env if defined
 if [ -f "$REPO_ROOT/.env" ]; then
-  EXTRA_TOKENS=$(grep -E '^(ZERO_LEAK_BLOCKLIST|PRIVATE_BLOCKLIST|LEAK_BLOCKLIST|YOUTUBE_CHANNEL_ID|TYPESAFE_API_KEY)=' "$REPO_ROOT/.env" 2>/dev/null \
+  EXTRA_TOKENS=$(grep -E '^(ZERO_LEAK_BLOCKLIST|PRIVATE_BLOCKLIST|LEAK_BLOCKLIST|YOUTUBE_CHANNEL_ID|TYPESAFE_API_KEY|VIDEOGEN_GATEWAY_API_KEY)=' "$REPO_ROOT/.env" 2>/dev/null \
     | sed -E "s/^[A-Z0-9_]+=//; s/^['\"]//; s/['\"]$//" \
     | tr ',' '|' \
     | tr '\n' '|' \

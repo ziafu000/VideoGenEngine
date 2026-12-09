@@ -6,6 +6,7 @@ const { getClientForPage, sleep } = require('./cdp');
 const config = require('./config');
 const jev = require('./jev');
 const { probeVideoStream } = require('./compositor');
+const catalog = require('./providers/catalog');
 
 async function getFlowClient(existingCdp = null) {
   if (existingCdp && typeof existingCdp.isOpen === 'function' && existingCdp.isOpen()) {
@@ -318,20 +319,27 @@ function computeIngredientFingerprint(resolvedIngredients = []) {
 }
 
 /**
- * Pure helper: compute shot content hash including prompt, mode/resolution, and media ingredient fingerprints.
+ * Pure helper: compute shot content hash including prompt, mode/resolution,
+ * normalized provider & model (invalidating stale caches cleanly on model switches),
+ * and media ingredient fingerprints.
  */
 function computeShotContentHash(shot = {}, options = {}) {
   const promptText = shot.image_prompt || shot.flow_prompt || shot.prompt || '';
   const modeKey = options.isShotImage ? 'image' : String(options.resolution || '1080p');
+  const providerKey = catalog.normalizeProviderId(options.provider) || catalog.DEFAULT_PROVIDER;
+  const defaultModelId = options.isShotImage ? catalog.DEFAULT_IMAGE_MODEL_ID : catalog.DEFAULT_VIDEO_MODEL_ID;
+  const modelKey = options.model ? catalog.normalizeModelId(options.model) : defaultModelId;
   const ingFp = computeIngredientFingerprint(options.ingredients || []);
-  const payload = ingFp ? `${promptText}:${modeKey}:${ingFp}` : `${promptText}:${modeKey}`;
-  return crypto.createHash('md5').update(payload).digest('hex');
+  const parts = [promptText, modeKey, `provider=${providerKey}`, `model=${modelKey}`];
+  if (ingFp) parts.push(ingFp);
+  return crypto.createHash('md5').update(parts.join(':')).digest('hex');
 }
 
 /**
  * Pure helper: determine whether a cached video file can be skipped.
- * When a shot uses local media ingredients (e.g. 3D previz reference_video), a changed
- * contentHash invalidates the cache so updated previz footage triggers a clean re-render.
+ * Invalidates cache when stored `.hash` disagrees with `contentHash` (prompt, model,
+ * provider, resolution, or media ingredient changed) or when local media ingredients
+ * lack a hash file.
  */
 function shouldSkipCachedVideo(outFile, hashFile, contentHash, hasLocalMediaIngredients = false) {
   if (!outFile || !fs.existsSync(outFile)) return { skip: false, reason: 'missing' };
@@ -339,14 +347,17 @@ function shouldSkipCachedVideo(outFile, hashFile, contentHash, hasLocalMediaIngr
   if (!probe.valid) {
     return { skip: false, reason: probe.reason || 'invalid_video', probe };
   }
-  if (hasLocalMediaIngredients) {
-    if (!hashFile || !fs.existsSync(hashFile)) {
-      return { skip: false, reason: 'media_ingredient_hash_missing', probe };
-    }
+  if (hashFile && fs.existsSync(hashFile)) {
     const storedHash = fs.readFileSync(hashFile, 'utf8').trim();
     if (storedHash !== contentHash) {
-      return { skip: false, reason: 'media_ingredient_changed', probe };
+      return {
+        skip: false,
+        reason: hasLocalMediaIngredients ? 'media_ingredient_changed' : 'content_hash_changed',
+        probe
+      };
     }
+  } else if (hasLocalMediaIngredients) {
+    return { skip: false, reason: 'media_ingredient_hash_missing', probe };
   }
   return { skip: true, reason: 'valid_cached', probe };
 }
@@ -1054,18 +1065,40 @@ async function submitPrompt(promptText, options = {}) {
     })()`);
 
     await sleep(1000);
+    await cdp.send('Page.bringToFront').catch(() => {});
 
-    const clickRes = await cdp.evaluate(`(() => {
+    const btnInfo = await cdp.evaluate(`(() => {
       const genBtn = document.querySelector('button.generate-icon-button, button[aria-label="Start generation"], button[aria-label="Bắt đầu tạo"], button[aria-label="Tạo"]');
-      if (genBtn && !genBtn.disabled) {
-        genBtn.click();
-        return { submitted: true };
-      }
-      return { submitted: false, reason: 'Generate button not ready or disabled' };
+      if (!genBtn || genBtn.disabled) return { ready: false, reason: 'Generate button not ready or disabled' };
+      const r = genBtn.getBoundingClientRect();
+      return {
+        ready: true,
+        x: Math.round(r.x + r.width / 2),
+        y: Math.round(r.y + r.height / 2),
+        w: r.width,
+        h: r.height
+      };
     })()`);
 
-    // Give 2.5s for Google Flow to register the generation and insert the pending tile
-    await sleep(2500);
+    let clickRes = { submitted: false, reason: (btnInfo && btnInfo.reason) || 'Generate button not ready or disabled' };
+    if (btnInfo && btnInfo.ready) {
+      if (btnInfo.w > 0 && btnInfo.h > 0 && typeof cdp.clickMouse === 'function') {
+        await cdp.clickMouse(btnInfo.x, btnInfo.y);
+        clickRes = { submitted: true };
+      } else {
+        clickRes = await cdp.evaluate(`(() => {
+          const genBtn = document.querySelector('button.generate-icon-button, button[aria-label="Start generation"], button[aria-label="Bắt đầu tạo"], button[aria-label="Tạo"]');
+          if (genBtn && !genBtn.disabled) {
+            genBtn.click();
+            return { submitted: true };
+          }
+          return { submitted: false, reason: 'Generate button not ready or disabled' };
+        })()`);
+      }
+    }
+
+    // Give 3.5s for Google Flow + reCAPTCHA Enterprise to register the generation and insert the pending tile
+    await sleep(3500);
 
     return { ...inputRes, ...clickRes };
   } finally {
@@ -1643,7 +1676,6 @@ async function downloadCloud1080p(targetFile, timeoutSec = 240, options = {}) {
 function resolveFlowVideoConfig(sb = {}, options = {}) {
   const project = (sb && sb.project) || {};
   const geometry = (sb && sb.geometry) || {};
-  const visuals = (sb && sb.visuals) || {};
   const flowProjectUrl = options.flowProjectUrl || sb.flow_project_url || project.flow_project_url || null;
   const rawMode = options.flowMode || sb.flow_mode || project.flow_mode || null;
   const flowMode = rawMode ? String(rawMode).toLowerCase() : null;
@@ -1653,7 +1685,19 @@ function resolveFlowVideoConfig(sb = {}, options = {}) {
   const clipDurationNum = Number(options.clipDuration || sb.clip_duration || sb.duration_per_shot_sec || project.clip_duration || 10);
   const clipDuration = Number.isFinite(clipDurationNum) && clipDurationNum > 0 ? clipDurationNum : 10;
   const durationLabel = `${clipDuration} giây`;
-  const model = options.model || sb.model || visuals.model || project.model || 'Omni 1.1 Flash';
+
+  const resolvedVideo = catalog.resolveGenerationTarget(
+    {},
+    sb,
+    {
+      provider: 'google-flow',
+      model: options.model || undefined,
+      videoModel: options.videoModel || undefined,
+      modality: 'video'
+    },
+    options.env || process.env
+  );
+  const model = resolvedVideo.model || catalog.resolveModelSpec(catalog.DEFAULT_VIDEO_MODEL_ID).displayName;
 
   return {
     flowProjectUrl,
@@ -1662,7 +1706,9 @@ function resolveFlowVideoConfig(sb = {}, options = {}) {
     resolution,
     clipDuration,
     durationLabel,
-    model
+    model,
+    modelId: resolvedVideo.modelId,
+    modelSpec: resolvedVideo.spec
   };
 }
 
@@ -1732,24 +1778,128 @@ async function listExistingProjectCharacters(options = {}) {
   }
 }
 
-// Helper: select Nano Banana Pro inside model selector (used on /character route where Flow resets after portrait)
-async function selectCharacterModelNanoBananaPro(cdp) {
-  await cdp.evaluate(`(async () => {
-    const trigger = document.querySelector('button[aria-label="Chọn nhóm mô hình"], button[aria-label*="model"], .model-select-trigger-content');
-    if (!trigger) return false;
-    if ((trigger.innerText || '').includes('Nano Banana Pro')) return true;
-    trigger.click();
-    await new Promise(r => setTimeout(r, 500));
-    const items = Array.from(document.querySelectorAll('.cdk-overlay-pane button, .cdk-overlay-pane [role="menuitem"], .cdk-overlay-pane [role="option"], .cdk-overlay-pane mat-option'));
-    const proItem = items.find(i => (i.innerText || '').toLowerCase().includes('nano banana pro')) ||
-                    items.find(i => (i.innerText || '').toLowerCase().includes('pro'));
-    if (proItem) {
-      proItem.click();
-      await new Promise(r => setTimeout(r, 400));
-      return true;
-    }
-    return false;
+/**
+ * Generic Google Flow DOM model selector backed by `engine/providers/catalog.js`.
+ * Checks the active model label on the trigger button first; opens the dropdown when a switch
+ * is needed; fails fast listing all discovered DOM options if the requested model is absent.
+ */
+async function selectFlowModel(cdp, targetModel, options = {}) {
+  const modality = options.modality || null;
+  const scope = options.scope || 'overlay'; // 'overlay' inside settings popover | 'page' on /character
+  const modelSpec = (targetModel && typeof targetModel === 'object' && targetModel.domLabels)
+    ? targetModel
+    : catalog.resolveModelSpec(
+      targetModel || (modality === 'image' ? catalog.DEFAULT_IMAGE_MODEL_ID : catalog.DEFAULT_VIDEO_MODEL_ID),
+      { modality, provider: 'google-flow' }
+    );
+  if (!modelSpec) {
+    throw new Error(`[Flow Preflight Error] Model "${targetModel}" không tương thích với chế độ ${modality || 'Flow'}.`);
+  }
+
+  const triggerSelector = scope === 'overlay'
+    ? '.cdk-overlay-pane button[aria-label="Chọn nhóm mô hình"], .cdk-overlay-pane button[aria-label*="model" i], .cdk-overlay-pane .model-select-trigger-content, button[aria-label="Chọn nhóm mô hình"], button[aria-label*="model" i]'
+    : 'button[aria-label="Chọn nhóm mô hình"], button[aria-label*="model" i], .model-select-trigger-content';
+
+  const triggerInfo = await cdp.evaluate(`((sel) => {
+    const raw = document.querySelector(sel);
+    if (!raw) return null;
+    const btn = raw.closest('button') || raw;
+    return {
+      text: (btn.innerText || btn.textContent || '').replace(/\\s+/g, ' ').trim(),
+      ariaLabel: btn.getAttribute('aria-label') || ''
+    };
+  })(${JSON.stringify(triggerSelector)})`);
+
+  if (!triggerInfo) {
+    throw new Error(`[Flow Preflight Error] Không tìm thấy nút chọn mô hình trên giao diện Google Flow khi chọn "${modelSpec.displayName}".`);
+  }
+
+  if (catalog.scoreDomModelMatch(triggerInfo.text, modelSpec) >= 2) {
+    return {
+      ok: true,
+      alreadySelected: true,
+      selectedLabel: triggerInfo.text,
+      discoveredOptions: []
+    };
+  }
+
+  // Open model dropdown menu
+  await cdp.evaluate(`((sel) => {
+    const raw = document.querySelector(sel);
+    const btn = raw ? (raw.closest('button') || raw) : null;
+    if (btn) btn.click();
+  })(${JSON.stringify(triggerSelector)})`);
+  await sleep(options.dropdownWaitMs !== undefined ? options.dropdownWaitMs : 550);
+
+  const discoveredOptions = await cdp.evaluate(`(() => {
+    const panes = Array.from(document.querySelectorAll('.cdk-overlay-pane'));
+    const targetPane = panes[panes.length - 1];
+    if (!targetPane) return [];
+    const items = Array.from(targetPane.querySelectorAll('button[role="menuitem"], [role="menuitem"], [role="option"], mat-option'));
+    return items.map((el, index) => ({
+      index,
+      text: (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim(),
+      rawText: (el.innerText || el.textContent || '').trim(),
+      ariaLabel: el.getAttribute('aria-label') || '',
+      disabled: Boolean(el.disabled || el.getAttribute('aria-disabled') === 'true')
+    }));
   })()`);
+
+  const safeOptions = Array.isArray(discoveredOptions) ? discoveredOptions : [];
+  const matchIdx = catalog.findMatchingDomModelIndex(safeOptions, modelSpec);
+
+  if (matchIdx < 0) {
+    // Close the dropdown cleanly before throwing fail-fast error
+    await cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', windowsVirtualKeyCode: 27, text: '' }).catch(() => {});
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', windowsVirtualKeyCode: 27, text: '' }).catch(() => {});
+    const optionListStr = safeOptions.map(o => catalog.cleanDomModelLabel(o.rawText || o.text) || o.text).filter(Boolean).join(', ');
+    throw new Error(
+      `[Flow Preflight Error] Không tìm thấy model "${modelSpec.displayName}" (id: "${modelSpec.id}") trong dropdown Google Flow. ` +
+      `Các model hiện có trên DOM: [${optionListStr || 'không đọc được option nào'}].`
+    );
+  }
+
+  await cdp.evaluate(`((idx) => {
+    const panes = Array.from(document.querySelectorAll('.cdk-overlay-pane'));
+    const targetPane = panes[panes.length - 1];
+    if (!targetPane) return false;
+    const items = Array.from(targetPane.querySelectorAll('button[role="menuitem"], [role="menuitem"], [role="option"], mat-option'));
+    const hit = items[idx];
+    if (!hit) return false;
+    hit.click();
+    return true;
+  })(${matchIdx})`);
+  await sleep(options.selectWaitMs !== undefined ? options.selectWaitMs : 500);
+
+  const afterTrigger = await cdp.evaluate(`((sel) => {
+    const raw = document.querySelector(sel);
+    if (!raw) return '';
+    const btn = raw.closest('button') || raw;
+    return (btn.innerText || btn.textContent || '').replace(/\\s+/g, ' ').trim();
+  })(${JSON.stringify(triggerSelector)})`);
+
+  const verifiedAfter = Boolean(afterTrigger) && catalog.scoreDomModelMatch(afterTrigger, modelSpec) >= 1;
+  if (!verifiedAfter) {
+    await cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', windowsVirtualKeyCode: 27, text: '' }).catch(() => {});
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', windowsVirtualKeyCode: 27, text: '' }).catch(() => {});
+  }
+  return {
+    ok: verifiedAfter,
+    alreadySelected: false,
+    selectedLabel: afterTrigger || '(empty trigger)',
+    discoveredOptions: safeOptions
+  };
+}
+
+// Helper: select image model inside /character model selector (default: Nano Banana 3; backward-compatible with Nano Banana Pro)
+async function selectCharacterImageModel(cdp, imageModel = null) {
+  const effectiveModel = imageModel || catalog.DEFAULT_IMAGE_MODEL_ID;
+  const res = await selectFlowModel(cdp, effectiveModel, { modality: 'image', scope: 'page' });
+  if (!res || !res.ok) {
+    const label = typeof effectiveModel === 'object' ? effectiveModel.displayName : effectiveModel;
+    throw new Error(`[Flow Preflight Error] Không xác nhận được model "${label}" trên /character (giao diện hiển thị: "${(res && res.selectedLabel) || 'trống'}").`);
+  }
+  return res;
 }
 
 async function getCharacterGenerationSnapshot(cdp) {
@@ -1815,18 +1965,30 @@ async function createCharacterAssets(sb, options = {}) {
   }
 
   const force = Boolean(options.force);
-  const flowCfg = resolveFlowVideoConfig(sb, options);
+  const flowProjectUrl = options.flowProjectUrl || sb.flow_project_url || (sb.project && sb.project.flow_project_url) || null;
+  const charImageTarget = catalog.resolveGenerationTarget(
+    {},
+    sb,
+    {
+      provider: 'google-flow',
+      model: options.model || undefined,
+      imageModel: options.imageModel || undefined,
+      modality: 'image'
+    },
+    options.env || process.env
+  );
+  const charModelSpec = options.modelSpec || charImageTarget.spec || catalog.resolveModelSpec(catalog.DEFAULT_IMAGE_MODEL_ID, { modality: 'image', provider: 'google-flow' });
   const cdp = await getFlowClient(options.cdp);
   const created = [];
   const skipped = [];
 
   try {
-    if (flowCfg.flowProjectUrl) {
-      await openFlowProject(flowCfg.flowProjectUrl, { cdp });
+    if (flowProjectUrl) {
+      await openFlowProject(flowProjectUrl, { cdp });
     }
 
     const currentUrl = await cdp.evaluate('location.href').catch(() => '');
-    const charRouteUrl = buildCharacterRouteUrl(flowCfg.flowProjectUrl, currentUrl);
+    const charRouteUrl = buildCharacterRouteUrl(flowProjectUrl, currentUrl);
     if (!charRouteUrl) {
       throw new Error('Không xác định được URL dự án Google Flow (cần mở một dự án hoặc đặt flow_project_url).');
     }
@@ -1865,11 +2027,11 @@ async function createCharacterAssets(sb, options = {}) {
         await addIngredient(ch.reference_character, { cdp });
       }
 
-      // Explicitly select Nano Banana Pro before portrait generation
-      await selectCharacterModelNanoBananaPro(cdp);
+      // Explicitly select target image model (default Nano Banana 3) before portrait generation
+      await selectCharacterImageModel(cdp, charModelSpec);
 
       // Submit portrait prompt
-      console.log(`    [-] Gửi portrait_prompt (Nano Banana Pro)...`);
+      console.log(`    [-] Gửi portrait_prompt (${charModelSpec.displayName})...`);
       const portraitBaseline = await getCharacterGenerationSnapshot(cdp);
       const portraitSubmit = await submitPrompt(ch.portrait_prompt, { cdp });
       if (!portraitSubmit || portraitSubmit.error || !portraitSubmit.submitted) {
@@ -1910,7 +2072,7 @@ async function createCharacterAssets(sb, options = {}) {
 
       // Optional body generation step
       if (ch.body_prompt) {
-        console.log(`    [-] Kích hoạt "Tạo cơ thể" và chọn lại Nano Banana Pro...`);
+        console.log(`    [-] Kích hoạt "Tạo cơ thể" và chọn lại ${charModelSpec.displayName}...`);
         const clickedBody = await cdp.evaluate(`(() => {
           const btn = Array.from(document.querySelectorAll('button')).find(b => {
             const t = (b.innerText || b.getAttribute('aria-label') || '').trim();
@@ -1924,8 +2086,8 @@ async function createCharacterAssets(sb, options = {}) {
         }
         await sleep(900);
 
-        // Flow resets to Nano Banana 2.1 after portrait creation — explicitly re-select Nano Banana Pro
-        await selectCharacterModelNanoBananaPro(cdp);
+        // Flow may reset model after portrait creation — explicitly re-select target image model
+        await selectCharacterImageModel(cdp, charModelSpec);
         await clearCharacters({ cdp });
         const bodyBaseline = await getCharacterGenerationSnapshot(cdp);
         const bodySubmit = await submitPrompt(ch.body_prompt, { cdp });
@@ -1954,8 +2116,8 @@ async function createCharacterAssets(sb, options = {}) {
     }
 
     // Return to main project URL after character creation
-    if (flowCfg.flowProjectUrl) {
-      await openFlowProject(flowCfg.flowProjectUrl, { cdp });
+    if (flowProjectUrl) {
+      await openFlowProject(flowProjectUrl, { cdp });
     }
     return { created, skipped };
   } finally {
@@ -1981,7 +2143,7 @@ async function downloadLatest(targetFile, options = {}) {
   return await downloadLatestDirect(targetFile, options);
 }
 
-// 7. Ensure Flow Settings (Supports both Image/Nano Banana Pro and Video/Ingredients/Omni 1.1 Flash)
+// 7. Ensure Flow Settings (Generic data-driven Image & Video preflight using catalog.js)
 async function ensureFlowSettings({
   mode = 'image',
   flowMode = null,
@@ -1990,6 +2152,7 @@ async function ensureFlowSettings({
   clipDuration = null,
   duration = null,
   model = null,
+  modelSpec = null,
   cdp: existingCdp = null
 } = {}) {
   const effectiveMode = (mode === 'video' || flowMode === 'ingredients' || flowMode === 'frames') ? 'video' : 'image';
@@ -2001,14 +2164,22 @@ async function ensureFlowSettings({
       resolution: resolution || '720p',
       duration: durLabel,
       clipDuration: clipDuration || 10,
-      model: model || 'Omni 1.1 Flash',
+      model: model || catalog.DEFAULT_VIDEO_MODEL_ID,
+      modelSpec,
       cdp: existingCdp
     });
   }
 
-  const effectiveModel = model || 'Nano Banana Pro';
+  const effectiveSpec = (modelSpec && typeof modelSpec === 'object' && modelSpec.domLabels)
+    ? modelSpec
+    : catalog.resolveModelSpec(model || catalog.DEFAULT_IMAGE_MODEL_ID, { modality: 'image', provider: 'google-flow' });
+  if (!effectiveSpec) {
+    throw new Error(`[Flow Preflight Error] Model "${model}" không tương thích với chế độ tạo ảnh (image) của Google Flow.`);
+  }
+  const effectiveModel = effectiveSpec.displayName;
   const cdp = await getFlowClient(existingCdp);
-  const settingsKey = `image:${ratio}:${effectiveModel}`;
+  const settingsKey = `image:${ratio}:${effectiveSpec.id}`;
+  const ratioToken = `crop_${String(ratio || '16:9').replace(':', '_')}`;
   try {
     const triggerExists = await cdp.evaluate(`(() => {
       return !!document.querySelector('.settings-trigger-button, button.prompt-settings-trigger');
@@ -2022,52 +2193,90 @@ async function ensureFlowSettings({
       return b ? b.innerText.replace(/\\s+/g, ' ').trim() : '';
     })()`);
 
-    const hasBanana = curSettings.includes('Banana');
-    const hasRatio = ratio === '16:9' ? (curSettings.includes('crop_16_9') || curSettings.includes('16:9')) : (curSettings.includes('crop_9_16') || curSettings.includes('9:16'));
-    const hasPro = effectiveModel === 'Nano Banana Pro' ? curSettings.includes('Pro') : true;
+    const hasExactModel = catalog.matchesTriggerModelText(curSettings, effectiveSpec);
+    const hasRatio = curSettings.includes(ratioToken) || curSettings.includes(ratio);
 
-    if (hasBanana && hasRatio && hasPro) {
+    if (hasExactModel && hasRatio) {
       cdp._verifiedFlowSettings = settingsKey;
       return true;
     }
 
     console.log(`    [-] [Flow Preflight] Tự động cấu hình chuẩn giao diện Flow: ${effectiveModel} | ${ratio}...`);
 
+    // Ensure no stale overlay blocks opening settings popover
     await cdp.evaluate(`(() => {
+      const open = document.querySelector('.cdk-overlay-pane button[aria-label="Chọn nhóm mô hình"], .cdk-overlay-pane button[role="radio"]');
+      if (open) return true;
       const b = document.querySelector('.settings-trigger-button, button.prompt-settings-trigger');
       if (b) b.click();
+      return true;
     })()`);
     await sleep(600);
 
+    // 1. Switch to Image mode radio (prefer inner button[role="radio"])
     await cdp.evaluate(`(() => {
-      const btns = Array.from(document.querySelectorAll('.cdk-overlay-pane mat-button-toggle, .cdk-overlay-pane button, [role="radio"]'));
-      const imgBtn = btns.find(b => (b.innerText || '').includes('Hình ảnh') || (b.innerText || '').includes('Image'));
-      if (imgBtn) imgBtn.click();
+      const radios = Array.from(document.querySelectorAll('.cdk-overlay-pane button[role="radio"]'));
+      const imgBtn = radios.find(b => (b.innerText || '').includes('Hình ảnh') || (b.innerText || '').includes('Image'))
+        || Array.from(document.querySelectorAll('.cdk-overlay-pane mat-button-toggle, .cdk-overlay-pane button')).find(b => (b.innerText || '').includes('Hình ảnh') || (b.innerText || '').includes('Image'));
+      if (imgBtn && imgBtn.getAttribute('aria-checked') !== 'true') imgBtn.click();
     })()`);
-    await sleep(500);
+    await sleep(550);
 
-    await cdp.evaluate(`((targetRatio) => {
-      const btns = Array.from(document.querySelectorAll('.cdk-overlay-pane mat-button-toggle, .cdk-overlay-pane button, [role="radio"]'));
-      const ratioBtn = btns.find(b => (b.innerText || '').includes(targetRatio));
-      if (ratioBtn) ratioBtn.click();
+    // 2. Select Aspect Ratio (supports both new ratio dropdown menu and legacy ratio radio buttons)
+    const ratioHandled = await cdp.evaluate(`((targetRatio) => {
+      const pane = document.querySelector('.cdk-overlay-pane');
+      if (!pane) return { mode: 'none' };
+      const ratioMenuBtn = Array.from(pane.querySelectorAll('button')).find(b => {
+        const aria = (b.getAttribute('aria-label') || '').toLowerCase();
+        return aria.includes('tỷ lệ khung hình') || aria.includes('aspect ratio');
+      });
+      if (ratioMenuBtn) {
+        if ((ratioMenuBtn.innerText || '').includes(targetRatio)) return { mode: 'dropdown_already' };
+        ratioMenuBtn.click();
+        return { mode: 'dropdown_opened' };
+      }
+      const radios = Array.from(pane.querySelectorAll('button[role="radio"], mat-button-toggle, button'));
+      const ratioBtn = radios.find(b => (b.innerText || '').includes(targetRatio));
+      if (ratioBtn) {
+        if (ratioBtn.getAttribute('aria-checked') !== 'true') ratioBtn.click();
+        return { mode: 'radio_clicked' };
+      }
+      return { mode: 'none' };
     })(${JSON.stringify(ratio)})`);
-    await sleep(500);
 
-    if (effectiveModel === 'Nano Banana Pro') {
-      await cdp.evaluate(`(() => {
-        const btn = document.querySelector('button[aria-label="Chọn nhóm mô hình"], .model-select-trigger-content, [aria-label*="model"]');
-        if (btn) btn.click();
-      })()`);
-      await sleep(600);
-
-      await cdp.evaluate(`(() => {
-        const items = Array.from(document.querySelectorAll('.cdk-overlay-pane button, .cdk-overlay-pane [role="menuitem"], .cdk-overlay-pane mat-option'));
-        const proItem = items.find(i => (i.innerText || '').toLowerCase().includes('pro'));
-        if (proItem) proItem.click();
-      })()`);
-      await sleep(500);
+    if (ratioHandled && ratioHandled.mode === 'dropdown_opened') {
+      await sleep(450);
+      await cdp.evaluate(`((targetRatio) => {
+        const panes = Array.from(document.querySelectorAll('.cdk-overlay-pane'));
+        const last = panes[panes.length - 1];
+        if (!last || panes.length < 2) return false;
+        const items = Array.from(last.querySelectorAll('button[role="menuitemradio"], button[role="menuitem"], [role="option"], button'));
+        const hit = items.find(el => {
+          const txt = (el.innerText || '').replace(/\\s+/g, ' ').trim();
+          return txt.startsWith(targetRatio + ' ') || txt === targetRatio || txt.includes(targetRatio);
+        });
+        if (hit) {
+          hit.click();
+          return true;
+        }
+        return false;
+      })(${JSON.stringify(ratio)})`);
+      await sleep(450);
+    } else {
+      await sleep(450);
     }
 
+    // 3. Select exact target image model generically via catalog (fail-fast if absent)
+    const modelSel = await selectFlowModel(cdp, effectiveSpec, { modality: 'image', scope: 'overlay' });
+    if (!modelSel.ok) {
+      await cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', windowsVirtualKeyCode: 27, text: '' }).catch(() => {});
+      await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', windowsVirtualKeyCode: 27, text: '' }).catch(() => {});
+      throw new Error(
+        `[Flow Preflight Error] Đã chọn "${effectiveModel}" nhưng giao diện Flow giữ nguyên model "${modelSel.selectedLabel}".`
+      );
+    }
+
+    // 4. Close popover & verify trigger text reflects target model
     await cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', windowsVirtualKeyCode: 27, text: '' });
     await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', windowsVirtualKeyCode: 27, text: '' });
     await sleep(500);
@@ -2077,8 +2286,8 @@ async function ensureFlowSettings({
       return b ? b.innerText.replace(/\\s+/g, ' ').trim() : '';
     })()`);
 
-    if (!verified || (!verified.includes('Banana') && !verified.includes('Pro') && !verified.includes('crop'))) {
-      throw new Error(`[Flow Preflight Error] Cài đặt hình ảnh chưa được xác nhận trên giao diện: "${verified || 'DOM trống'}"`);
+    if (!verified || !catalog.matchesTriggerModelText(verified, effectiveSpec)) {
+      throw new Error(`[Flow Preflight Error] Cài đặt hình ảnh chưa xác nhận model "${effectiveModel}" trên giao diện: "${verified || 'DOM trống'}"`);
     }
 
     cdp._verifiedFlowSettings = settingsKey;
@@ -2089,22 +2298,33 @@ async function ensureFlowSettings({
   }
 }
 
-// 7b. Ensure Flow Video Settings (Video, Ingredients/Thành phần, Ratio, Resolution, Duration, x1, Model)
+// 7b. Ensure Flow Video Settings (Video, Ingredients/Thành phần, Ratio, Resolution, Duration, x1, Generic Model)
 async function ensureVideoSettings({
   flowMode = null,
   ratio = '9:16',
   resolution = null,
   duration = '10 giây',
   clipDuration = null,
-  model = 'Omni 1.1 Flash',
+  model = null,
+  modelSpec = null,
   cdp: existingCdp = null
 } = {}) {
   const cdp = await getFlowClient(existingCdp);
+  const effectiveSpec = (modelSpec && typeof modelSpec === 'object' && modelSpec.domLabels)
+    ? modelSpec
+    : catalog.resolveModelSpec(model || catalog.DEFAULT_VIDEO_MODEL_ID, { modality: 'video', provider: 'google-flow' });
+  if (!effectiveSpec) {
+    cdp.close();
+    throw new Error(`[Flow Preflight Error] Model "${model}" không tương thích với chế độ tạo video (video) của Google Flow.`);
+  }
+  const effectiveModel = effectiveSpec.displayName;
   const effectiveDuration = duration || (clipDuration ? `${clipDuration} giây` : '10 giây');
   const durationDigits = String(effectiveDuration).match(/\d+/)?.[0] || '10';
+  const durationSecNum = parseInt(durationDigits, 10) || 10;
   const targetResLabel = resolution === '360p' ? '360p' : (resolution === '720p' ? '720p' : null);
   const wantsIngredients = flowMode === 'ingredients' || flowMode === 'thành phần';
-  const settingsKey = `video:${flowMode || 'default'}:${ratio}:${targetResLabel || 'any'}:${effectiveDuration}:${model}`;
+  const wantsFrames = flowMode === 'frames' || flowMode === 'khung hình';
+  const settingsKey = `video:${flowMode || 'default'}:${ratio}:${targetResLabel || 'any'}:${effectiveDuration}:${effectiveSpec.id}`;
   try {
     // Ensure 'Tất cả nội dung nghe nhìn' (All media) tab is selected so flow-video-tile elements render in viewport
     await cdp.evaluate(`(() => {
@@ -2140,86 +2360,71 @@ async function ensureVideoSettings({
     const hasRes = !targetResLabel || curSettings.includes(targetResLabel);
     const hasX1 = curSettings.includes('x1');
 
-    // When Ingredients mode or explicit model is requested and not yet verified on this session, open popover to verify exact toggle & model
+    // Video trigger text omits the active model name — only skip popover when this session has ALREADY verified exact settingsKey (including modelSpec.id)
     const alreadyVerifiedExact = cdp._verifiedFlowSettings === settingsKey;
-    if (hasVideo && hasDuration && hasRatio && hasRes && hasX1 && (!wantsIngredients || alreadyVerifiedExact)) {
-      cdp._verifiedFlowSettings = settingsKey;
+    if (alreadyVerifiedExact && hasVideo && hasDuration && hasRatio && hasRes && hasX1) {
       return true;
     }
 
-    console.log(`    [-] [Flow Preflight] Tự động cấu hình chuẩn video Flow: ${wantsIngredients ? 'Thành phần | ' : ''}${ratio} | ${targetResLabel || 'auto'} | ${effectiveDuration} | x1 (${model})...`);
+    console.log(`    [-] [Flow Preflight] Tự động cấu hình chuẩn video Flow: ${wantsIngredients ? 'Thành phần | ' : ''}${ratio} | ${targetResLabel || 'auto'} | ${effectiveDuration} | x1 (${effectiveModel})...`);
 
-    const rect = await cdp.evaluate(`(() => {
+    const openOk = await cdp.evaluate(`(() => {
+      if (document.querySelector('.cdk-overlay-pane button[aria-label="Chọn nhóm mô hình"], .cdk-overlay-pane button[role="radio"]')) return { opened: true };
       const b = document.querySelector('.settings-trigger-button, button.prompt-settings-trigger');
       if (!b) return null;
+      b.click();
       const r = b.getBoundingClientRect();
-      return { x: Math.round(r.x + r.width/2), y: Math.round(r.y + r.height/2) };
+      return { opened: false, x: Math.round(r.x + r.width/2), y: Math.round(r.y + r.height/2) };
     })()`);
-    if (rect && typeof cdp.clickMouse === 'function') {
-      await cdp.clickMouse(rect.x, rect.y);
-    } else {
-      await cdp.evaluate(`(() => {
-        const b = document.querySelector('.settings-trigger-button, button.prompt-settings-trigger');
-        if (b) b.click();
-      })()`);
-    }
     await sleep(600);
+    const hasPane = await cdp.evaluate(`Boolean(document.querySelector('.cdk-overlay-pane'))`);
+    if (!hasPane && openOk && openOk.x !== undefined && typeof cdp.clickMouse === 'function') {
+      await cdp.clickMouse(openOk.x, openOk.y);
+      await sleep(600);
+    }
 
     const clickRadioIfUnchecked = async (matchFnSrc, argVal = null) => {
       const pt = await cdp.evaluate(`((arg) => {
         const btns = Array.from(document.querySelectorAll('.cdk-overlay-pane button[role="radio"], .cdk-overlay-pane button'));
         const matcher = ${matchFnSrc};
-        const target = btns.find(b => matcher(b, arg));
+        const target = btns.find(b => b.getAttribute('role') === 'radio' && matcher(b, arg))
+          || btns.find(b => matcher(b, arg));
         if (!target) return null;
         if (target.getAttribute('aria-checked') === 'true') return { alreadyChecked: true };
-        const r = target.getBoundingClientRect();
-        return (r.width > 0 && r.height > 0)
-          ? { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) }
-          : { domClick: true };
+        target.click();
+        return { clicked: true };
       })(${JSON.stringify(argVal)})`);
-      if (!pt || pt.alreadyChecked) return;
-      if (pt.x !== undefined && typeof cdp.clickMouse === 'function') {
-        await cdp.clickMouse(pt.x, pt.y);
-      } else {
-        await cdp.evaluate(`((arg) => {
-          const btns = Array.from(document.querySelectorAll('.cdk-overlay-pane button[role="radio"], .cdk-overlay-pane button'));
-          const matcher = ${matchFnSrc};
-          const target = btns.find(b => matcher(b, arg));
-          if (target) target.click();
-        })(${JSON.stringify(argVal)})`);
-      }
-      await sleep(400);
+      if (!pt || pt.alreadyChecked) return false;
+      await sleep(450);
+      return true;
     };
 
     // 1. Video mode
     await clickRadioIfUnchecked(`(b) => (b.innerText || '').includes('Video') || (b.innerText || '').includes('videocam')`);
 
-    // 2. Ingredients (Thành phần) sub-mode if requested
+    // 2. Sub-mode: Ingredients (Thành phần) or Frames (Khung hình)
     if (wantsIngredients) {
       await clickRadioIfUnchecked(`(b) => (b.innerText || '').includes('Thành phần') || (b.innerText || '').includes('Ingredients')`);
+    } else if (wantsFrames) {
+      await clickRadioIfUnchecked(`(b) => (b.innerText || '').includes('Khung hình') || (b.innerText || '').includes('Frames')`);
     }
 
     // 3. Aspect Ratio (16:9 or 9:16)
     await clickRadioIfUnchecked(`(b, r) => (b.innerText || '').includes(r)`, ratio);
 
-    // 4. Model selector (e.g. Omni 1.1 Flash)
-    if (model) {
-      const needModelSwitch = await cdp.evaluate(`((targetModel) => {
-        const btn = document.querySelector('.cdk-overlay-pane button[aria-label="Chọn nhóm mô hình"], .cdk-overlay-pane button[aria-label*="model"], button[aria-label="Chọn nhóm mô hình"]');
-        if (!btn) return false;
-        if ((btn.innerText || '').toLowerCase().includes(targetModel.toLowerCase())) return false;
-        btn.click();
-        return true;
-      })(${JSON.stringify(model)})`);
-      if (needModelSwitch) {
-        await sleep(500);
-        await cdp.evaluate(`((targetModel) => {
-          const items = Array.from(document.querySelectorAll('.cdk-overlay-pane button, .cdk-overlay-pane [role="menuitem"], .cdk-overlay-pane [role="option"], .cdk-overlay-pane mat-option'));
-          const hit = items.find(i => (i.innerText || '').toLowerCase().includes(targetModel.toLowerCase()));
-          if (hit) hit.click();
-        })(${JSON.stringify(model)})`);
-        await sleep(450);
+    // 4. Generic model selector via catalog (fail-fast if model not found in dropdown)
+    let modelSel = await selectFlowModel(cdp, effectiveSpec, { modality: 'video', scope: 'overlay' });
+    if (!modelSel.ok && !wantsFrames) {
+      // Some Flow models (e.g. Omni 1.2 Flash) require Thành phần / Ingredients sub-mode to activate
+      const switchedToIng = await clickRadioIfUnchecked(`(b) => (b.innerText || '').includes('Thành phần') || (b.innerText || '').includes('Ingredients')`);
+      if (switchedToIng) {
+        modelSel = await selectFlowModel(cdp, effectiveSpec, { modality: 'video', scope: 'overlay' });
       }
+    }
+    if (!modelSel.ok) {
+      throw new Error(
+        `[Flow Preflight Error] Đã chọn "${effectiveModel}" nhưng giao diện Flow giữ nguyên model "${modelSel.selectedLabel}".`
+      );
     }
 
     // 5. Resolution toggle (720p / 360p)
@@ -2227,8 +2432,31 @@ async function ensureVideoSettings({
       await clickRadioIfUnchecked(`(b, res) => (b.innerText || '').trim().startsWith(res)`, targetResLabel);
     }
 
-    // 6. Clip Duration & Count x1
-    await clickRadioIfUnchecked(`(b, d) => (b.innerText || '').includes(d.label) || (b.innerText || '').trim() === (d.digits + 's')`, { label: effectiveDuration, digits: durationDigits });
+    // 6. Clip Duration (supports both radio toggles e.g. Veo 4s/6s/8s and Omni 1.2 range slider 3s..15s)
+    const clickedDurationRadio = await clickRadioIfUnchecked(
+      `(b, d) => (b.innerText || '').includes(d.label) || (b.innerText || '').trim() === (d.digits + 's')`,
+      { label: effectiveDuration, digits: durationDigits }
+    );
+    if (!clickedDurationRadio) {
+      await cdp.evaluate(`((secNum) => {
+        const slider = document.querySelector('.cdk-overlay-pane input[type="range"]');
+        if (!slider) return false;
+        const min = Number(slider.min || 0);
+        const max = Number(slider.max || 12);
+        // Live Flow Omni 1.2 slider maps index 0..12 -> 3..15 seconds (value=7 -> 10 giây)
+        const desiredVal = Math.max(min, Math.min(max, secNum - 3));
+        if (String(slider.value) === String(desiredVal)) return true;
+        const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
+        if (setter) setter.call(slider, String(desiredVal));
+        else slider.value = String(desiredVal);
+        slider.dispatchEvent(new Event('input', { bubbles: true }));
+        slider.dispatchEvent(new Event('change', { bubbles: true }));
+        return true;
+      })(${durationSecNum})`);
+      await sleep(350);
+    }
+
+    // 7. Output Count x1
     await clickRadioIfUnchecked(`(b) => (b.innerText || '').trim() === 'x1'`);
 
     // Close overlay
@@ -2246,18 +2474,35 @@ async function ensureVideoSettings({
     }
 
     cdp._verifiedFlowSettings = settingsKey;
-    console.log(`    [✓] [Flow Preflight] Đã kích hoạt cấu hình Video Flow chuẩn: "${verified.replace(/\\n/g, ' ')}"`);
+    console.log(`    [✓] [Flow Preflight] Đã kích hoạt cấu hình Video Flow chuẩn (${effectiveModel}): "${verified.replace(/\\n/g, ' ')}"`);
     return true;
   } finally {
     cdp.close();
   }
 }
 
-// 8. Generate image via Google Flow (Nano Banana Pro) with in-browser Base64 fetch & Zero-Dupe Guard
-async function generateImage({ prompt, outputPath, seenHashes = null, timeoutSec = 80, retries = 3, cdp: existingCdp = null }) {
+// 8. Generate image via Google Flow (default: Nano Banana 3) with in-browser Base64 fetch & Zero-Dupe Guard
+async function generateImage({
+  prompt,
+  outputPath,
+  ratio = '16:9',
+  model = null,
+  modelSpec = null,
+  seenHashes = null,
+  timeoutSec = 80,
+  retries = 3,
+  cdp: existingCdp = null
+}) {
+  const effectiveSpec = (modelSpec && typeof modelSpec === 'object' && modelSpec.domLabels)
+    ? modelSpec
+    : catalog.resolveModelSpec(model || catalog.DEFAULT_IMAGE_MODEL_ID, { modality: 'image', provider: 'google-flow' });
+  if (!effectiveSpec) {
+    throw new Error(`[Flow Preflight Error] Model "${model}" không tương thích với chế độ tạo ảnh (image) của Google Flow.`);
+  }
+  const effectiveModel = effectiveSpec.displayName;
   const cdp = await getFlowClient(existingCdp);
   try {
-    await ensureFlowSettings({ mode: 'image', ratio: '16:9', model: 'Nano Banana Pro', cdp });
+    await ensureFlowSettings({ mode: 'image', ratio, model: effectiveModel, modelSpec: effectiveSpec, cdp });
     for (let attempt = 1; attempt <= retries; attempt++) {
       // Wait for any pre-existing pending tile from previous shot to complete
       for (let w0 = 0; w0 < 45; w0++) {
@@ -2299,20 +2544,29 @@ async function generateImage({ prompt, outputPath, seenHashes = null, timeoutSec
       })()`);
       await sleep(350);
 
-      // Wait for Angular to enable the generate button and click it via CDP native mouse event
-      let btnRect = null;
-      for (let w = 0; w < 15; w++) {
+      // Wait for Angular to enable the generate button, settle layout, then click via trusted CDP mouse event
+      await cdp.send('Page.bringToFront').catch(() => {});
+      let btnReady = false;
+      for (let w = 0; w < 20; w++) {
         await sleep(150);
-        btnRect = await cdp.evaluate(`(() => {
-          const b = document.querySelector('button[aria-label="Bắt đầu tạo"], button.generate-icon-button');
-          if (!b || b.disabled || b.classList.contains('mat-mdc-button-disabled')) return null;
-          const r = b.getBoundingClientRect();
-          return { x: Math.round(r.x + r.width/2), y: Math.round(r.y + r.height/2) };
+        btnReady = await cdp.evaluate(`(() => {
+          const b = document.querySelector('button[aria-label="Bắt đầu tạo"], button[aria-label="Start generation"], button.generate-icon-button');
+          return Boolean(b && !b.disabled && !b.classList.contains('mat-mdc-button-disabled'));
         })()`);
-        if (btnRect) break;
+        if (btnReady) break;
       }
 
-      if (btnRect) {
+      // Let ProseMirror layout settle before reading coordinates
+      await sleep(300);
+      const readBtnRect = async () => await cdp.evaluate(`(() => {
+        const b = document.querySelector('button[aria-label="Bắt đầu tạo"], button[aria-label="Start generation"], button.generate-icon-button');
+        if (!b || b.disabled || b.classList.contains('mat-mdc-button-disabled')) return null;
+        const r = b.getBoundingClientRect();
+        return (r.width > 0 && r.height > 0) ? { x: Math.round(r.x + r.width / 2), y: Math.round(r.y + r.height / 2) } : null;
+      })()`);
+
+      let btnRect = await readBtnRect();
+      if (btnRect && typeof cdp.clickMouse === 'function') {
         await cdp.clickMouse(btnRect.x, btnRect.y);
       } else {
         // Fallback: send Enter key
@@ -2320,15 +2574,18 @@ async function generateImage({ prompt, outputPath, seenHashes = null, timeoutSec
         await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', windowsVirtualKeyCode: 13, text: '\r' });
       }
 
-      // Wait for pending tile to appear
+      // Wait up to 4.5s for reCAPTCHA + pending tile to appear
       let hasPending = false;
-      for (let p = 0; p < 8; p++) {
-        await sleep(250);
+      for (let p = 0; p < 15; p++) {
+        await sleep(300);
         hasPending = await cdp.evaluate('!!document.querySelector("flow-pending-tile")');
         if (hasPending) break;
       }
-      if (!hasPending && btnRect) {
-        await cdp.clickMouse(btnRect.x, btnRect.y);
+      if (!hasPending) {
+        btnRect = await readBtnRect();
+        if (btnRect && typeof cdp.clickMouse === 'function') {
+          await cdp.clickMouse(btnRect.x, btnRect.y);
+        }
       }
 
       // Wait for generation to complete (pending tile disappears)
@@ -2361,14 +2618,14 @@ async function generateImage({ prompt, outputPath, seenHashes = null, timeoutSec
             cdp._verifiedFlowSettings = null;
             await cdp.send('Page.reload');
             await sleep(5000);
-            await ensureFlowSettings({ mode: 'image', ratio: '16:9', model: 'Nano Banana Pro', cdp });
+            await ensureFlowSettings({ mode: 'image', ratio, model: effectiveModel, modelSpec: effectiveSpec, cdp });
           } catch {}
           break;
         }
 
         // Only consider the top tile completed when flow-pending-tile has vanished from the FIRST tile
         const topTileResult = await cdp.evaluate(`(() => {
-          const firstTile = document.querySelector('flow-image-tile');
+          const firstTile = document.querySelector('flow-image-tile, flow-media-tile');
           if (!firstTile) return null;
           const pending = firstTile.querySelector('flow-pending-tile');
           if (pending) return { pending: true, src: null };
@@ -2439,238 +2696,164 @@ async function generateImage({ prompt, outputPath, seenHashes = null, timeoutSec
       const byteSize = buf.length;
       if (seenHashes) seenHashes.add(hash);
       await pruneFlowDomMemory(cdp);
-      console.log(`    [✓] Đã lưu ảnh Nano Banana Pro: ${outputPath} (${(byteSize / 1024).toFixed(1)} KB, MD5: ${hash.slice(0, 8)})`);
-      return { path: outputPath, hash, size: byteSize };
+      console.log(`    [✓] Đã lưu ảnh (${effectiveModel}): ${outputPath} (${(byteSize / 1024).toFixed(1)} KB, MD5: ${hash.slice(0, 8)})`);
+      return { path: outputPath, hash, size: byteSize, model: effectiveModel };
     }
-    throw new Error(`Thất bại khi sinh ảnh sau ${retries} lần thử!`);
+    throw new Error(`Thất bại khi sinh ảnh (${effectiveModel}) sau ${retries} lần thử!`);
   } finally {
     cdp.close();
   }
 }
 
 /**
- * Batch render all shots of a storyboard with cache checks, MD5 duplicate guards, and shared CDP session reuse.
+ * Single-shot video generator on Google Flow with settings lock, ingredients, MD5 dedupe,
+ * and automatic recovery on unusual-activity / timeout cards. Used by both `renderStoryboard`
+ * and `engine/providers/google_flow.js`.
+ */
+async function generateVideoShot({
+  shotId = 'shot_01',
+  prompt,
+  outputPath,
+  ratio = '16:9',
+  resolution = '1080p',
+  clipDuration = 10,
+  durationLabel = null,
+  flowMode = null,
+  model = null,
+  modelSpec = null,
+  ingredients = [],
+  seenVideoHashes = null,
+  maxAttempts = 3,
+  timeoutSec = 240,
+  cdp: existingCdp = null
+}) {
+  const effectiveSpec = (modelSpec && typeof modelSpec === 'object' && modelSpec.domLabels)
+    ? modelSpec
+    : catalog.resolveModelSpec(model || catalog.DEFAULT_VIDEO_MODEL_ID, { modality: 'video', provider: 'google-flow' });
+  if (!effectiveSpec) {
+    throw new Error(`[Flow Preflight Error] Model "${model}" không tương thích với chế độ tạo video (video) của Google Flow.`);
+  }
+  const effectiveModel = effectiveSpec.displayName;
+  const effectiveDurationLabel = durationLabel || `${clipDuration} giây`;
+  const cdp = await getFlowClient(existingCdp);
+
+  try {
+    let activePrompt = prompt;
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      try {
+        await ensureFlowSettings({
+          mode: 'video',
+          flowMode,
+          ratio,
+          resolution,
+          clipDuration,
+          duration: effectiveDurationLabel,
+          model: effectiveModel,
+          modelSpec: effectiveSpec,
+          cdp
+        });
+        await clearCharacters({ cdp });
+        for (const ing of ingredients || []) {
+          const label = ing.path ? `${ing.type}: ${path.basename(ing.path)}` : `${ing.type}: "${ing.name}"`;
+          console.log(`    [-] Gắn thành phần chính xác (${label})`);
+          await addIngredient(ing, { cdp });
+        }
+        console.log(`    [-] [${effectiveModel}] Gửi câu lệnh (lần ${attempt}/${maxAttempts}): "${String(activePrompt || '').slice(0, 50)}..."`);
+        const submitRes = await submitPrompt(activePrompt, { cdp });
+        if (!submitRes || submitRes.error || !submitRes.submitted) {
+          throw new Error(`Không thể gửi câu lệnh cho ${shotId}: ${(submitRes && (submitRes.error || submitRes.reason)) || 'submit failed'}`);
+        }
+        await waitForRender(timeoutSec, { cdp });
+        await downloadLatest(outputPath, { resolution, cdp });
+
+        let vHash = null;
+        if (fs.existsSync(outputPath) && fs.statSync(outputPath).size > 1000) {
+          vHash = crypto.createHash('md5').update(fs.readFileSync(outputPath)).digest('hex');
+          if (seenVideoHashes && seenVideoHashes.has(vHash) && attempt < maxAttempts) {
+            console.warn(`    [!] Phát hiện video trùng MD5 (${vHash.slice(0, 8)}), tự động render lại ${shotId}...`);
+            try { fs.unlinkSync(outputPath); } catch {}
+            await sleep(3000);
+            continue;
+          }
+          if (seenVideoHashes) seenVideoHashes.add(vHash);
+        }
+
+        await pruneFlowDomMemory(cdp);
+        const probe = verifyVideoFileWithFfprobe(outputPath);
+        return {
+          path: outputPath,
+          hash: vHash,
+          size: probe.size || (fs.existsSync(outputPath) ? fs.statSync(outputPath).size : 0),
+          probe,
+          model: effectiveModel
+        };
+      } catch (shotErr) {
+        console.warn(`    [!] Lỗi ở lần thử ${attempt}/${maxAttempts} cho ${shotId}: ${shotErr.message}`);
+        await clearCharacters({ cdp }).catch(() => {});
+
+        const errKind = classifyFlowShotError(shotErr.message);
+        if (errKind === 'insufficient_credits' || String(shotErr.message || '').includes('[Flow Preflight Error]')) {
+          throw shotErr;
+        }
+
+        const isUnusual = errKind === 'unusual_activity';
+        const isTimeout = errKind === 'timeout';
+
+        if (isUnusual || isTimeout) {
+          console.log(`    [-] Phát hiện lỗi Flow (${isUnusual ? 'hoạt động bất thường' : 'Timeout'}). Đang dọn dẹp thẻ lỗi và tải lại trang để làm mới phiên làm việc...`);
+          try {
+            await cdp.evaluate(`(() => {
+              const tiles = Array.from(document.querySelectorAll('flow-video-tile'));
+              for (const t of tiles) {
+                if ((t.innerText || '').includes('hoạt động bất thường') || (t.innerText || '').includes('Không thành công')) {
+                  const delBtn = Array.from(t.querySelectorAll('button')).find(b => (b.innerText || '').includes('delete_forever') || b.getAttribute('aria-label') === 'Xóa' || b.getAttribute('aria-label') === 'Delete');
+                  if (delBtn) delBtn.click();
+                }
+              }
+            })()`);
+            await sleep(1000);
+            await cdp.evaluate(`(() => {
+              const confirmBtn = Array.from(document.querySelectorAll('.cdk-overlay-pane button, [role="dialog"] button, [role="alertdialog"] button')).find(b => (b.innerText || '').includes('Xóa') || (b.innerText || '').includes('Delete'));
+              if (confirmBtn) confirmBtn.click();
+            })()`).catch(() => {});
+          } catch {}
+
+          console.log('    [-] Đang reload lại tab Google Flow (Page.reload) và chờ 18s...');
+          try {
+            cdp._verifiedFlowSettings = null;
+            await cdp.send('Page.reload');
+          } catch {}
+          await sleep(18000);
+        }
+
+        if (attempt < maxAttempts) {
+          activePrompt = String(activePrompt || '')
+            .replace(/\bcollapsed\b/gi, 'abandoned')
+            .replace(/\btilted in the mud trailing thick black smoke\b/gi, 'parked in the muddy field')
+            .replace(/\bthick black smoke\b/gi, 'morning mist')
+            .replace(/\bbarbed-wire\b/gi, 'wooden perimeter')
+            .replace(/\bbombardment\b/gi, 'storm');
+          await sleep(4000);
+        } else {
+          throw shotErr;
+        }
+      }
+    }
+    throw new Error(`Thất bại khi render video cho ${shotId} (${effectiveModel}) sau ${maxAttempts} lần thử!`);
+  } finally {
+    cdp.close();
+  }
+}
+
+/**
+ * Backward-compatible wrapper delegating storyboard rendering to the Unified Provider Registry.
  */
 async function renderStoryboard(sb, options = {}) {
-  const {
-    resolution: requestedResolution = null,
-    targetShots = [],
-    sbPath = '',
-    force = false
-  } = options;
-
-  const flowCfg = resolveFlowVideoConfig(sb, { resolution: requestedResolution || undefined });
-  const resolution = flowCfg.resolution;
-
-  const baseName = sbPath ? path.basename(sbPath, '.json') : 'storyboard';
-  const rawEpisodeName = sb.series_id || (sb.project && sb.project.id ? sb.project.id : '') || sb.project_name || baseName;
-  const episodeName = config.sanitizeIdentifier(rawEpisodeName, 'storyboard');
-  const epRenderDir = path.resolve(config.RENDERS_DIR, episodeName);
-  if (!config.isPathContained(config.RENDERS_DIR, epRenderDir)) {
-    throw new Error(`Đường dẫn thư mục render không an toàn: ${epRenderDir}`);
-  }
-  if (!fs.existsSync(epRenderDir)) fs.mkdirSync(epRenderDir, { recursive: true });
-
-  const isImageMode = (sb.engine === 'nano_banana_pro') || 
-                      (sb.format === 'minimalist_explainer') || 
-                      (sb.render_mode === 'image') ||
-                      (sb.visual_engine === 'nano_banana_pro');
-  const seenHashes = new Set();
-  const seenVideoHashes = new Set();
-  if (fs.existsSync(epRenderDir)) {
-    const existingFiles = fs.readdirSync(epRenderDir);
-    for (const f of existingFiles) {
-      try {
-        if (f.endsWith('.png')) {
-          const h = crypto.createHash('md5').update(fs.readFileSync(path.join(epRenderDir, f))).digest('hex');
-          seenHashes.add(h);
-        } else if (f.endsWith('.mp4')) {
-          const h = crypto.createHash('md5').update(fs.readFileSync(path.join(epRenderDir, f))).digest('hex');
-          seenVideoHashes.add(h);
-        }
-      } catch {}
-    }
-  }
-
-  const shots = sb.shots || [];
-  console.log(`=== BẮT ĐẦU RENDER GOOGLE FLOW CHO: ${(sb.project && sb.project.title) || sb.title || episodeName} [${isImageMode ? 'NANO BANANA PRO (IMAGE)' : `${flowCfg.flowMode ? flowCfg.flowMode.toUpperCase() + ' · ' : ''}${flowCfg.ratio} · ${resolution.toUpperCase()}`}] ===`);
-
-  let sharedCdp = null;
-  let projectOpened = false;
-  try {
-    for (let i = 0; i < shots.length; i++) {
-      const s = shots[i];
-      const rawShotId = s.id || `shot_${String(i + 1).padStart(2, '0')}`;
-      const shotId = config.sanitizeIdentifier(rawShotId, `shot_${i + 1}`);
-      if (targetShots.length > 0 && !targetShots.includes(shotId)) continue;
-
-      const isShotImage = isImageMode || s.type === 'image' || (!s.flow_prompt && s.image_prompt);
-      const ext = isShotImage ? '.png' : '.mp4';
-      const outFile = path.join(epRenderDir, `${shotId}${ext}`);
-      const promptText = s.image_prompt || s.flow_prompt || s.prompt || '';
-      const resolvedIngredients = isShotImage
-        ? []
-        : resolveShotIngredients(s, { sb, sbPath, episodeName, shotId });
-      const hasLocalMediaIngredients = resolvedIngredients.some(ing => Boolean(ing.path));
-      const contentHash = computeShotContentHash(s, {
-        isShotImage,
-        resolution,
-        ingredients: resolvedIngredients
-      });
-      const hashFile = path.join(epRenderDir, `.${shotId}.hash`);
-
-      if (!force) {
-        if (isShotImage) {
-          if (fs.existsSync(outFile) && fs.statSync(outFile).size > 1000 && fs.existsSync(hashFile) && fs.readFileSync(hashFile, 'utf8').trim() === contentHash) {
-            console.log(`[✓] [${i + 1}/${shots.length}] ${shotId}: Đã tồn tại với nội dung đồng nhất trong ${episodeName}/, bỏ qua.`);
-            continue;
-          }
-        } else if (fs.existsSync(outFile)) {
-          const cacheDecision = shouldSkipCachedVideo(outFile, hashFile, contentHash, hasLocalMediaIngredients);
-          if (cacheDecision.skip) {
-            const existingProbe = cacheDecision.probe;
-            console.log(`[✓] [${i + 1}/${shots.length}] ${shotId}: Đã tồn tại & đạt kiểm định ffprobe (${existingProbe.width}x${existingProbe.height}, ${existingProbe.duration.toFixed(2)}s), bỏ qua (dùng --force để render lại).`);
-            continue;
-          } else {
-            console.warn(`[!] [${i + 1}/${shots.length}] ${shotId}: Cache vô hiệu (${cacheDecision.reason}), sẽ render lại.`);
-          }
-        }
-      }
-
-      if (!sharedCdp || !sharedCdp.isOpen()) {
-        sharedCdp = await getFlowClient();
-        projectOpened = false;
-      }
-
-      if (!projectOpened && flowCfg.flowProjectUrl) {
-        await openFlowProject(flowCfg.flowProjectUrl, { cdp: sharedCdp });
-        projectOpened = true;
-      }
-
-      console.log(`\n>>> [${i + 1}/${shots.length}] Xử lý ${shotId}...`);
-      try {
-        if (isShotImage) {
-          console.log(`    [-] [Nano Banana Pro] Gửi câu lệnh vẽ ảnh: "${promptText.slice(0, 60)}..."`);
-          await generateImage({
-            prompt: promptText,
-            outputPath: outFile,
-            seenHashes,
-            cdp: sharedCdp
-          });
-          try { fs.writeFileSync(hashFile, contentHash, 'utf8'); } catch {}
-          await sleep(3500);
-        } else {
-          const maxAttempts = 3;
-          let activePrompt = promptText;
-          const hasTypedIngredients = Boolean(s.reference_video) || (Array.isArray(s.ingredients) && s.ingredients.length > 0);
-          const effectiveFlowMode = flowCfg.flowMode || (hasTypedIngredients ? 'ingredients' : null);
-
-          for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-            try {
-              await ensureFlowSettings({
-                mode: 'video',
-                flowMode: effectiveFlowMode,
-                ratio: flowCfg.ratio,
-                resolution,
-                clipDuration: flowCfg.clipDuration,
-                duration: flowCfg.durationLabel,
-                model: flowCfg.model,
-                cdp: sharedCdp
-              });
-              await clearCharacters({ cdp: sharedCdp });
-              for (const ing of resolvedIngredients) {
-                const label = ing.path ? `${ing.type}: ${path.basename(ing.path)}` : `${ing.type}: "${ing.name}"`;
-                console.log(`    [-] Gắn thành phần chính xác (${label})`);
-                await addIngredient(ing, { cdp: sharedCdp });
-              }
-              console.log(`    [-] Gửi câu lệnh (lần ${attempt}/${maxAttempts}): "${activePrompt.slice(0, 50)}..."`);
-              const submitRes = await submitPrompt(activePrompt, { cdp: sharedCdp });
-              if (!submitRes || submitRes.error || !submitRes.submitted) {
-                throw new Error(`Không thể gửi câu lệnh cho ${shotId}: ${(submitRes && (submitRes.error || submitRes.reason)) || 'submit failed'}`);
-              }
-              await waitForRender(240, { cdp: sharedCdp });
-              await downloadLatest(outFile, { resolution, cdp: sharedCdp });
-
-              if (fs.existsSync(outFile) && fs.statSync(outFile).size > 1000) {
-                const vHash = crypto.createHash('md5').update(fs.readFileSync(outFile)).digest('hex');
-                if (seenVideoHashes.has(vHash) && attempt < maxAttempts) {
-                  console.warn(`    [!] Phát hiện video trùng MD5 (${vHash.slice(0, 8)}), tự động render lại ${shotId}...`);
-                  try { fs.unlinkSync(outFile); } catch {}
-                  await sleep(3000);
-                  continue;
-                }
-                seenVideoHashes.add(vHash);
-              }
-
-              try { fs.writeFileSync(hashFile, contentHash, 'utf8'); } catch {}
-              await pruneFlowDomMemory(sharedCdp);
-              break;
-            } catch (shotErr) {
-              console.warn(`    [!] Lỗi ở lần thử ${attempt}/${maxAttempts} cho ${shotId}: ${shotErr.message}`);
-              await clearCharacters({ cdp: sharedCdp }).catch(() => {});
-
-              const errKind = classifyFlowShotError(shotErr.message);
-              if (errKind === 'insufficient_credits') {
-                throw shotErr;
-              }
-
-              const isUnusual = errKind === 'unusual_activity';
-              const isTimeout = errKind === 'timeout';
-
-              if (isUnusual || isTimeout) {
-                console.log(`    [-] Phát hiện lỗi Flow (${isUnusual ? 'hoạt động bất thường' : 'Timeout'}). Đang dọn dẹp thẻ lỗi và tải lại trang để làm mới phiên làm việc...`);
-                try {
-                  await sharedCdp.evaluate(`(() => {
-                    const tiles = Array.from(document.querySelectorAll('flow-video-tile'));
-                    for (const t of tiles) {
-                      if ((t.innerText || '').includes('hoạt động bất thường') || (t.innerText || '').includes('Không thành công')) {
-                        const delBtn = Array.from(t.querySelectorAll('button')).find(b => (b.innerText || '').includes('delete_forever') || b.getAttribute('aria-label') === 'Xóa' || b.getAttribute('aria-label') === 'Delete');
-                        if (delBtn) delBtn.click();
-                      }
-                    }
-                  })()`);
-                  await sleep(1000);
-                  await sharedCdp.evaluate(`(() => {
-                    const confirmBtn = Array.from(document.querySelectorAll('.cdk-overlay-pane button, [role="dialog"] button, [role="alertdialog"] button')).find(b => (b.innerText || '').includes('Xóa') || (b.innerText || '').includes('Delete'));
-                    if (confirmBtn) confirmBtn.click();
-                  })()`).catch(() => {});
-                } catch {}
-
-                console.log('    [-] Đang reload lại tab Google Flow (Page.reload) và chờ 18s...');
-                try {
-                  sharedCdp._verifiedFlowSettings = null;
-                  await sharedCdp.send('Page.reload');
-                } catch {}
-                await sleep(18000);
-              }
-
-              if (attempt < maxAttempts) {
-                activePrompt = activePrompt
-                  .replace(/\bcollapsed\b/gi, 'abandoned')
-                  .replace(/\btilted in the mud trailing thick black smoke\b/gi, 'parked in the muddy field')
-                  .replace(/\bthick black smoke\b/gi, 'morning mist')
-                  .replace(/\bbarbed-wire\b/gi, 'wooden perimeter')
-                  .replace(/\bbombardment\b/gi, 'storm');
-                await sleep(4000);
-              } else {
-                throw shotErr;
-              }
-            }
-          }
-        }
-      } catch (err) {
-        console.error(`    [!] Lỗi khi xử lý ${shotId}: ${err.message}`);
-        if (classifyFlowShotError(err.message) === 'insufficient_credits') {
-          throw err;
-        }
-      }
-    }
-  } finally {
-    if (sharedCdp) {
-      sharedCdp.close(true);
-    }
-  }
-  console.log('\n✓ Hoàn tất lượt render Google Flow!');
+  const providers = require('./providers');
+  return await providers.renderStoryboard(sb, {
+    ...options,
+    provider: options.provider || 'google-flow'
+  });
 }
 
 // Pure helper: decide whether Flow UI signals (warning button aria-label / credit banner text) mean out of credits
@@ -2732,7 +2915,10 @@ module.exports = {
   downloadLatest,
   downloadCloud1080p,
   downloadLatestDirect,
+  selectFlowModel,
+  selectCharacterImageModel,
   generateImage,
+  generateVideoShot,
   ensureFlowSettings,
   ensureVideoSettings,
   renderStoryboard

@@ -11,6 +11,7 @@ const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
 const config = require('./config');
+const providers = require('./providers');
 
 // Helper to optionally load bespoke episode scenes from storyboards/ or custom path
 function loadCustomScenes(scenesPath, seriesId, episodeId) {
@@ -192,7 +193,7 @@ function resolveSemanticAction(clause, strategy, index, customScenes = null) {
   return "The expressive minimalist white stickman mascot with round white head and clean black comic ink contours, gesturing with funny dynamic body language";
 }
 
-// 5. Build standardized Nano Banana Pro prompt
+// 5. Build standardized 2D explainer image prompt
 function buildPrompt({ clause, strategy, index = 0, customScenes = null }) {
   // If bespoke scene mapping has a dedicated palette, use it
   let paletteKey = 'dark_vignette';
@@ -462,7 +463,9 @@ function createExplainerStoryboard({
   transcriptText = '',
   aspectRatio = '16:9',
   outputStoryboardPath = null,
-  scenesPath = null
+  scenesPath = null,
+  provider = null,
+  imageModel = null
 }) {
   const customScenes = loadCustomScenes(scenesPath, seriesId, episodeId);
   const rawLines = transcriptText.split('\n').map(l => l.trim()).filter(Boolean);
@@ -515,6 +518,16 @@ function createExplainerStoryboard({
   // Đặc biệt: 4 giây đầu tiên (Opening Hook) bắt buộc duy trì nhịp nhanh dồn dập (~1.0s/ảnh).
   const finalShots = applyMultiImagePacing(shots);
 
+  const resolvedImageTarget = providers.resolveGenerationTarget(
+    {},
+    {},
+    {
+      provider: provider || undefined,
+      imageModel: imageModel || undefined,
+      modality: 'image'
+    }
+  );
+
   const storyboard = {
     project: {
       id: projectId,
@@ -527,7 +540,9 @@ function createExplainerStoryboard({
     format: 'minimalist_explainer',
     pacing: 'static_cuts',
     motion: 'none',
-    engine: 'nano_banana_pro',
+    render_mode: 'image',
+    provider: resolvedImageTarget.provider,
+    image_model: resolvedImageTarget.model,
     tts_provider: 'f5-tts',
     voice: {
       provider: 'f5-tts',

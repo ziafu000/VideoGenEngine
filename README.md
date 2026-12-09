@@ -5,7 +5,7 @@
 > 💡 *A modular, cross-platform core backend for autonomous video production — keeping 100% of channel identities, storyboards, voice assets, and art styles strictly isolated in your private workspace.*
 
 [![Node.js](https://img.shields.io/badge/Node.js-v20%2B-green?logo=node.js)](https://nodejs.org/)
-[![Google Flow](https://img.shields.io/badge/Google%20Flow-Omni%201.1%20Flash%20%7C%20Veo%203.1-4285F4?logo=google)](https://flow.google.com/)
+[![Google Flow](https://img.shields.io/badge/Google%20Flow-Omni%201.2%20Flash%20%7C%20Nano%20Banana%203%20%7C%20Veo%203.1-4285F4?logo=google)](https://flow.google.com/)
 [![ElevenLabs](https://img.shields.io/badge/ElevenLabs-Multi--Voice%20TTS-F97316)](https://elevenlabs.io/)
 [![VieNeu-TTS](https://img.shields.io/badge/VieNeu--TTS-v3%20Turbo%2048kHz-blue)](https://github.com/pnnbao97/VieNeu-TTS)
 [![F5-TTS](https://img.shields.io/badge/F5--TTS-Local%20CUDA%20Zero--Shot%20Clone-00C7B7)](https://github.com/SWivid/F5-TTS)
@@ -58,7 +58,7 @@ Building automated AI video pipelines traditionally relies on expensive, fragmen
 | Feature / Metric | Fragmented SaaS Stack | VideoGenEngine Backend |
 | :--- | :--- | :--- |
 | **Monthly Cost** | **$150+ / month** (API tokens + video credits) | **$20 / month** (Your existing Google AI plan) |
-| **Video Generation** | Per-second API charges & strict quotas | **Google Flow** (Omni 1.1 Flash / Veo 3.1 / Image Mode) via CDP |
+| **Video Generation** | Per-second API charges & strict quotas | **Unified Provider Registry**: **Google Flow** (Omni 1.2 Flash / Nano Banana 3 / Veo 3.1 via CDP) or optional **HTTP Gateway** (LiteLLM / Vercel AI Gateway / OpenRouter) |
 | **Video Resolution** | 720p base web downloads | **1080p Cloud Super-Resolution** (with 70ms Jev fallback to 720p) |
 | **Character Consistency** | Prompt guesswork & face drift | **`@Character` Asset Chips** locked via Chrome CDP |
 | **Voice & Subtitles** | Clashing AI dialogue & manual captioning | **Local Neural TTS (VieNeu / F5-TTS) + ElevenLabs + libass ASS** |
@@ -92,7 +92,7 @@ VideoGenEngine is architected with a **100% hard boundary** between the open-sou
    Zero format lock-in. Any production format is declared through 6 orthogonal parameter dimensions in storyboard JSON (`geometry`, `timeline`, `voice`, `visuals`, `subtitles`, `audio_mix`):
    - **Clean Vertical Shorts (`9:16`):** Multi-shot 10s clips via Google Flow (`hardsub: false`), configurable narration density, and 3-bus audio mixing (Voice + SFX + BGM).
    - **Subtitled Kinetic Shorts (`9:16`):** Word-chunked animated ASS subtitles (`bouncy_neon`) synchronized to narration cadence, or 9:16 source-video clipping with HyperFrames data-driven motion overlays (`./videogen podcast-short`).
-   - **Static Image-Cut Explainers (`16:9` / `9:16`):** Zero-credit Google Flow Image Mode (`Nano Banana Pro`) with automated settings lock (`ensureFlowSettings`), in-browser Base64 download, MD5 deduplication, automated semantic clause segmentation (`./videogen explainer`), multi-cut pacing (`applyMultiImagePacing`), and 1-pass static hard-cut assembly via FFmpeg `ffconcat`.
+   - **Static Image-Cut Explainers (`16:9` / `9:16`):** Zero-credit Google Flow Image Mode (**Nano Banana 3** default; backward-compatible with `Nano Banana Pro`) or HTTP `gateway` images via `engine/providers/`, with automated settings lock (`ensureFlowSettings`), in-browser Base64 download, MD5 deduplication, automated semantic clause segmentation (`./videogen explainer`), multi-cut pacing (`applyMultiImagePacing`), and 1-pass static hard-cut assembly via FFmpeg `ffconcat`.
    - **Widescreen Multi-Shot & Silent-Cinema Series (`16:9`):** Character consistency via `@Character` ingredient chips (`./videogen character`, `flow_mode: "ingredients"`), Dual-Zone ASS subtitles (bottom dialogue + top HUD), or `cinema_silent` mode (`tts: false`) with `xfade` transitions and Unicode/logo title & closing cards.
    - **Custom Formats:** Copy `examples/storyboards/universal_template.json` or `examples/storyboards/template_short_9x16.json` into `storyboards/` and fill in your own workspace parameters and visual style.
 4. 🎙️ **Multi-Engine Audio Architecture (`vieneu`, `f5-tts`, `elevenlabs`):**
@@ -126,11 +126,11 @@ VideoGenEngine is architected with a **100% hard boundary** between the open-sou
 │  1. BRIDGE VERIFICATION (`engine/bridge.js`, `engine/cdp.js`)          │
 │     └── Local Chrome CDP (9222) or WSL2 TCP Proxy (9223 -> 9222)       │
 │                                                                        │
-│  2. VISUAL GENERATION (`engine/flow.js`, `engine/explainer.js`, Jev)   │
-│     ├── Jev pre-flight prompt safety screening & fast refusal exit     │
-│     ├── Video mode (Omni 1.1 / Veo, Ingredients `@Character` chips)    │
-│     ├── Image mode (Nano Banana Pro 0-credit stills, MD5 dedup)        │
-│     └── Cloud AI 1080p Super-Resolution (with 720p CDN fallback)       │
+│  2. UNIFIED PROVIDER REGISTRY (`engine/providers/`, `engine/flow.js`)  │
+│     ├── 5-level override: CLI > Shot > Storyboard > .env > Default     │
+│     ├── `google-flow` (CDP: Omni 1.2 Flash / Nano Banana 3 / Veo 3.1)  │
+│     ├── `gateway` (Zero-dep Node 20 fetch: Image / Video / LLM Vision) │
+│     └── Pre-render capability checks, provider/model cache hash, Jev   │
 │                                                                        │
 │  3. VOICEOVER SYNTHESIS (`engine/tts.js`, `vieneu_engine.py`, `f5_engine.py`)
 │     ├── Local neural TTS (`vieneu` 48 kHz / `f5-tts` zero-shot clone)  │
@@ -212,26 +212,27 @@ Or launch Chrome manually with `--remote-debugging-port=9222 --user-data-dir="<A
 
 | Command | Action | Description |
 | :--- | :--- | :--- |
-| `./videogen doctor` | **Health & Security Audit** | Checks Node.js, FFmpeg/FFprobe, OS paths, CDP bridge, `quota-axi` preflight, optional Blender/Forma 3D capabilities, pre-commit hook, and runs the Zero-Leak audit. |
+| `./videogen doctor` | **Health & Security Audit** | Checks Node.js, FFmpeg/FFprobe, OS paths, CDP bridge, Providers (`google-flow` / `gateway`), `quota-axi` preflight, optional Blender/Forma 3D capabilities, pre-commit hook, and runs the Zero-Leak audit. |
+| `./videogen providers` | **Provider Registry** | Lists all registered AI providers (`google-flow`, `gateway`), capabilities (`image`, `video`, `video_ingredients`, `character_sheet`, `llm`), default models, and live readiness (never prints API keys). |
 | `./videogen bridge [status]` | **Bridge Health** | Checks or auto-spawns Chrome remote debugging (and WSL2 TCP proxy if applicable). |
 | `./videogen explainer <transcript.txt \| "text">` | **Clause Storyboard Builder** | Segments a transcript into timed visual clauses, assigns visual strategies (`LITERAL`, `METAPHOR`, `TITLE_CARD`, `SPLIT_SCREEN`, `POSE_CHURN`), and builds a static-cut storyboard JSON. |
-| `./videogen character <sb> [--force]` | **Character Assets** | Automates character creation on Google Flow's `/character` route from `storyboard.characters`. Skips exact-name matches unless `--force` is set. |
+| `./videogen character <sb> [--force] [--provider=<name>] [--image-model=<id>]` | **Character Assets** | Automates character creation on Google Flow's `/character` route from `storyboard.characters` (default `Nano Banana 3`; backward-compatible with `Nano Banana Pro`). Skips exact-name matches unless `--force` is set. |
 | `./videogen asset3d <spec.pipe \| "expr"> [--out=...] [--preview] [--view=quad] [--force]` | **3D Parametric Assets** | Compiles Forma-Pipe specs (`forma-3d` / `sculta-3d`) into watertight `.glb` meshes with optional preview PNG and MD5 cache (`assets/3d/_cache/`). |
 | `./videogen previz <sb> [shots...] [--style=clay\|lit\|wireframe\|lookdev] [--fps=24] [--gpu\|--device=auto\|cuda\|optix\|cpu] [--denoise\|--no-denoise] [--still=<N>] [--frames=<start:end>] [--resume] [--force]` | **3D Base Reference & Lookdev** | Renders headless Blender 3D previz / lookdev videos (Cycles GPU + OIDN, PBR materials, studio environments, eased camera tracks, still/slice/resumable modes, backdrop composite & safe color grading) into `renders/<episode>/previz/`. |
-| `./videogen render <sb> [shots...] [--with-previz] [--720p] [--force]` | **Render Visuals** | Controls Google Flow: locks settings (Video / Ingredients / Image mode), attaches `@Character` chips and uploads local `video`/`image` references (`reference_video` or typed `ingredients[]`) via CDP, submits prompts, and downloads 1080p (or `--720p`). Use `--with-previz` to run 3D Previz before Flow. |
+| `./videogen render <sb> [shots...] [--provider=<name>] [--model=<id>] [--image-model=<id>] [--with-previz] [--720p] [--force]` | **Render Visuals** | Renders image/video shots through `engine/providers/` (default `google-flow` with `Nano Banana 3` / `Omni 1.2 Flash`, or `gateway` / `<provider>/<model>`), enforces pre-render capability checks, attaches `@Character` chips & local `video`/`image` references (`reference_video` / `ingredients[]`), and downloads verified media. Use `--with-previz` to run 3D Previz first. |
 | `./videogen voice <sb> [shots...]` | **Voiceover** | Synthesizes narration via `vieneu` (`assets/voice_profiles.json`), `f5-tts` (storyboard `voice.ref_audio`/`ref_text` or direct-CLI env vars), or `elevenlabs` CDP (inline `storyboard.voice_profiles`). |
 | `./videogen subs <sb>` | **Subtitles** | Generates Dual-Zone ASS or Kinetic Shorts ASS subtitles. |
 | `./videogen assemble <sb>` | **Compositor** | Stitches video clips (single-pass Concat Filter) or static cuts (`ffconcat`), mixes audio tracks (with optional 2-pass `audio_mix.normalize` loudness normalization & `LUFS / dBTP / LRA` telemetry), burns optional hardsubs, or runs silent-cinema mode (`xfade` + Unicode/logo cards). |
 | `./videogen verify <video> [ts...]` | **Visual QA** | Extracts high-resolution keyframes at specified timestamps for visual verification. |
 | `./videogen shorts <sb> [video]` | **Shorts Extraction** | Extracts 9:16 vertical highlight clips from a 16:9 master using cinematic blur framing and ASS hook/CTA overlays. |
-| `./videogen thumb <sb> [prompt]` | **Thumbnails** | Generates 16:9 thumbnails via Google Flow image mode and upscales to 1080p. |
+| `./videogen thumb <sb> [prompt] [--vertical] [--count=<N>] [--provider=<name>] [--model=<id>] [--image-model=<id>]` | **Thumbnails** | Generates 16:9 or 9:16 thumbnails via `engine/providers/` (default `google-flow` / `Nano Banana 3`) and upscales to 1080p. |
 | `./videogen archive <sb>` | **Archival** | Migrates raw clips, audio, and final video to external paths (`DEST_ORIGINAL`, `DEST_FINAL`) and purges temp folders. |
 | `./videogen upload <sb> [--channel <id_or_alias>] [--schedule "DD/MM/YYYY HH:mm"]` | **YouTube Studio** | Uploads/schedules master video via CDP with fail-closed channel ID verification and prechecks warning bypass (defaults to `unlisted`; `run`/`loop` default to `private`). |
 | `./videogen facebook <sb> [video] [--draft] [--schedule "DD/MM/YYYY HH:mm"]` | **Facebook Reels** | Uploads/schedules 9:16 video to Meta Business Suite via CDP (`--draft` saves for review). |
 | `./videogen tiktok <sb \| video.mp4> [thumb.jpg] ["caption"] [--schedule "DD/MM/YYYY HH:mm"]` | **TikTok Studio** | Uploads/schedules 9:16 video to TikTok Studio via CDP. |
 | `./videogen podcast-short <clip_spec.json> [--style=both\|clean\|motion] [--voice=original\|dub] [--out-dir=dir]` | **9:16 Clip & Motion Overlay** | Cuts a 1080×1920 clip using framing crops and renders a clean ASS variant and/or a HyperFrames motion-overlay variant driven purely by `spec.scenes`. |
-| **`./videogen run <sb> [--720p] [--force]`** | **Full Pipeline** | Executes the end-to-end pipeline autonomously from storyboard to master video (auto-creating `characters[]` when defined and skipping TTS in silent-cinema mode). |
-| **`./videogen loop [sbs...] [--draft] [--no-upload] [--720p] [--force]`** | **Batch Loop** | Runs sequential batch production across specified storyboards or all `storyboards/*.json`. |
+| **`./videogen run <sb> [--provider=<name>] [--model=<id>] [--image-model=<id>] [--720p] [--force]`** | **Full Pipeline** | Executes the end-to-end pipeline autonomously from storyboard to master video (auto-creating `characters[]` when defined and skipping TTS in silent-cinema mode). |
+| **`./videogen loop [sbs...] [--provider=<name>] [--model=<id>] [--image-model=<id>] [--draft] [--no-upload] [--720p] [--force]`** | **Batch Loop** | Runs sequential batch production across specified storyboards or all `storyboards/*.json`. |
 
 ### 3D Base Reference, Commercial Lookdev, Forma Parametric Assets & Flow Media References (Opt-In)
 For shots that need exact 3D camera blocking, commercial PBR lookdev, or custom geometry before Google Flow stylization, start from `examples/storyboards/template_3d_previz_16x9.json` or `examples/storyboards/template_3d_lookdev_16x9.json`:
@@ -261,7 +262,8 @@ Every production is declared in a private JSON storyboard inside `storyboards/` 
     "title": "${VIDEO_TITLE}",
     "series": "${SERIES_NAME}",
     "aspect_ratio": "16:9",
-    "model": "Omni 1.1 Flash",
+    "provider": "google-flow",
+    "model": "google-flow/omni-1.2",
     "duration_per_clip": 10
   },
   "voice_profiles": {
@@ -324,7 +326,8 @@ VideoGen/
 │   ├── cdp.js                # WebSocket & HTTP Chrome DevTools client + screenshot helpers
 │   ├── bridge.js             # Chrome & WSL2 proxy health verification
 │   ├── cdp_proxy.js          # Loopback/WSL-restricted TCP forwarder (9223 -> 9222)
-│   ├── flow.js               # Google Flow automation (settings lock, chips, media upload, downloads)
+│   ├── providers/            # Zero-dep Unified Provider Registry (`catalog`, `index`, `google_flow`, `gateway`)
+│   ├── flow.js               # Google Flow automation (generic model selector, chips, media upload, downloads)
 │   ├── previz.js             # Headless Blender 3D Base Reference & Lookdev orchestrator & MD5 cache
 │   ├── blender_templates/    # Headless Blender 4.x Python previz scene/camera renderer
 │   ├── forma.js              # Forma 3D (forma-3d / sculta-3d) parametric .glb asset compiler & cache
@@ -333,7 +336,7 @@ VideoGen/
 │   ├── vieneu_engine.py      # Local VieNeu-TTS v3 Turbo engine (48 kHz)
 │   ├── f5_engine.py          # Local F5-TTS zero-shot voice cloning engine
 │   ├── voice_profiles.example.json # Runtime stock fallback profile map for VieNeu-TTS
-│   ├── thumbnail.js          # Google Flow image-mode 16:9 thumbnail generator & 1080p scaler
+│   ├── thumbnail.js          # 16:9 / 9:16 thumbnail generator via engine/providers/ & 1080p scaler
 │   ├── subtitles.js          # Dual-Zone ASS & Kinetic Shorts ASS subtitle generator
 │   ├── compositor.js         # FFmpeg Concat Filter, static-cut `ffconcat`, silent-cinema & mixing
 │   ├── shorts.js             # Vertical 9:16 Shorts highlight extractor (cinematic blur canvas)
@@ -390,6 +393,7 @@ npm test
 - `tests/test_flow_media_ingredients.js` — Typed Flow `ingredients[]`, `reference_video: "auto"`, cache hash invalidation, bilingual tab matching, and mocked CDP media upload state machine.
 - `tests/test_previz_and_forma.js` — Forma 3D parametric `.glb`/`.png` compilation & MD5 caching, Blender previz/lookdev config, GPU/OIDN, eased camera tracks, still/slice/resume, RGB backdrop & color-grade validation, and `doctor.js` optional 3D capability checks.
 - `tests/test_audio_loudness.js` — Opt-in 2-pass FFmpeg `loudnorm` config clamping, stderr JSON parsing, filter argument builders, and synthetic E2E loudness normalization verification.
+- `tests/test_provider_registry_and_models.js` — Unified Provider Registry 5-level override chain, `<provider>/<model>` & alias catalog resolution, cache-hash invalidation, capability fail-fast guards, generic Flow DOM selector tests, and local HTTP mock tests for `gateway` (`image`, `video`, `llm` text+vision, SSRF rejection, API key redaction).
 
 ---
 

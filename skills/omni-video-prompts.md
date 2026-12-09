@@ -1,12 +1,12 @@
 ---
 name: omni-video-prompts
 description: |
-  Hệ thống viết prompt video tối ưu hóa cho Google Omni 1.1 Flash qua Google Flow. Hỗ trợ kỹ thuật Timeline Prompting đa phân cảnh (multi-cut timeline prompts) tạo chuyển cảnh dồn dập 1.5s–2s chuẩn YouTube Shorts và cú máy điện ảnh đơn lẻ cho video dài. Tập trung vào hành động thực tế, góc máy vật lý, ánh sáng tự nhiên và âm thanh hiện trường SFX, loại bỏ hoàn toàn từ ngữ sáo rỗng (AI slop).
+  Hệ thống viết prompt video tối ưu hóa cho Google Omni 1.2 Flash (tương thích ngược Omni 1.1 Flash) qua Google Flow. Hỗ trợ kỹ thuật Timeline Prompting đa phân cảnh (multi-cut timeline prompts) tạo chuyển cảnh dồn dập 1.5s–2s chuẩn YouTube Shorts và cú máy điện ảnh đơn lẻ cho video dài. Tập trung vào hành động thực tế, góc máy vật lý, ánh sáng tự nhiên và âm thanh hiện trường SFX, loại bỏ hoàn toàn từ ngữ sáo rỗng (AI slop).
 ---
 
-# Google Omni 1.1 Video Prompt Engineer & Image Generation Standards
+# Google Omni 1.2 Video Prompt Engineer & Image Generation Standards
 
-Tạo ra **MỘT prompt duy nhất, hoàn chỉnh và sẵn sàng để gửi trực tiếp cho Google Omni 1.1 qua Google Flow** hoặc các mô hình tạo sinh hình ảnh/video cao cấp.
+Tạo ra **MỘT prompt duy nhất, hoàn chỉnh và sẵn sàng để gửi trực tiếp cho Google Omni 1.2 Flash qua Google Flow** (hoặc các mô hình tương thích như Omni 1.1 Flash / Veo 3.1 / HTTP gateway).
 
 ---
 
@@ -58,7 +58,7 @@ Chỉ mô tả những gì ống kính camera thực sự ghi lại: hành độ
 
 ## 4. Kỹ Thuật Timeline Prompting (Dành cho Video Dài & YouTube Shorts)
 
-Trong cả video dài lẫn Shorts, giữ 1 góc máy quá 2.5–3.0s sẽ làm nhịp phim bị chậm và lê thê. Omni 1.1 Flash có khả năng hiểu các mốc thời gian trong prompt và thực hiện chuyển cảnh trực tiếp trong clip 10 giây.
+Trong cả video dài lẫn Shorts, giữ 1 góc máy quá 2.5–3.0s sẽ làm nhịp phim bị chậm và lê thê. Omni 1.2 Flash (cũng như Omni 1.1 Flash) có khả năng hiểu các mốc thời gian trong prompt và thực hiện chuyển cảnh trực tiếp trong clip 10 giây.
 
 ### 4.1. Cấu trúc Timeline Prompting Linh Hoạt Theo Tiết Tấu (3–7 Micro-Scenes)
 Không giới hạn cứng nhắc số nhát cắt cảnh trong một clip 10 giây. Tùy thuộc vào bản chất của phân cảnh:
@@ -88,7 +88,7 @@ Sử dụng các từ khóa điều hướng camera rõ ràng để mô hình th
 ## 5. Quy Chuẩn Âm Thanh & Lồng Tiếng Chuẩn Hóa (Standardized Audio Architecture)
 
 ### 5.1. Google Flow: 100% Âm Thanh Hiện Trường & SFX Thuần Túy (SFX Only — BẮT BUỘC)
-Omni 1.1 Flash chỉ đảm nhiệm tạo âm thanh môi trường, tiếng động vật lý, tiếng bước chân, gió, mưa, va chạm và âm thanh hiện trường.
+Omni 1.2 Flash chỉ đảm nhiệm tạo âm thanh môi trường, tiếng động vật lý, tiếng bước chân, gió, mưa, va chạm và âm thanh hiện trường.
 **TUYỆT ĐỐI CẤM đưa lời thoại nhân vật, trích dẫn hội thoại hay yêu cầu lồng tiếng vào prompt của Google Flow!**
 Mọi prompt gửi lên Flow BẮT BUỘC kết thúc bằng chỉ thị âm thanh sau:
 `AUDIO: SFX ONLY — [Mô tả chi tiết 3–4 âm thanh tương ứng với từng giai đoạn chuyển cảnh]. NO MUSIC. CLEAN FOOTAGE ONLY. STRICTLY NO ON-SCREEN TEXT. NO SUBTITLES. NO CAPTIONS.`
@@ -113,8 +113,8 @@ Toàn bộ lời thoại nhân vật, lời bình thuyết minh và thông báo 
 
 ## 6. Quy chuẩn thông số kỹ thuật (Google Flow)
 
-- **Mô hình:** Luôn dùng **`Omni 1.1 Flash`** (ưu tiên số 1 về tốc độ render và tính nhất quán) hoặc các biến thể `Veo` khi cần.
-- **Thời lượng:** Chuẩn **10 giây (10s)** cho mỗi lần generate (hoặc 4s / 6s / 8s tùy storyboard).
+- **Mô hình:** Mặc định dùng **`Omni 1.2 Flash`** (`omni-1.2`, tương thích ngược với **`Omni 1.1 Flash`**) hoặc các biến thể **`Veo 3.1`** khi cần.
+- **Thời lượng:** Chuẩn **10 giây (10s)** cho mỗi lần generate (hỗ trợ thanh trượt 3s–15s trên Omni 1.2 Flash hoặc 4s / 6s / 8s / 10s tùy mô hình và storyboard).
 - **Tỷ lệ khung hình:**
   - **Dọc `9:16` (`crop_9_16`):** Chuẩn cho YouTube Shorts, TikTok, Instagram Reels.
   - **Ngang `16:9` (`crop_16_9`):** Dành cho video dài chuẩn widescreen và series nhiều tập.
@@ -126,7 +126,7 @@ Toàn bộ lời thoại nhân vật, lời bình thuyết minh và thông báo 
 ```json
 {
   "aspect_ratio": "9:16",
-  "model": "Omni 1.1 Flash",
+  "model": "Omni 1.2 Flash",
   "scenes": [
     {
       "scene_id": "scene_01",
@@ -170,7 +170,7 @@ Google Flow kiểm duyệt các từ ngữ mô tả máu me, thương tích và 
 ## 10. Quy Chuẩn Vàng: Tuyệt Đối Cấm Miêu Tả Ngoại Hình Nhân Vật Khi Đã Gắn Thẻ (`@Character`)
 
 ### 10.1. Nguyên Lý Cốt Lõi Về Thẻ Nhân Vật (Character Ingredient Chip)
-Trong Google Flow, các nhân vật đã lưu trong project của bạn được gắn qua thẻ thành phần (`<flow-character-ingredient-chip>`). Khi gắn thẻ nhân vật, mô hình Google Omni 1.1 Flash **tự động thừa hưởng 100% nhận diện thị giác cố định** từ asset đã lưu:
+Trong Google Flow, các nhân vật đã lưu trong project của bạn được gắn qua thẻ thành phần (`<flow-character-ingredient-chip>`). Khi gắn thẻ nhân vật, mô hình Google Omni **tự động thừa hưởng 100% nhận diện thị giác cố định** từ asset đã lưu:
 - Khuôn mặt, đường nét ngũ quan, màu da.
 - Kiểu tóc, độ dài và **màu tóc nguyên bản** của nhân vật.
 - Trang phục, phụ kiện và vật phẩm biểu tượng.

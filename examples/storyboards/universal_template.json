@@ -29,7 +29,10 @@
   },
 
   "visuals": {
-    "engine": "${flow_video_OR_nano_banana_pro_OR_motion_stills}",
+    "provider": "${google-flow_OR_gateway}",
+    "model": "${omni-1.2_OR_google-flow/omni-1.2_OR_gateway/YOUR_VIDEO_MODEL}",
+    "image_model": "${nano-banana-3_OR_google-flow/nano-banana-3_OR_gateway/YOUR_IMAGE_MODEL}",
+    "engine": "${flow_video_OR_image_mode_OR_nano_banana_pro}",
     "pacing": "${motion_video_OR_static_cuts}",
     "style": "${CINEMATIC_OR_MINIMALIST_OR_CUSTOM}"
   },

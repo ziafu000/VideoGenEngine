@@ -7,7 +7,7 @@
  * 
  * Usage:
  *   ./videogen bridge                      Check or start Chrome CDP bridge
- *   ./videogen render <storyboard> [shots] Render Google Flow clips
+ *   ./videogen render <storyboard> [shots] Render visuals via Unified Provider Registry
  *   ./videogen voice <storyboard> [shots]  Generate ElevenLabs voiceovers
  *   ./videogen subs <storyboard>           Generate Dual-Zone or Shorts ASS subtitles
  *   ./videogen assemble <storyboard>       Stitch, pad, mix, and burn subtitles
@@ -24,7 +24,7 @@ const fs = require('fs');
 const path = require('path');
 const config = require('./engine/config');
 const bridge = require('./engine/bridge');
-const flow = require('./engine/flow');
+const providers = require('./engine/providers');
 const tts = require('./engine/tts');
 const subtitles = require('./engine/subtitles');
 const compositor = require('./engine/compositor');
@@ -38,6 +38,44 @@ const forma = require('./engine/forma');
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 const facebook = require('./engine/facebook');
 const pipelineLoop = require('./engine/pipeline_loop');
+
+function parseProviderCliFlags(argList = []) {
+  let provider = null;
+  let model = null;
+  let imageModel = null;
+  const remaining = [];
+  const stripQ = (v) => String(v || '').replace(/^["']|["']$/g, '').trim();
+
+  for (let i = 0; i < argList.length; i++) {
+    const tok = argList[i];
+    if (tok.startsWith('--provider=')) {
+      provider = stripQ(tok.slice('--provider='.length));
+      continue;
+    }
+    if (tok === '--provider' && i + 1 < argList.length && !argList[i + 1].startsWith('--')) {
+      provider = stripQ(argList[++i]);
+      continue;
+    }
+    if (tok.startsWith('--model=')) {
+      model = stripQ(tok.slice('--model='.length));
+      continue;
+    }
+    if (tok === '--model' && i + 1 < argList.length && !argList[i + 1].startsWith('--')) {
+      model = stripQ(argList[++i]);
+      continue;
+    }
+    if (tok.startsWith('--image-model=')) {
+      imageModel = stripQ(tok.slice('--image-model='.length));
+      continue;
+    }
+    if (tok === '--image-model' && i + 1 < argList.length && !argList[i + 1].startsWith('--')) {
+      imageModel = stripQ(argList[++i]);
+      continue;
+    }
+    remaining.push(tok);
+  }
+  return { provider, model, imageModel, remaining };
+}
 
 function loadStoryboard(storyboardPath) {
   let candidates = [
@@ -97,10 +135,14 @@ Lệnh điều phối:
   ./videogen explainer <transcript.txt | "text"> [--title="..."] [--series="..."] [--ep="..."] [--ratio=16:9|9:16] [--scenes=scenes.js] [--out=storyboard.json]
       Tự động phân tích transcript thành các mệnh đề thị giác (semantic clauses 1.5s–2.5s),
       phân loại chiến lược hình ảnh (LITERAL, METAPHOR, TITLE_CARD, SPLIT_SCREEN, POSE_CHURN),
-      và sinh storyboard hoàn chỉnh với prompt Nano Banana Pro chuẩn mực (0 API credit).
+      và sinh storyboard hoàn chỉnh với prompt Nano Banana 3 chuẩn mực (0 API credit).
 
   ./videogen doctor (hoặc check)
-      Kiểm định sức khỏe hệ thống, bảo mật IP/Gitignore, FFmpeg, và kết nối Chrome CDP.
+      Kiểm định sức khỏe hệ thống, bảo mật IP/Gitignore, FFmpeg, Providers, và kết nối Chrome CDP.
+
+  ./videogen providers
+      Liệt kê các AI Provider đã đăng ký (google-flow, gateway...), năng lực (image/video/llm/ingredients/character_sheet),
+      model mặc định (Nano Banana 3 / Omni 1.2 Flash), và trạng thái sẵn sàng (tuyệt đối không in API key).
 
   ./videogen asset3d <spec.pipe | "pipe expression"> [--out=assets/3d/model.glb] [--preview] [--view=quad] [--force]
       Biên dịch mô hình 3D tham số từ cú pháp Forma-Pipe (forma-3d / sculta-3d) ra file .glb kín nước
@@ -113,15 +155,16 @@ Lệnh điều phối:
       ghép nền backdrop_color & color grade an toàn, tự động biên dịch asset Forma-Pipe).
       Lưu tại renders/<episode>/previz/<shot_id>_previz.mp4 để dùng làm reference_video cho Google Flow.
 
-  ./videogen render <storyboard.json> [shot_01 shot_02...] [--with-previz] [--720p] [--force]
-      Tự động điều khiển Google Flow: cấu hình (hỗ trợ Video -> Thành phần / Ingredients),
-      gắn chip nhân vật & tải lên media reference (video/image) qua CDP, kiểm duyệt Jev, render và tải về renders/.
+  ./videogen render <storyboard.json> [shot_01 shot_02...] [--provider=<name>] [--model=<id>] [--image-model=<id>] [--with-previz] [--720p] [--force]
+      Kết xuất hình ảnh/video qua Unified Provider Registry (mặc định google-flow với Nano Banana 3 / Omni 1.2 Flash,
+      hoặc --provider=gateway / cú pháp <provider>/<model>). Hỗ trợ Video -> Thành phần (Ingredients),
+      gắn chip nhân vật & tải lên media reference (video/image) qua CDP, kiểm duyệt Jev, và lưu vào renders/.
       Cờ --with-previz: tự động chạy 3D Previz trước cho các shot có block "previz".
       Tự động bỏ qua các shot đã tồn tại và đạt kiểm định ffprobe (dùng --force để render lại).
 
-  ./videogen character <storyboard.json> [--force]
+  ./videogen character <storyboard.json> [--force] [--provider=<name>] [--image-model=<id>]
       Tự động tạo bộ tài sản nhân vật (Character Assets) trên tuyến /character của Google Flow
-      từ mảng "characters" trong storyboard bằng Nano Banana Pro (chân dung + cơ thể nếu có).
+      từ mảng "characters" trong storyboard (mặc định Nano Banana 3; tương thích ngược Nano Banana Pro).
       Tự động bỏ qua nhân vật đã tồn tại trùng tên chính xác trong dự án (dùng --force để tạo lại).
 
       ⚠️  QUAN TRỌNG: Trước khi chạy lệnh này, hãy hỏi người dùng chọn chế độ tải:
@@ -163,9 +206,9 @@ Lệnh điều phối:
       Tự động đăng video ngắn 9:16 lên Facebook Reels qua Chrome CDP (0 API cost, không hết hạn token).
       Cờ --draft: Lưu làm bản nháp trên Facebook thay vì đăng ngay.
 
-  ./videogen thumb <storyboard.json> ["custom prompt tùy chọn"]
-      Tự động kích hoạt chế độ tạo ảnh trên Google Flow CDP để sinh 4 ảnh Thumbnail 16:9
-      chuẩn Full HD (1920x1080), tự động đồng bộ sang ổ D: và Windows Downloads.
+  ./videogen thumb <storyboard.json> ["custom prompt tùy chọn"] [--vertical] [--provider=<name>] [--model=<id>] [--image-model=<id>]
+      Tự động sinh ảnh Thumbnail (16:9 hoặc 9:16) qua Unified Provider Registry (mặc định google-flow / Nano Banana 3)
+      chuẩn Full HD (1920x1080 hoặc 1080x1920), tự động đồng bộ sang ổ lưu trữ và Windows Downloads.
 
   ./videogen archive <storyboard.json>
       Sao lưu toàn bộ nguyên liệu (clips, audio, sub, kịch bản) sang ổ D: (File video original)
@@ -220,6 +263,38 @@ async function main() {
         break;
       }
 
+      case 'providers': {
+        const registered = providers.listProviders();
+        const health = await providers.healthCheck();
+        const defaults = {
+          provider: providers.resolveGenerationTarget({}, {}, { modality: 'video' }).provider,
+          imageModel: providers.resolveGenerationTarget({}, {}, { modality: 'image' }).qualifiedModel,
+          videoModel: providers.resolveGenerationTarget({}, {}, { modality: 'video' }).qualifiedModel,
+          llmModel: providers.resolveGenerationTarget({}, {}, { modality: 'llm' }).qualifiedModel
+        };
+        console.log(`\n============================================================`);
+        console.log(`  VIDEOGEN UNIFIED PROVIDER REGISTRY`);
+        console.log(`============================================================`);
+        console.log(`  Defaults (.env > built-in):`);
+        console.log(`    Image : ${defaults.imageModel}`);
+        console.log(`    Video : ${defaults.videoModel}`);
+        console.log(`    LLM   : ${defaults.llmModel}`);
+        console.log(`------------------------------------------------------------`);
+        for (const p of registered) {
+          const h = health[p.id] || { ready: false, status: 'unknown', detail: '' };
+          const caps = Object.entries(p.capabilities)
+            .filter(([, enabled]) => enabled)
+            .map(([k]) => k)
+            .join(', ');
+          const icon = h.ready ? '✓' : (h.status === 'unconfigured' ? 'i' : '!');
+          console.log(`  [${icon}] ${p.id} — ${p.name}`);
+          console.log(`      Capabilities : ${caps || 'none'}`);
+          console.log(`      Status       : ${h.status} (${h.detail})`);
+        }
+        console.log(`============================================================\n`);
+        break;
+      }
+
       case 'explainer': {
         const inputArg = args[1];
         if (!inputArg) {
@@ -271,15 +346,29 @@ async function main() {
 
       case 'character':
       case 'characters': {
-        const sbArg = args[1];
+        const parsedFlags = parseProviderCliFlags(args.slice(1));
+        const sbArg = parsedFlags.remaining.find(a => !a.startsWith('--'));
         if (!sbArg) {
-          console.error('[!] Vui lòng cung cấp đường dẫn storyboard: ./videogen character <storyboard.json> [--force]');
+          console.error('[!] Vui lòng cung cấp đường dẫn storyboard: ./videogen character <storyboard.json> [--force] [--provider=<name>] [--image-model=<id>]');
           process.exit(1);
         }
-        await bridge.ensureBridge();
         const { data: sb } = loadStoryboard(sbArg);
         const force = args.includes('--force');
-        await flow.createCharacterAssets(sb, { force });
+        const charTarget = providers.resolveGenerationTarget({}, sb, {
+          provider: parsedFlags.provider,
+          model: parsedFlags.model,
+          imageModel: parsedFlags.imageModel,
+          modality: 'image'
+        });
+        if (charTarget.provider === 'google-flow') {
+          await bridge.ensureBridge();
+        }
+        await providers.createCharacterAssets(sb, {
+          force,
+          provider: parsedFlags.provider,
+          model: parsedFlags.model,
+          imageModel: parsedFlags.imageModel
+        });
         break;
       }
 
@@ -426,9 +515,11 @@ async function main() {
       }
 
       case 'render': {
-        const sbArg = args[1];
+        const parsedFlags = parseProviderCliFlags(args.slice(1));
+        const nonFlagArgs = parsedFlags.remaining.filter(a => !a.startsWith('--'));
+        const sbArg = nonFlagArgs[0];
         if (!sbArg) {
-          console.error('[!] Vui lòng cung cấp đường dẫn storyboard: ./videogen render <storyboard.json> [shots...] [--with-previz] [--720p] [--force]');
+          console.error('[!] Vui lòng cung cấp đường dẫn storyboard: ./videogen render <storyboard.json> [shots...] [--provider=<name>] [--model=<id>] [--image-model=<id>] [--with-previz] [--720p] [--force]');
           process.exit(1);
         }
         const { path: sbPath, data: sb } = loadStoryboard(sbArg);
@@ -436,7 +527,7 @@ async function main() {
         const is720p = args.includes('--720p');
         const force = args.includes('--force');
         const resolution = is720p ? '720p' : (sb.resolution || (sb.project && sb.project.resolution) || '1080p');
-        const targetShots = args.slice(2).filter(a => !a.startsWith('--'));
+        const targetShots = nonFlagArgs.slice(1);
 
         if (withPreviz) {
           await previz.renderPrevizStoryboard(sb, {
@@ -446,8 +537,24 @@ async function main() {
           });
         }
 
-        await bridge.ensureBridge();
-        await flow.renderStoryboard(sb, { resolution, targetShots, sbPath, force });
+        if (providers.storyboardRequiresBridge(sb, {
+          targetShots,
+          provider: parsedFlags.provider,
+          model: parsedFlags.model,
+          imageModel: parsedFlags.imageModel,
+          skipCharacters: true
+        })) {
+          await bridge.ensureBridge();
+        }
+        await providers.renderStoryboard(sb, {
+          resolution,
+          targetShots,
+          sbPath,
+          force,
+          provider: parsedFlags.provider,
+          model: parsedFlags.model,
+          imageModel: parsedFlags.imageModel
+        });
         break;
       }
 
@@ -684,16 +791,18 @@ async function main() {
 
       case 'thumb':
       case 'thumbnail': {
+        const parsedFlags = parseProviderCliFlags(args.slice(1));
         const isVertical = args.includes('--vertical') || args.includes('-v') || args.includes('--shorts') || args.includes('9:16');
-        const filteredArgs = args.filter(a => !['--vertical', '-v', '--shorts', '9:16'].includes(a));
-        const target = filteredArgs[1];
+        const countFlag = args.find(a => a.startsWith('--count='));
+        const count = countFlag ? Math.max(1, parseInt(countFlag.split('=')[1], 10) || 4) : 4;
+        const filteredArgs = parsedFlags.remaining.filter(a => !['--vertical', '-v', '--shorts', '9:16'].includes(a) && !a.startsWith('--count='));
+        const target = filteredArgs[0];
         if (!target) {
           console.error('[!] Vui lòng cung cấp storyboard hoặc câu prompt:');
-          console.error('    ./videogen thumb storyboards/my_series_ep01.json [--vertical]');
-          console.error('    ./videogen thumb "Anime key visual..." [--vertical]');
+          console.error('    ./videogen thumb storyboards/my_series_ep01.json [--vertical] [--provider=<name>] [--image-model=<id>]');
+          console.error('    ./videogen thumb "Anime key visual..." [--vertical] [--provider=<name>] [--image-model=<id>]');
           process.exit(1);
         }
-        await bridge.ensureBridge();
 
         let sb = null;
         let customPrompt = null;
@@ -702,16 +811,30 @@ async function main() {
         if (potentialJson) {
           const res = loadStoryboard(target);
           sb = res.data;
-          customPrompt = filteredArgs.slice(2).join(' ') || null;
+          customPrompt = filteredArgs.slice(1).join(' ') || null;
         } else {
-          customPrompt = filteredArgs.slice(1).join(' ');
+          customPrompt = filteredArgs.join(' ');
         }
 
-        console.log(`=== BẮT ĐẦU TẠO 4 THUMBNAIL (${isVertical ? '9:16 VERTICAL' : '16:9 WIDESCREEN'}) BẰNG NANO BANANA PRO ===`);
+        const thumbTarget = providers.resolveGenerationTarget({}, sb || {}, {
+          provider: parsedFlags.provider,
+          model: parsedFlags.model,
+          imageModel: parsedFlags.imageModel,
+          modality: 'image'
+        });
+        if (thumbTarget.provider === 'google-flow') {
+          await bridge.ensureBridge();
+        }
+
+        console.log(`=== BẮT ĐẦU TẠO ${count} THUMBNAIL (${isVertical ? '9:16 VERTICAL' : '16:9 WIDESCREEN'}) QUA ${thumbTarget.qualifiedModel} ===`);
         await thumbnail.generateThumbnails({
           storyboard: sb,
           prompt: customPrompt,
-          isVertical
+          isVertical,
+          count,
+          provider: parsedFlags.provider,
+          model: parsedFlags.model,
+          imageModel: parsedFlags.imageModel
         });
         break;
       }
@@ -835,9 +958,10 @@ async function main() {
       }
 
       case 'run': {
-        const sbArg = args[1];
+        const parsedFlags = parseProviderCliFlags(args.slice(1));
+        const sbArg = parsedFlags.remaining.find(a => !a.startsWith('--'));
         if (!sbArg) {
-          console.error('[!] Vui lòng cung cấp đường dẫn storyboard: ./videogen run <storyboard.json> [--720p] [--draft] [--no-upload] [--skip-render] [--skip-voice]');
+          console.error('[!] Vui lòng cung cấp đường dẫn storyboard: ./videogen run <storyboard.json> [--provider=<name>] [--model=<id>] [--image-model=<id>] [--720p] [--draft] [--no-upload] [--skip-render] [--skip-voice]');
           process.exit(1);
         }
 
@@ -856,13 +980,20 @@ async function main() {
         const channelArg = args.find(a => a.startsWith('--channel='));
         const channel = channelArg ? channelArg.split('=')[1] : null;
 
+        let loadedSb = null;
         let isSilentCinema = false;
         try {
-          isSilentCinema = compositor.isSilentCinemaStoryboard(loadStoryboard(sbArg).data);
+          loadedSb = loadStoryboard(sbArg).data;
+          isSilentCinema = compositor.isSilentCinemaStoryboard(loadedSb);
         } catch {}
         const effectiveSkipVoice = skipVoice || isSilentCinema;
+        const renderNeedsBridge = !skipRender && (!loadedSb || providers.storyboardRequiresBridge(loadedSb, {
+          provider: parsedFlags.provider,
+          model: parsedFlags.model,
+          imageModel: parsedFlags.imageModel
+        }));
 
-        if (!skipRender || !effectiveSkipVoice || !noUpload) {
+        if (renderNeedsBridge || !effectiveSkipVoice || !noUpload) {
           await bridge.ensureBridge();
         }
 
@@ -875,7 +1006,10 @@ async function main() {
           resolution,
           force,
           targetPlatform,
-          channel
+          channel,
+          provider: parsedFlags.provider,
+          model: parsedFlags.model,
+          imageModel: parsedFlags.imageModel
         });
 
         if (!runReport.publicationSuccess) {
@@ -886,6 +1020,7 @@ async function main() {
       }
 
       case 'loop': {
+        const parsedFlags = parseProviderCliFlags(args.slice(1));
         const isDraft = args.includes('--draft');
         const isPublic = args.includes('--public');
         const visArg = args.find(a => a.startsWith('--visibility='));
@@ -902,19 +1037,26 @@ async function main() {
         const channel = channelArg ? channelArg.split('=')[1] : null;
 
         // Storyboard paths are non-flag arguments after 'loop'
-        const sbArgs = args.slice(1).filter(a => !a.startsWith('--'));
+        const sbArgs = parsedFlags.remaining.filter(a => !a.startsWith('--'));
 
         let allSilentCinema = false;
+        let renderNeedsBridge = !skipRender;
         if (sbArgs.length > 0) {
           try {
-            allSilentCinema = sbArgs.every(p => compositor.isSilentCinemaStoryboard(loadStoryboard(p).data));
+            const loadedList = sbArgs.map(p => loadStoryboard(p).data);
+            allSilentCinema = loadedList.every(data => compositor.isSilentCinemaStoryboard(data));
+            renderNeedsBridge = !skipRender && loadedList.some(data => providers.storyboardRequiresBridge(data, {
+              provider: parsedFlags.provider,
+              model: parsedFlags.model,
+              imageModel: parsedFlags.imageModel
+            }));
           } catch {
             allSilentCinema = false;
           }
         }
         const effectiveSkipVoice = skipVoice || allSilentCinema;
 
-        if (!skipRender || !effectiveSkipVoice || !noUpload) {
+        if (renderNeedsBridge || !effectiveSkipVoice || !noUpload) {
           await bridge.ensureBridge();
         }
 
@@ -927,7 +1069,10 @@ async function main() {
           resolution,
           force,
           targetPlatform,
-          channel
+          channel,
+          provider: parsedFlags.provider,
+          model: parsedFlags.model,
+          imageModel: parsedFlags.imageModel
         });
 
         if (!loopReport.success) {

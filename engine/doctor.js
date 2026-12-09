@@ -142,6 +142,9 @@ async function runDoctor() {
   // 9. Optional 3D Base Reference Engine Capabilities (Blender + Forma — never fails allOk)
   checkOptional3DCapabilities();
 
+  // 9b. Optional Unified Provider Registry Diagnostics (google-flow CDP + gateway env — never fails allOk when gateway is unconfigured)
+  await checkOptionalProviders();
+
   // 10. Open-Source IP Security & Gitignore Hygiene
   const secOk = await runSecurityChecks(config.PROJECT_DIR);
   if (!secOk) {
@@ -171,16 +174,21 @@ function buildLeakPatterns(projectDir = config.PROJECT_DIR) {
     {
       name: 'YouTube Channel ID',
       regex: /(?:^|[^a-zA-Z0-9_-])UC[a-zA-Z0-9_-]{22}(?:$|[^a-zA-Z0-9_-])/i
+    },
+    {
+      name: 'Gateway / AI Provider API Key Pattern',
+      regex: /\b(?:sk-proj-[a-zA-Z0-9_-]{20,}|sk-or-v1-[a-f0-9]{32,}|vck_[a-zA-Z0-9]{20,})\b/
     }
   ];
 
   const customTokens = new Set();
+  const isPlaceholderToken = (tok) => /^YOUR_[A-Z0-9_]+$/i.test(tok) || /^your[-_]/i.test(tok);
   const addTokensFromRaw = (raw) => {
     if (!raw || typeof raw !== 'string') return;
     const cleaned = raw.trim().replace(/^['"]|['"]$/g, '');
     for (const part of cleaned.split(/[|,]/)) {
       const tok = part.trim();
-      if (tok && tok.length >= 3 && tok !== 'YOUR_YOUTUBE_CHANNEL_ID') {
+      if (tok && tok.length >= 3 && !isPlaceholderToken(tok)) {
         customTokens.add(tok);
       }
     }
@@ -190,6 +198,8 @@ function buildLeakPatterns(projectDir = config.PROJECT_DIR) {
   addTokensFromRaw(process.env.PRIVATE_BLOCKLIST);
   addTokensFromRaw(process.env.LEAK_BLOCKLIST);
   addTokensFromRaw(process.env.YOUTUBE_CHANNEL_ID);
+  addTokensFromRaw(process.env.VIDEOGEN_GATEWAY_API_KEY);
+  addTokensFromRaw(process.env.TYPESAFE_API_KEY);
 
   // Also parse local .env directly if present in projectDir
   const envFile = path.join(projectDir, '.env');
@@ -197,7 +207,7 @@ function buildLeakPatterns(projectDir = config.PROJECT_DIR) {
     try {
       const lines = fs.readFileSync(envFile, 'utf8').split(/\r?\n/);
       for (const line of lines) {
-        const m = line.match(/^(ZERO_LEAK_BLOCKLIST|PRIVATE_BLOCKLIST|LEAK_BLOCKLIST|YOUTUBE_CHANNEL_ID|YOUTUBE_CHANNELS_JSON)=(.*)$/);
+        const m = line.match(/^(ZERO_LEAK_BLOCKLIST|PRIVATE_BLOCKLIST|LEAK_BLOCKLIST|YOUTUBE_CHANNEL_ID|YOUTUBE_CHANNELS_JSON|VIDEOGEN_GATEWAY_API_KEY|TYPESAFE_API_KEY)=(.*)$/);
         if (!m) continue;
         const key = m[1];
         const val = m[2].trim().replace(/^['"]|['"]$/g, '');
@@ -370,11 +380,40 @@ function checkOptional3DCapabilities(options = {}) {
   return { blender, forma: formaRunner };
 }
 
+async function checkOptionalProviders(options = {}) {
+  const silent = Boolean(options.silent);
+  const log = silent ? () => {} : (msg) => console.log(msg);
+  let health = {};
+  try {
+    const providers = options.providersModule || require('./providers');
+    health = await providers.healthCheck({ env: options.env || process.env });
+    const flowH = health['google-flow'];
+    if (flowH) {
+      const icon = flowH.ready ? '✓' : '!';
+      log(`  [${icon}] Provider google-flow (CDP): ${flowH.detail}`);
+    }
+    const gwH = health.gateway;
+    if (gwH) {
+      if (gwH.configured && gwH.ready) {
+        log(`  [✓] Provider gateway (HTTP): ${gwH.detail}`);
+      } else if (gwH.configured && !gwH.ready) {
+        log(`  [!] Provider gateway (HTTP): Cấu hình chưa hợp lệ (${gwH.detail})`);
+      } else {
+        log(`  [i] Provider gateway (HTTP): Chưa cấu hình (tùy chọn — đặt VIDEOGEN_GATEWAY_URL trong .env để dùng LiteLLM / Vercel AI Gateway / OpenRouter)`);
+      }
+    }
+  } catch (err) {
+    log(`  [i] Providers check skipped: ${err.message}`);
+  }
+  return health;
+}
+
 module.exports = {
   runDoctor,
   runSecurityChecks,
   buildLeakPatterns,
-  checkOptional3DCapabilities
+  checkOptional3DCapabilities,
+  checkOptionalProviders
 };
 
 
