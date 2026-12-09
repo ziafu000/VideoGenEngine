@@ -86,7 +86,7 @@ async function generateThumbnails({
     storyboard || {},
     {
       provider: cliProvider || undefined,
-      model: cliImageModel || cliModel || undefined,
+      model: cliModel || undefined,
       imageModel: cliImageModel || undefined,
       modality: 'image'
     },

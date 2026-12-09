@@ -1792,6 +1792,9 @@ async function selectFlowModel(cdp, targetModel, options = {}) {
       targetModel || (modality === 'image' ? catalog.DEFAULT_IMAGE_MODEL_ID : catalog.DEFAULT_VIDEO_MODEL_ID),
       { modality, provider: 'google-flow' }
     );
+  if (!modelSpec) {
+    throw new Error(`[Flow Preflight Error] Model "${targetModel}" không tương thích với chế độ ${modality || 'Flow'}.`);
+  }
 
   const triggerSelector = scope === 'overlay'
     ? '.cdk-overlay-pane button[aria-label="Chọn nhóm mô hình"], .cdk-overlay-pane button[aria-label*="model" i], .cdk-overlay-pane .model-select-trigger-content, button[aria-label="Chọn nhóm mô hình"], button[aria-label*="model" i]'
@@ -1875,11 +1878,15 @@ async function selectFlowModel(cdp, targetModel, options = {}) {
     return (btn.innerText || btn.textContent || '').replace(/\\s+/g, ' ').trim();
   })(${JSON.stringify(triggerSelector)})`);
 
-  const verifiedAfter = !afterTrigger || catalog.scoreDomModelMatch(afterTrigger, modelSpec) >= 1;
+  const verifiedAfter = Boolean(afterTrigger) && catalog.scoreDomModelMatch(afterTrigger, modelSpec) >= 1;
+  if (!verifiedAfter) {
+    await cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', windowsVirtualKeyCode: 27, text: '' }).catch(() => {});
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', windowsVirtualKeyCode: 27, text: '' }).catch(() => {});
+  }
   return {
     ok: verifiedAfter,
     alreadySelected: false,
-    selectedLabel: afterTrigger || (safeOptions[matchIdx] && safeOptions[matchIdx].text) || modelSpec.displayName,
+    selectedLabel: afterTrigger || '(empty trigger)',
     discoveredOptions: safeOptions
   };
 }
@@ -1887,12 +1894,12 @@ async function selectFlowModel(cdp, targetModel, options = {}) {
 // Helper: select image model inside /character model selector (default: Nano Banana 3; backward-compatible with Nano Banana Pro)
 async function selectCharacterImageModel(cdp, imageModel = null) {
   const effectiveModel = imageModel || catalog.DEFAULT_IMAGE_MODEL_ID;
-  return await selectFlowModel(cdp, effectiveModel, { modality: 'image', scope: 'page' });
-}
-
-// Backward-compatible alias for legacy callers
-async function selectCharacterModelNanoBananaPro(cdp, imageModel = 'Nano Banana Pro') {
-  return await selectCharacterImageModel(cdp, imageModel);
+  const res = await selectFlowModel(cdp, effectiveModel, { modality: 'image', scope: 'page' });
+  if (!res || !res.ok) {
+    const label = typeof effectiveModel === 'object' ? effectiveModel.displayName : effectiveModel;
+    throw new Error(`[Flow Preflight Error] Không xác nhận được model "${label}" trên /character (giao diện hiển thị: "${(res && res.selectedLabel) || 'trống'}").`);
+  }
+  return res;
 }
 
 async function getCharacterGenerationSnapshot(cdp) {
@@ -1964,7 +1971,7 @@ async function createCharacterAssets(sb, options = {}) {
     sb,
     {
       provider: 'google-flow',
-      model: options.imageModel || options.model || undefined,
+      model: options.model || undefined,
       imageModel: options.imageModel || undefined,
       modality: 'image'
     },
@@ -2166,6 +2173,9 @@ async function ensureFlowSettings({
   const effectiveSpec = (modelSpec && typeof modelSpec === 'object' && modelSpec.domLabels)
     ? modelSpec
     : catalog.resolveModelSpec(model || catalog.DEFAULT_IMAGE_MODEL_ID, { modality: 'image', provider: 'google-flow' });
+  if (!effectiveSpec) {
+    throw new Error(`[Flow Preflight Error] Model "${model}" không tương thích với chế độ tạo ảnh (image) của Google Flow.`);
+  }
   const effectiveModel = effectiveSpec.displayName;
   const cdp = await getFlowClient(existingCdp);
   const settingsKey = `image:${ratio}:${effectiveSpec.id}`;
@@ -2257,7 +2267,14 @@ async function ensureFlowSettings({
     }
 
     // 3. Select exact target image model generically via catalog (fail-fast if absent)
-    await selectFlowModel(cdp, effectiveSpec, { modality: 'image', scope: 'overlay' });
+    const modelSel = await selectFlowModel(cdp, effectiveSpec, { modality: 'image', scope: 'overlay' });
+    if (!modelSel.ok) {
+      await cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', windowsVirtualKeyCode: 27, text: '' }).catch(() => {});
+      await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', windowsVirtualKeyCode: 27, text: '' }).catch(() => {});
+      throw new Error(
+        `[Flow Preflight Error] Đã chọn "${effectiveModel}" nhưng giao diện Flow giữ nguyên model "${modelSel.selectedLabel}".`
+      );
+    }
 
     // 4. Close popover & verify trigger text reflects target model
     await cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', windowsVirtualKeyCode: 27, text: '' });
@@ -2296,6 +2313,10 @@ async function ensureVideoSettings({
   const effectiveSpec = (modelSpec && typeof modelSpec === 'object' && modelSpec.domLabels)
     ? modelSpec
     : catalog.resolveModelSpec(model || catalog.DEFAULT_VIDEO_MODEL_ID, { modality: 'video', provider: 'google-flow' });
+  if (!effectiveSpec) {
+    cdp.close();
+    throw new Error(`[Flow Preflight Error] Model "${model}" không tương thích với chế độ tạo video (video) của Google Flow.`);
+  }
   const effectiveModel = effectiveSpec.displayName;
   const effectiveDuration = duration || (clipDuration ? `${clipDuration} giây` : '10 giây');
   const durationDigits = String(effectiveDuration).match(/\d+/)?.[0] || '10';
@@ -2475,6 +2496,9 @@ async function generateImage({
   const effectiveSpec = (modelSpec && typeof modelSpec === 'object' && modelSpec.domLabels)
     ? modelSpec
     : catalog.resolveModelSpec(model || catalog.DEFAULT_IMAGE_MODEL_ID, { modality: 'image', provider: 'google-flow' });
+  if (!effectiveSpec) {
+    throw new Error(`[Flow Preflight Error] Model "${model}" không tương thích với chế độ tạo ảnh (image) của Google Flow.`);
+  }
   const effectiveModel = effectiveSpec.displayName;
   const cdp = await getFlowClient(existingCdp);
   try {
@@ -2706,6 +2730,9 @@ async function generateVideoShot({
   const effectiveSpec = (modelSpec && typeof modelSpec === 'object' && modelSpec.domLabels)
     ? modelSpec
     : catalog.resolveModelSpec(model || catalog.DEFAULT_VIDEO_MODEL_ID, { modality: 'video', provider: 'google-flow' });
+  if (!effectiveSpec) {
+    throw new Error(`[Flow Preflight Error] Model "${model}" không tương thích với chế độ tạo video (video) của Google Flow.`);
+  }
   const effectiveModel = effectiveSpec.displayName;
   const effectiveDurationLabel = durationLabel || `${clipDuration} giây`;
   const cdp = await getFlowClient(existingCdp);
@@ -2819,166 +2846,14 @@ async function generateVideoShot({
 }
 
 /**
- * Batch render all shots of a storyboard directly on Google Flow with cache checks,
- * model-aware content hashing, MD5 duplicate guards, and shared CDP session reuse.
+ * Backward-compatible wrapper delegating storyboard rendering to the Unified Provider Registry.
  */
 async function renderStoryboard(sb, options = {}) {
-  const {
-    resolution: requestedResolution = null,
-    targetShots = [],
-    sbPath = '',
-    force = false,
-    model: cliModel = null,
-    imageModel: cliImageModel = null
-  } = options;
-
-  const flowCfg = resolveFlowVideoConfig(sb, {
-    resolution: requestedResolution || undefined,
-    model: cliModel || undefined
+  const providers = require('./providers');
+  return await providers.renderStoryboard(sb, {
+    ...options,
+    provider: options.provider || 'google-flow'
   });
-  const resolution = flowCfg.resolution;
-
-  const baseName = sbPath ? path.basename(sbPath, '.json') : 'storyboard';
-  const rawEpisodeName = sb.series_id || (sb.project && sb.project.id ? sb.project.id : '') || sb.project_name || baseName;
-  const episodeName = config.sanitizeIdentifier(rawEpisodeName, 'storyboard');
-  const epRenderDir = path.resolve(config.RENDERS_DIR, episodeName);
-  if (!config.isPathContained(config.RENDERS_DIR, epRenderDir)) {
-    throw new Error(`Đường dẫn thư mục render không an toàn: ${epRenderDir}`);
-  }
-  if (!fs.existsSync(epRenderDir)) fs.mkdirSync(epRenderDir, { recursive: true });
-
-  const isImageMode = catalog.inferModality({}, sb) === 'image';
-  const seenHashes = new Set();
-  const seenVideoHashes = new Set();
-  if (fs.existsSync(epRenderDir)) {
-    const existingFiles = fs.readdirSync(epRenderDir);
-    for (const f of existingFiles) {
-      try {
-        if (f.endsWith('.png')) {
-          const h = crypto.createHash('md5').update(fs.readFileSync(path.join(epRenderDir, f))).digest('hex');
-          seenHashes.add(h);
-        } else if (f.endsWith('.mp4')) {
-          const h = crypto.createHash('md5').update(fs.readFileSync(path.join(epRenderDir, f))).digest('hex');
-          seenVideoHashes.add(h);
-        }
-      } catch {}
-    }
-  }
-
-  const shots = sb.shots || [];
-  const headerModel = isImageMode
-    ? catalog.resolveGenerationTarget({}, sb, { provider: 'google-flow', model: cliImageModel || cliModel || undefined, imageModel: cliImageModel || undefined, modality: 'image' }).model
-    : flowCfg.model;
-  console.log(`=== BẮT ĐẦU RENDER GOOGLE FLOW CHO: ${(sb.project && sb.project.title) || sb.title || episodeName} [${isImageMode ? `${headerModel} (IMAGE)` : `${flowCfg.flowMode ? flowCfg.flowMode.toUpperCase() + ' · ' : ''}${flowCfg.ratio} · ${resolution.toUpperCase()} · ${headerModel}`}] ===`);
-
-  let sharedCdp = null;
-  let projectOpened = false;
-  try {
-    for (let i = 0; i < shots.length; i++) {
-      const s = shots[i];
-      const rawShotId = s.id || `shot_${String(i + 1).padStart(2, '0')}`;
-      const shotId = config.sanitizeIdentifier(rawShotId, `shot_${i + 1}`);
-      if (targetShots.length > 0 && !targetShots.includes(shotId)) continue;
-
-      const target = catalog.resolveGenerationTarget(s, sb, {
-        provider: 'google-flow',
-        model: cliModel || undefined,
-        imageModel: cliImageModel || undefined
-      });
-      const isShotImage = target.modality === 'image';
-      const ext = isShotImage ? '.png' : '.mp4';
-      const outFile = path.join(epRenderDir, `${shotId}${ext}`);
-      const promptText = s.image_prompt || s.flow_prompt || s.prompt || '';
-      const resolvedIngredients = isShotImage
-        ? []
-        : resolveShotIngredients(s, { sb, sbPath, episodeName, shotId });
-      const hasLocalMediaIngredients = resolvedIngredients.some(ing => Boolean(ing.path));
-      const contentHash = computeShotContentHash(s, {
-        isShotImage,
-        resolution,
-        ingredients: resolvedIngredients,
-        provider: 'google-flow',
-        model: target.modelId || target.model
-      });
-      const hashFile = path.join(epRenderDir, `.${shotId}.hash`);
-
-      if (!force) {
-        if (isShotImage) {
-          if (fs.existsSync(outFile) && fs.statSync(outFile).size > 1000 && fs.existsSync(hashFile) && fs.readFileSync(hashFile, 'utf8').trim() === contentHash) {
-            console.log(`[✓] [${i + 1}/${shots.length}] ${shotId}: Đã tồn tại với nội dung & model đồng nhất trong ${episodeName}/, bỏ qua.`);
-            continue;
-          }
-        } else if (fs.existsSync(outFile)) {
-          const cacheDecision = shouldSkipCachedVideo(outFile, hashFile, contentHash, hasLocalMediaIngredients);
-          if (cacheDecision.skip) {
-            const existingProbe = cacheDecision.probe;
-            console.log(`[✓] [${i + 1}/${shots.length}] ${shotId}: Đã tồn tại & đạt kiểm định ffprobe (${existingProbe.width}x${existingProbe.height}, ${existingProbe.duration.toFixed(2)}s), bỏ qua (dùng --force để render lại).`);
-            continue;
-          } else {
-            console.warn(`[!] [${i + 1}/${shots.length}] ${shotId}: Cache vô hiệu (${cacheDecision.reason}), sẽ render lại.`);
-          }
-        }
-      }
-
-      if (!sharedCdp || !sharedCdp.isOpen()) {
-        sharedCdp = await getFlowClient();
-        projectOpened = false;
-      }
-
-      if (!projectOpened && flowCfg.flowProjectUrl) {
-        await openFlowProject(flowCfg.flowProjectUrl, { cdp: sharedCdp });
-        projectOpened = true;
-      }
-
-      console.log(`\n>>> [${i + 1}/${shots.length}] Xử lý ${shotId} [${target.model}]...`);
-      try {
-        if (isShotImage) {
-          console.log(`    [-] [${target.model}] Gửi câu lệnh vẽ ảnh: "${promptText.slice(0, 60)}..."`);
-          await generateImage({
-            prompt: promptText,
-            outputPath: outFile,
-            ratio: s.aspect_ratio || s.ratio || flowCfg.ratio,
-            model: target.model,
-            modelSpec: target.spec,
-            seenHashes,
-            cdp: sharedCdp
-          });
-          try { fs.writeFileSync(hashFile, contentHash, 'utf8'); } catch {}
-          await sleep(3500);
-        } else {
-          const hasTypedIngredients = Boolean(s.reference_video) || (Array.isArray(s.ingredients) && s.ingredients.length > 0);
-          const effectiveFlowMode = s.flow_mode || flowCfg.flowMode || (hasTypedIngredients ? 'ingredients' : null);
-          const shotDuration = Number(s.duration_sec || s.duration_seconds || s.duration || flowCfg.clipDuration) || flowCfg.clipDuration;
-          await generateVideoShot({
-            shotId,
-            prompt: promptText,
-            outputPath: outFile,
-            ratio: s.aspect_ratio || s.ratio || flowCfg.ratio,
-            resolution,
-            clipDuration: shotDuration,
-            durationLabel: `${shotDuration} giây`,
-            flowMode: effectiveFlowMode,
-            model: target.model,
-            modelSpec: target.spec,
-            ingredients: resolvedIngredients,
-            seenVideoHashes,
-            cdp: sharedCdp
-          });
-          try { fs.writeFileSync(hashFile, contentHash, 'utf8'); } catch {}
-        }
-      } catch (err) {
-        console.error(`    [!] Lỗi khi xử lý ${shotId}: ${err.message}`);
-        if (classifyFlowShotError(err.message) === 'insufficient_credits' || String(err.message || '').includes('[Flow Preflight Error]')) {
-          throw err;
-        }
-      }
-    }
-  } finally {
-    if (sharedCdp) {
-      sharedCdp.close(true);
-    }
-  }
-  console.log('\n✓ Hoàn tất lượt render Google Flow!');
 }
 
 // Pure helper: decide whether Flow UI signals (warning button aria-label / credit banner text) mean out of credits
@@ -3042,7 +2917,6 @@ module.exports = {
   downloadLatestDirect,
   selectFlowModel,
   selectCharacterImageModel,
-  selectCharacterModelNanoBananaPro,
   generateImage,
   generateVideoShot,
   ensureFlowSettings,

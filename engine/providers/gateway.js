@@ -20,8 +20,7 @@ const { probeVideoStream } = require('../compositor');
 const DEFAULT_TIMEOUT_MS = 120000;
 const DEFAULT_POLL_INTERVAL_MS = 2000;
 const DEFAULT_MAX_MEDIA_BYTES = 250 * 1024 * 1024; // 250 MB
-
-const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);
+const MAX_REDIRECT_HOPS = 5;
 
 function sleep(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
@@ -31,9 +30,75 @@ function normalizeHost(hostname) {
   return String(hostname || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
 }
 
+function parseIpv6Hextets(rawHost) {
+  const zoneStripped = String(rawHost || '').split('%')[0].toLowerCase();
+  if (net.isIP(zoneStripped) !== 6) return null;
+
+  let addr = zoneStripped;
+  const lastColon = addr.lastIndexOf(':');
+  const tail = lastColon >= 0 ? addr.slice(lastColon + 1) : '';
+  if (tail.includes('.') && net.isIP(tail) === 4) {
+    const octets = tail.split('.').map(n => parseInt(n, 10));
+    const hi = ((octets[0] << 8) | octets[1]).toString(16);
+    const lo = ((octets[2] << 8) | octets[3]).toString(16);
+    addr = `${addr.slice(0, lastColon + 1)}${hi}:${lo}`;
+  }
+
+  const halves = addr.split('::');
+  if (halves.length > 2) return null;
+  const left = halves[0] ? halves[0].split(':').filter(Boolean) : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(':').filter(Boolean) : [];
+  const missing = 8 - (left.length + right.length);
+  if (halves.length === 1 && missing !== 0) return null;
+  if (missing < 0) return null;
+  const groups = halves.length === 2
+    ? [...left, ...Array(missing).fill('0'), ...right]
+    : left;
+  if (groups.length !== 8) return null;
+  return groups.map(g => parseInt(g, 16));
+}
+
+function extractEmbeddedIpv4Parts(hextets) {
+  const isZeroPrefix5 = hextets[0] === 0 && hextets[1] === 0 && hextets[2] === 0 && hextets[3] === 0 && hextets[4] === 0;
+  if (!isZeroPrefix5) return null;
+  const isMapped = hextets[5] === 0xffff;
+  const isCompat = hextets[5] === 0 && !(hextets[6] === 0 && hextets[7] <= 1);
+  if (!isMapped && !isCompat) return null;
+  return [
+    (hextets[6] >> 8) & 0xff,
+    hextets[6] & 0xff,
+    (hextets[7] >> 8) & 0xff,
+    hextets[7] & 0xff
+  ];
+}
+
+function isBlockedIpv4Parts(parts) {
+  const [a, b] = parts;
+  if (a === 0) return true; // 0.0.0.0/8
+  if (a === 10) return true; // 10.0.0.0/8
+  if (a === 169 && b === 254) return true; // link-local / cloud metadata 169.254.169.254
+  if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12
+  if (a === 192 && b === 168) return true; // 192.168.0.0/16
+  if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
+  return false;
+}
+
 function isLoopbackHost(hostname) {
   const h = normalizeHost(hostname);
-  return h === 'localhost' || h === '::1' || h === '127.0.0.1' || h.startsWith('127.');
+  if (h === 'localhost' || h.endsWith('.localhost')) return true;
+  if (net.isIP(h) === 4) {
+    return h.startsWith('127.');
+  }
+  const hextets = parseIpv6Hextets(h);
+  if (hextets) {
+    const isIpv6Loopback = hextets[0] === 0 && hextets[1] === 0 && hextets[2] === 0 &&
+      hextets[3] === 0 && hextets[4] === 0 && hextets[5] === 0 &&
+      hextets[6] === 0 && hextets[7] === 1;
+    if (isIpv6Loopback) return true;
+    const embedded = extractEmbeddedIpv4Parts(hextets);
+    if (embedded && embedded[0] === 127) return true;
+  }
+  return false;
 }
 
 function isBlockedPrivateOrMetadataIp(hostname) {
@@ -41,21 +106,18 @@ function isBlockedPrivateOrMetadataIp(hostname) {
   const ipVer = net.isIP(h);
   if (ipVer === 4) {
     const parts = h.split('.').map(n => parseInt(n, 10));
-    const [a, b] = parts;
-    if (a === 0) return true; // 0.0.0.0/8
-    if (a === 10) return true; // 10.0.0.0/8
-    if (a === 169 && b === 254) return true; // link-local / cloud metadata 169.254.169.254
-    if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12
-    if (a === 192 && b === 168) return true; // 192.168.0.0/16
-    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
-    return false;
+    return isBlockedIpv4Parts(parts);
   }
   if (ipVer === 6) {
-    if (h === '::' || h.startsWith('fe80:') || h.startsWith('fc') || h.startsWith('fd')) {
-      return true;
-    }
-    if (h.startsWith('::ffff:')) {
-      return isBlockedPrivateOrMetadataIp(h.slice('::ffff:'.length));
+    const hextets = parseIpv6Hextets(h);
+    if (!hextets) return true;
+    if (hextets.every(x => x === 0)) return true; // :: unspecified
+    if ((hextets[0] & 0xffc0) === 0xfe80) return true; // fe80::/10 link-local (fe80-febf)
+    if ((hextets[0] & 0xfe00) === 0xfc00) return true; // fc00::/7 unique local (fc00-fdff)
+    if ((hextets[0] & 0xff00) === 0xff00) return true; // ff00::/8 multicast
+    const embedded = extractEmbeddedIpv4Parts(hextets);
+    if (embedded) {
+      return isBlockedIpv4Parts(embedded);
     }
   }
   return false;
@@ -130,6 +192,9 @@ function validateMediaDownloadUrl(rawUrl, gatewayBaseUrl = null) {
       throw new Error(`Từ chối tải media qua HTTP không an toàn: "${parsed.origin}" (chỉ cho phép https:// hoặc cùng loopback gateway).`);
     }
   } else if (proto === 'https:') {
+    if (loopback && !matchesGatewayOrigin) {
+      throw new Error(`Từ chối tải media từ địa chỉ loopback khác origin (chống SSRF): "${parsed.origin}"`);
+    }
     if (!loopback && isBlockedPrivateOrMetadataIp(host)) {
       throw new Error(`Từ chối tải media từ địa chỉ IP nội bộ/metadata (chống SSRF): "${parsed.hostname}"`);
     }
@@ -202,15 +267,83 @@ function joinGatewayPath(baseUrl, relPath) {
   return `${cleanBase}${cleanRel}`;
 }
 
-async function gatewayJsonFetch(url, { method = 'GET', headers = {}, body = undefined, timeoutMs = DEFAULT_TIMEOUT_MS, apiKey = '' } = {}) {
+async function fetchWithValidatedRedirects(initialUrl, {
+  method = 'GET',
+  headers = {},
+  body = undefined,
+  signal = undefined,
+  gatewayBaseUrl = null,
+  allowedAuthOrigin = null,
+  maxRedirects = MAX_REDIRECT_HOPS
+} = {}) {
+  let currentUrl = initialUrl;
+  let currentMethod = method;
+  let currentBody = body;
+  const currentHeaders = { ...headers };
+
+  for (let hop = 0; hop <= maxRedirects; hop++) {
+    const reqHeaders = { ...currentHeaders };
+    const currentOrigin = new URL(currentUrl).origin;
+    if (!allowedAuthOrigin || currentOrigin !== allowedAuthOrigin) {
+      for (const k of Object.keys(reqHeaders)) {
+        if (k.toLowerCase() === 'authorization') {
+          delete reqHeaders[k];
+        }
+      }
+    }
+
+    const res = await fetch(currentUrl, {
+      method: currentMethod,
+      headers: reqHeaders,
+      body: currentBody,
+      redirect: 'manual',
+      signal
+    });
+
+    if (![301, 302, 303, 307, 308].includes(res.status)) {
+      return res;
+    }
+
+    const location = res.headers.get('location');
+    if (res.body && typeof res.body.cancel === 'function') {
+      await res.body.cancel().catch(() => {});
+    }
+    if (!location) {
+      return res;
+    }
+    if (hop === maxRedirects) {
+      throw new Error(`Quá nhiều lượt chuyển hướng (redirect > ${maxRedirects}) từ gateway.`);
+    }
+
+    const nextUrl = new URL(location, currentUrl).toString();
+    currentUrl = validateMediaDownloadUrl(nextUrl, gatewayBaseUrl);
+
+    if (res.status === 303 || ((res.status === 301 || res.status === 302) && currentMethod === 'POST')) {
+      currentMethod = 'GET';
+      currentBody = undefined;
+      for (const k of Object.keys(currentHeaders)) {
+        if (k.toLowerCase() === 'content-type') {
+          delete currentHeaders[k];
+        }
+      }
+    }
+  }
+
+  throw new Error(`Quá nhiều lượt chuyển hướng (redirect > ${maxRedirects}) từ gateway.`);
+}
+
+async function gatewayJsonFetch(url, { method = 'GET', headers = {}, body = undefined, timeoutMs = DEFAULT_TIMEOUT_MS, apiKey = '', gatewayBaseUrl = null } = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const res = await fetch(url, {
+    const originBase = gatewayBaseUrl || new URL(url).origin;
+    const res = await fetchWithValidatedRedirects(url, {
       method,
       headers,
       body: body !== undefined ? JSON.stringify(body) : undefined,
-      signal: controller.signal
+      signal: controller.signal,
+      gatewayBaseUrl: originBase,
+      allowedAuthOrigin: new URL(originBase).origin
     });
 
     const rawText = await res.text();
@@ -224,7 +357,10 @@ async function gatewayJsonFetch(url, { method = 'GET', headers = {}, body = unde
     if (!res.ok) {
       const errDetail = (parsed && (parsed.error?.message || parsed.error || parsed.message)) || rawText.slice(0, 300) || res.statusText;
       const safeDetail = redactSecret(typeof errDetail === 'string' ? errDetail : JSON.stringify(errDetail), apiKey);
-      throw new Error(`Gateway HTTP ${res.status}: ${safeDetail}`);
+      const httpErr = new Error(`Gateway HTTP ${res.status}: ${safeDetail}`);
+      httpErr.statusCode = res.status;
+      if (res.status === 401 || res.status === 403) httpErr.fatal = true;
+      throw httpErr;
     }
 
     if (parsed === null) {
@@ -235,7 +371,10 @@ async function gatewayJsonFetch(url, { method = 'GET', headers = {}, body = unde
     if (err && err.name === 'AbortError') {
       throw new Error(`Gateway request timeout sau ${timeoutMs}ms`);
     }
-    throw new Error(redactSecret(err && err.message ? err.message : String(err), apiKey));
+    const wrapped = new Error(redactSecret(err && err.message ? err.message : String(err), apiKey));
+    if (err && err.statusCode) wrapped.statusCode = err.statusCode;
+    if (err && err.fatal) wrapped.fatal = true;
+    throw wrapped;
   } finally {
     clearTimeout(timer);
   }
@@ -246,24 +385,20 @@ async function downloadMediaBuffer(mediaUrl, { gatewayBaseUrl, apiKey, timeoutMs
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const sendAuth = (() => {
+    let allowedAuthOrigin = null;
+    if (apiKey && gatewayBaseUrl) {
       try {
-        return Boolean(apiKey && gatewayBaseUrl && new URL(safeUrl).origin === new URL(gatewayBaseUrl).origin);
-      } catch {
-        return false;
-      }
-    })();
-
-    const res = await fetch(safeUrl, {
-      method: 'GET',
-      headers: sendAuth ? { Authorization: `Bearer ${apiKey}` } : {},
-      redirect: 'follow',
-      signal: controller.signal
-    });
-
-    if (res.url && res.url !== safeUrl) {
-      validateMediaDownloadUrl(res.url, gatewayBaseUrl);
+        allowedAuthOrigin = new URL(gatewayBaseUrl).origin;
+      } catch {}
     }
+
+    const res = await fetchWithValidatedRedirects(safeUrl, {
+      method: 'GET',
+      headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : {},
+      signal: controller.signal,
+      gatewayBaseUrl,
+      allowedAuthOrigin
+    });
 
     if (!res.ok) {
       throw new Error(`Không thể tải media từ gateway (HTTP ${res.status})`);
@@ -366,7 +501,8 @@ async function generateImage(options = {}) {
     headers: buildHeaders(cfg.apiKey, { 'Content-Type': 'application/json' }),
     body: payload,
     timeoutMs: cfg.timeoutMs,
-    apiKey: cfg.apiKey
+    apiKey: cfg.apiKey,
+    gatewayBaseUrl: baseUrl
   });
 
   const first = (Array.isArray(data.data) && data.data[0]) || data;
@@ -467,7 +603,8 @@ async function generateVideo(options = {}) {
     headers: buildHeaders(cfg.apiKey, { 'Content-Type': 'application/json' }),
     body: submitPayload,
     timeoutMs: cfg.timeoutMs,
-    apiKey: cfg.apiKey
+    apiKey: cfg.apiKey,
+    gatewayBaseUrl: baseUrl
   });
 
   let finalState = submitRes;
@@ -487,6 +624,7 @@ async function generateVideo(options = {}) {
 
     const statusUrl = buildVideoStatusUrl(baseUrl, cfg.videoStatusPath, jobId);
     const deadline = Date.now() + cfg.timeoutMs;
+    let reachedTerminalComplete = false;
 
     while (Date.now() < deadline) {
       await sleep(cfg.pollIntervalMs);
@@ -494,7 +632,8 @@ async function generateVideo(options = {}) {
         method: 'GET',
         headers: buildHeaders(cfg.apiKey),
         timeoutMs: Math.min(cfg.timeoutMs, 30000),
-        apiKey: cfg.apiKey
+        apiKey: cfg.apiKey,
+        gatewayBaseUrl: baseUrl
       });
 
       const pollStatus = String(pollRes.status || '').toLowerCase();
@@ -504,13 +643,21 @@ async function generateVideo(options = {}) {
       }
 
       artifact = extractVideoArtifact(pollRes);
-      if (artifact.url || artifact.b64 || ['completed', 'succeeded', 'done', 'ready'].includes(pollStatus)) {
+      if (artifact.url || artifact.b64) {
         finalState = pollRes;
+        break;
+      }
+      if (['completed', 'succeeded', 'done', 'ready'].includes(pollStatus)) {
+        finalState = pollRes;
+        reachedTerminalComplete = true;
         break;
       }
     }
 
     if (!artifact.url && !artifact.b64) {
+      if (reachedTerminalComplete) {
+        throw new Error(`Gateway video job ${jobId} hoàn tất (${finalState.status}) nhưng không trả về URL hoặc b64_json video.`);
+      }
       throw new Error(`Timeout sau ${cfg.timeoutMs}ms khi chờ gateway video job ${jobId} hoàn tất.`);
     }
   }
@@ -644,7 +791,8 @@ async function generateText(options = {}) {
     headers: buildHeaders(cfg.apiKey, { 'Content-Type': 'application/json' }),
     body: payload,
     timeoutMs: cfg.timeoutMs,
-    apiKey: cfg.apiKey
+    apiKey: cfg.apiKey,
+    gatewayBaseUrl: baseUrl
   });
 
   const choice = Array.isArray(data.choices) ? data.choices[0] : null;
@@ -703,6 +851,23 @@ async function healthCheck(options = {}) {
   }
 }
 
+function validateRequest(options = {}) {
+  const cfg = getGatewayConfig(options);
+  try {
+    validateGatewayUrl(cfg.rawUrl);
+  } catch (err) {
+    const configErr = new Error(`[Provider Config Error] ${redactSecret(err.message, cfg.apiKey)}`);
+    configErr.fatal = true;
+    throw configErr;
+  }
+  if (options.modality === 'video' && (!options.model || typeof options.model !== 'string')) {
+    const modelErr = new Error('[Provider Config Error] gateway.generateVideo yêu cầu chỉ định model (qua --model, storyboard, hoặc VIDEOGEN_DEFAULT_VIDEO_MODEL).');
+    modelErr.fatal = true;
+    throw modelErr;
+  }
+  return true;
+}
+
 const gatewayProvider = {
   id: 'gateway',
   name: 'HTTP AI Gateway (OpenAI / LiteLLM / Vercel AI Gateway)',
@@ -715,12 +880,12 @@ const gatewayProvider = {
   },
   validateGatewayUrl,
   validateMediaDownloadUrl,
+  validateRequest,
   redactSecret,
   getGatewayConfig,
   generateImage,
   generateVideo,
   generateText,
-  generateVision: generateText,
   healthCheck
 };
 

@@ -251,7 +251,7 @@ async function createCharacterAssets(sb, options = {}) {
     sb || {},
     {
       provider: options.provider,
-      model: options.imageModel || options.model,
+      model: options.model,
       imageModel: options.imageModel,
       modality: 'image'
     },
@@ -288,7 +288,13 @@ function storyboardRequiresBridge(sb = {}, options = {}) {
   };
 
   if (Array.isArray(sb && sb.characters) && sb.characters.length > 0 && !options.skipCharacters) {
-    const charTarget = catalog.resolveGenerationTarget({}, sb, { ...cliOpts, modality: 'image' }, env, { knownProviders: getKnownProviderIds() });
+    const charTarget = catalog.resolveGenerationTarget(
+      {},
+      sb,
+      { provider: options.provider, imageModel: options.imageModel, modality: 'image' },
+      env,
+      { knownProviders: getKnownProviderIds() }
+    );
     if (charTarget.provider === 'google-flow') return true;
   }
 
@@ -370,6 +376,14 @@ async function renderStoryboard(sb, options = {}) {
       },
       `shot "${shotId}"`
     );
+
+    if (typeof provider.validateRequest === 'function') {
+      provider.validateRequest({
+        modality: target.modality,
+        model: target.model,
+        env
+      });
+    }
 
     const ext = isShotImage ? '.png' : '.mp4';
     const outFile = path.join(epRenderDir, `${shotId}${ext}`);
@@ -514,9 +528,17 @@ async function renderStoryboard(sb, options = {}) {
           results.push({ shotId, status: 'rendered', file: outFile, provider: target.provider, model: target.model, meta: vidRes });
         }
       } catch (err) {
-        console.error(`    [!] Lỗi khi xử lý ${shotId} [${target.qualifiedModel}]: ${err.message}`);
-        results.push({ shotId, status: 'failed', error: err.message, provider: target.provider, model: target.model });
-        if (flow.classifyFlowShotError(err.message) === 'insufficient_credits' || err.message.includes('[Flow Preflight Error]') || err.message.includes('[Provider Capability Error]')) {
+        const msg = String((err && err.message) || err || '');
+        console.error(`    [!] Lỗi khi xử lý ${shotId} [${target.qualifiedModel}]: ${msg}`);
+        results.push({ shotId, status: 'failed', error: msg, provider: target.provider, model: target.model });
+        const isFatal = Boolean(err && (err.fatal || err.statusCode === 401 || err.statusCode === 403)) ||
+          flow.classifyFlowShotError(msg) === 'insufficient_credits' ||
+          msg.includes('[Flow Preflight Error]') ||
+          msg.includes('[Provider Capability Error]') ||
+          msg.includes('[Provider Config Error]') ||
+          msg.includes('VIDEOGEN_GATEWAY_URL') ||
+          /Gateway HTTP (?:401|403)\b/.test(msg);
+        if (isFatal) {
           throw err;
         }
       }
@@ -582,7 +604,6 @@ module.exports = {
   generateImage,
   generateVideo,
   generateText,
-  generateVision: generateText,
   createCharacterAssets,
   renderStoryboard,
   healthCheck

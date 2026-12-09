@@ -20,13 +20,7 @@ const DEFAULT_LLM_PROVIDER = 'gateway';
 
 const PROVIDER_ALIASES = {
   'google-flow': 'google-flow',
-  'google_flow': 'google-flow',
-  'googleflow': 'google-flow',
-  'flow': 'google-flow',
-  'gateway': 'gateway',
-  'http-gateway': 'gateway',
-  'openai-gateway': 'gateway',
-  'litellm': 'gateway'
+  'gateway': 'gateway'
 };
 
 /**
@@ -121,13 +115,35 @@ const MODEL_CATALOG = {
     supportedDurations: [4, 6, 8],
     supportedResolutions: ['720p', '1080p']
   },
+  'veo-3.1-fast': {
+    id: 'veo-3.1-fast',
+    provider: 'google-flow',
+    modality: 'video',
+    displayName: 'Veo 3.1 - Fast',
+    aliases: ['veo-3.1-fast', 'veo 3.1 - fast', 'veo 3.1 fast', 'veo_3_1_fast'],
+    domLabels: ['Veo 3.1 - Fast', 'Veo 3.1 Fast'],
+    triggerLabels: ['Veo 3.1 - Fast', 'Veo 3.1 Fast'],
+    supportedDurations: [4, 6, 8],
+    supportedResolutions: ['720p', '1080p']
+  },
+  'veo-3.1-quality': {
+    id: 'veo-3.1-quality',
+    provider: 'google-flow',
+    modality: 'video',
+    displayName: 'Veo 3.1 - Quality',
+    aliases: ['veo-3.1-quality', 'veo 3.1 - quality', 'veo 3.1 quality', 'veo_3_1_quality'],
+    domLabels: ['Veo 3.1 - Quality', 'Veo 3.1 Quality'],
+    triggerLabels: ['Veo 3.1 - Quality', 'Veo 3.1 Quality'],
+    supportedDurations: [4, 6, 8],
+    supportedResolutions: ['720p', '1080p']
+  },
   'veo-3.1': {
     id: 'veo-3.1',
     provider: 'google-flow',
     modality: 'video',
     displayName: 'Veo 3.1',
     aliases: ['veo-3.1', 'veo 3.1', 'veo_3_1'],
-    domLabels: ['Veo 3.1 - Fast', 'Veo 3.1 - Quality', 'Veo 3.1', 'Veo 3.1 - Lite'],
+    domLabels: ['Veo 3.1'],
     triggerLabels: ['Veo 3.1'],
     supportedDurations: [4, 6, 8],
     supportedResolutions: ['720p', '1080p']
@@ -199,16 +215,26 @@ for (const entry of Object.values(MODEL_CATALOG)) {
   }
 }
 
-function normalizeModelId(raw) {
-  const cleaned = String(raw || '').trim();
+function normalizeModelId(raw, knownProviders = null) {
+  const parsed = parseModelRef(raw, knownProviders);
+  const cleaned = String(parsed.model || '').trim();
   if (!cleaned) return '';
-  // Preserve slash-qualified gateway model IDs (e.g. openai/gpt-image-1, fal-ai/kling-v2)
   if (cleaned.includes('/')) {
     return cleaned;
   }
   const lookup = ALIAS_INDEX.get(normalizeLookupKey(cleaned));
   if (lookup) return lookup.id;
   return cleaned.toLowerCase().replace(/\s+/g, '-');
+}
+
+function findCatalogEntry(rawModel, knownProviders = null) {
+  const parsed = parseModelRef(rawModel, knownProviders);
+  const cleanRaw = parsed.model ? String(parsed.model).trim() : '';
+  if (!cleanRaw) return null;
+  const hit = ALIAS_INDEX.get(normalizeLookupKey(cleanRaw));
+  if (!hit) return null;
+  if (parsed.provider && hit.provider !== parsed.provider) return null;
+  return hit;
 }
 
 /**
@@ -226,6 +252,9 @@ function resolveModelSpec(rawModel, options = {}) {
   const normKey = normalizeLookupKey(cleanRaw);
   const catalogHit = ALIAS_INDEX.get(normKey);
   if (catalogHit && (!effectiveProvider || catalogHit.provider === effectiveProvider)) {
+    if (modality && catalogHit.modality !== modality) {
+      return null;
+    }
     return {
       ...catalogHit,
       domLabels: [...(catalogHit.domLabels || [catalogHit.displayName])],
@@ -236,7 +265,7 @@ function resolveModelSpec(rawModel, options = {}) {
   }
 
   return {
-    id: cleanRaw.includes('/') ? cleanRaw : normalizeModelId(cleanRaw),
+    id: cleanRaw.includes('/') ? cleanRaw : normalizeModelId(cleanRaw, options.knownProviders),
     provider: effectiveProvider,
     modality: modality || null,
     displayName: cleanRaw,
@@ -376,14 +405,18 @@ function inferModality(shot = {}, sb = {}, cliOptions = {}) {
     if (t === 'image' || t === 'video' || t === 'llm') return t;
   }
   const visuals = (sb && sb.visuals) || {};
+  const isImageEngineToken = (val) => {
+    const v = String(val || '').trim().toLowerCase();
+    return v === 'image_mode' || v === 'nano_banana_pro' || v === 'image';
+  };
   const isSbImage = Boolean(
     (sb && sb.render_mode === 'image') ||
     (sb && sb.format === 'minimalist_explainer') ||
-    (sb && sb.engine === 'nano_banana_pro') ||
-    (sb && sb.visual_engine === 'nano_banana_pro') ||
+    isImageEngineToken(sb && sb.engine) ||
+    isImageEngineToken(sb && sb.visual_engine) ||
     visuals.mode === 'image' ||
     visuals.render_mode === 'image' ||
-    visuals.engine === 'nano_banana_pro'
+    isImageEngineToken(visuals.engine)
   );
   if (isSbImage) return 'image';
   if (shot && !shot.flow_prompt && shot.image_prompt) return 'image';
@@ -416,111 +449,143 @@ function resolveGenerationTarget(shot = {}, sb = {}, cliOptions = {}, env = proc
   const sbProject = safeSb.project && typeof safeSb.project === 'object' ? safeSb.project : {};
   const shotVisuals = safeShot.visuals && typeof safeShot.visuals === 'object' ? safeShot.visuals : {};
 
-  // Extract raw model + explicit provider at each of the 4 configurable levels
-  const pickModelForModality = (obj, subObj1 = null, subObj2 = null) => {
-    if (modality === 'image') {
-      return firstNonEmpty(
+  const sbDefaultModality = inferModality({}, safeSb, {});
+
+  const filterModalityCompatible = (rawVal) => {
+    if (!rawVal) return null;
+    const hit = findCatalogEntry(rawVal, knownProviders);
+    if (hit && hit.modality !== modality) return null;
+    return rawVal;
+  };
+
+  const pickModelForModality = (obj, subObj1 = null, subObj2 = null, allowGenericModel = true) => {
+    const specific = modality === 'image'
+      ? firstNonEmpty(
         obj.imageModel, obj.image_model,
         subObj1 && subObj1.image_model,
-        subObj2 && subObj2.image_model,
-        obj.model,
-        subObj1 && subObj1.model,
-        subObj2 && subObj2.model
-      );
-    }
-    if (modality === 'llm') {
-      return firstNonEmpty(
-        obj.llmModel, obj.llm_model,
-        subObj1 && subObj1.llm_model,
-        subObj2 && subObj2.llm_model,
-        obj.model,
-        subObj1 && subObj1.model,
-        subObj2 && subObj2.model
-      );
-    }
-    return firstNonEmpty(
-      obj.videoModel, obj.video_model,
-      subObj1 && subObj1.video_model,
-      subObj2 && subObj2.video_model,
+        subObj2 && subObj2.image_model
+      )
+      : (modality === 'llm'
+        ? firstNonEmpty(
+          obj.llmModel, obj.llm_model,
+          subObj1 && subObj1.llm_model,
+          subObj2 && subObj2.llm_model
+        )
+        : firstNonEmpty(
+          obj.videoModel, obj.video_model,
+          subObj1 && subObj1.video_model,
+          subObj2 && subObj2.video_model
+        ));
+
+    const validSpecific = filterModalityCompatible(specific);
+    if (validSpecific) return validSpecific;
+
+    if (!allowGenericModel) return null;
+
+    const generic = firstNonEmpty(
       obj.model,
       subObj1 && subObj1.model,
       subObj2 && subObj2.model
     );
+    return filterModalityCompatible(generic);
   };
 
   // Level 1: CLI
-  const cliModelRaw = pickModelForModality(safeCli);
-  const cliModelParsed = parseModelRef(cliModelRaw, knownProviders);
+  const cliModelRaw = pickModelForModality(safeCli, null, null, true);
   const cliExplicitProvider = normalizeProviderId(safeCli.provider, knownProviders);
 
   // Level 2: Shot
-  const shotModelRaw = pickModelForModality(safeShot, shotVisuals);
-  const shotModelParsed = parseModelRef(shotModelRaw, knownProviders);
+  const shotModelRaw = pickModelForModality(safeShot, shotVisuals, null, modality !== 'llm');
   const shotExplicitProvider = normalizeProviderId(
-    firstNonEmpty(safeShot.provider, shotVisuals.provider),
+    modality === 'llm'
+      ? firstNonEmpty(safeShot.llm_provider)
+      : firstNonEmpty(safeShot.provider, shotVisuals.provider),
     knownProviders
   );
 
   // Level 3: Storyboard (including legacy `engine: "nano_banana_pro"` backward compatibility)
-  let sbModelRaw = pickModelForModality(safeSb, sbVisuals, sbProject);
+  const allowSbGeneric = modality !== 'llm' && sbDefaultModality === modality;
+  let sbModelRaw = pickModelForModality(safeSb, sbVisuals, sbProject, allowSbGeneric);
   if (!sbModelRaw && modality === 'image') {
     const legacyImageEngine = firstNonEmpty(safeSb.engine, safeSb.visual_engine, sbVisuals.engine);
     if (legacyImageEngine && normalizeLookupKey(legacyImageEngine) === 'nano banana pro') {
       sbModelRaw = 'Nano Banana Pro';
     }
   }
-  const sbModelParsed = parseModelRef(sbModelRaw, knownProviders);
   const sbExplicitProvider = normalizeProviderId(
-    firstNonEmpty(safeSb.provider, sbVisuals.provider, sbProject.provider),
+    modality === 'llm'
+      ? firstNonEmpty(safeSb.llm_provider, safeSb.llm && safeSb.llm.provider)
+      : firstNonEmpty(safeSb.provider, sbVisuals.provider, sbProject.provider),
     knownProviders
   );
 
   // Level 4: Environment
-  const envModelRaw = modality === 'image'
-    ? firstNonEmpty(safeEnv.VIDEOGEN_DEFAULT_IMAGE_MODEL)
-    : (modality === 'llm'
-      ? firstNonEmpty(safeEnv.VIDEOGEN_DEFAULT_LLM_MODEL)
-      : firstNonEmpty(safeEnv.VIDEOGEN_DEFAULT_VIDEO_MODEL));
-  const envModelParsed = parseModelRef(envModelRaw, knownProviders);
+  const envModelRaw = filterModalityCompatible(
+    modality === 'image'
+      ? firstNonEmpty(safeEnv.VIDEOGEN_DEFAULT_IMAGE_MODEL)
+      : (modality === 'llm'
+        ? firstNonEmpty(safeEnv.VIDEOGEN_DEFAULT_LLM_MODEL)
+        : firstNonEmpty(safeEnv.VIDEOGEN_DEFAULT_VIDEO_MODEL))
+  );
   const envExplicitProvider = normalizeProviderId(
     modality === 'llm'
-      ? firstNonEmpty(safeEnv.VIDEOGEN_DEFAULT_LLM_PROVIDER, safeEnv.VIDEOGEN_DEFAULT_PROVIDER)
+      ? firstNonEmpty(safeEnv.VIDEOGEN_DEFAULT_LLM_PROVIDER)
       : firstNonEmpty(safeEnv.VIDEOGEN_DEFAULT_PROVIDER),
     knownProviders
   );
 
+  const buildLevel = (name, explicitProvider, rawModel) => {
+    const parsed = parseModelRef(rawModel, knownProviders);
+    const hit = parsed.model ? findCatalogEntry(rawModel, knownProviders) : null;
+    const validHit = hit && hit.modality === modality ? hit : null;
+    return {
+      name,
+      explicitProvider,
+      parsed,
+      catalogHit: validHit
+    };
+  };
+
   const levels = [
-    { name: 'cli', explicitProvider: cliExplicitProvider, parsed: cliModelParsed },
-    { name: 'shot', explicitProvider: shotExplicitProvider, parsed: shotModelParsed },
-    { name: 'storyboard', explicitProvider: sbExplicitProvider, parsed: sbModelParsed },
-    { name: 'env', explicitProvider: envExplicitProvider, parsed: envModelParsed }
+    buildLevel('cli', cliExplicitProvider, cliModelRaw),
+    buildLevel('shot', shotExplicitProvider, shotModelRaw),
+    buildLevel('storyboard', sbExplicitProvider, sbModelRaw),
+    buildLevel('env', envExplicitProvider, envModelRaw)
   ];
 
-  // Resolve provider: highest level with explicit provider OR embedded `<provider>/` prefix in its model
   let resolvedProvider = null;
   let providerSource = 'default';
-  for (const lvl of levels) {
-    const candidate = lvl.explicitProvider || lvl.parsed.provider;
+  let providerLevelIdx = levels.length;
+  for (let i = 0; i < levels.length; i++) {
+    const lvl = levels[i];
+    const candidate = lvl.explicitProvider || lvl.parsed.provider || (lvl.catalogHit ? lvl.catalogHit.provider : null);
     if (candidate) {
       resolvedProvider = candidate;
       providerSource = lvl.name;
+      providerLevelIdx = i;
       break;
     }
   }
   if (!resolvedProvider) {
     resolvedProvider = modality === 'llm' ? DEFAULT_LLM_PROVIDER : DEFAULT_PROVIDER;
     providerSource = 'default';
+    providerLevelIdx = levels.length;
   }
 
-  // Resolve model: highest level with a model string
   let resolvedModelRaw = null;
   let modelSource = 'default';
-  for (const lvl of levels) {
-    if (lvl.parsed.model) {
-      resolvedModelRaw = lvl.parsed.model;
-      modelSource = lvl.name;
-      break;
+  for (let i = 0; i < levels.length; i++) {
+    const lvl = levels[i];
+    if (!lvl.parsed.model) continue;
+    const levelOwnerProvider = lvl.parsed.provider || lvl.explicitProvider || (lvl.catalogHit ? lvl.catalogHit.provider : null);
+    if (levelOwnerProvider && levelOwnerProvider !== resolvedProvider) {
+      if (i !== providerLevelIdx || (lvl.parsed.provider && lvl.parsed.provider !== resolvedProvider)) {
+        continue;
+      }
     }
+    resolvedModelRaw = lvl.parsed.model;
+    modelSource = lvl.name;
+    break;
   }
 
   // Level 5 default model based on resolved provider & modality

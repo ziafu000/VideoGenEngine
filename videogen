@@ -135,7 +135,7 @@ Lệnh điều phối:
   ./videogen explainer <transcript.txt | "text"> [--title="..."] [--series="..."] [--ep="..."] [--ratio=16:9|9:16] [--scenes=scenes.js] [--out=storyboard.json]
       Tự động phân tích transcript thành các mệnh đề thị giác (semantic clauses 1.5s–2.5s),
       phân loại chiến lược hình ảnh (LITERAL, METAPHOR, TITLE_CARD, SPLIT_SCREEN, POSE_CHURN),
-      và sinh storyboard hoàn chỉnh với prompt Nano Banana Pro chuẩn mực (0 API credit).
+      và sinh storyboard hoàn chỉnh với prompt Nano Banana 3 chuẩn mực (0 API credit).
 
   ./videogen doctor (hoặc check)
       Kiểm định sức khỏe hệ thống, bảo mật IP/Gitignore, FFmpeg, Providers, và kết nối Chrome CDP.
@@ -356,7 +356,7 @@ async function main() {
         const force = args.includes('--force');
         const charTarget = providers.catalog.resolveGenerationTarget({}, sb, {
           provider: parsedFlags.provider,
-          model: parsedFlags.imageModel || parsedFlags.model,
+          model: parsedFlags.model,
           imageModel: parsedFlags.imageModel,
           modality: 'image'
         });
@@ -818,7 +818,7 @@ async function main() {
 
         const thumbTarget = providers.catalog.resolveGenerationTarget({}, sb || {}, {
           provider: parsedFlags.provider,
-          model: parsedFlags.imageModel || parsedFlags.model,
+          model: parsedFlags.model,
           imageModel: parsedFlags.imageModel,
           modality: 'image'
         });

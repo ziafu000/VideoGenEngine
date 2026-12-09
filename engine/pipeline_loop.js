@@ -213,7 +213,7 @@ async function runPipelineForStoryboard(sbPath, options = {}) {
   // 0. OPTIONAL CHARACTER ASSETS CREATION (if storyboard.characters is defined)
   if (!skipRender && !skipCharacters && Array.isArray(sb.characters) && sb.characters.length > 0) {
     console.log(`\n[-] [0/4] Kiểm tra & tạo tài sản nhân vật (${sb.characters.length} nhân vật) qua Unified Provider Registry...`);
-    await providers.createCharacterAssets(sb, { force, provider, model, imageModel });
+    await providers.createCharacterAssets(sb, { force, provider, imageModel });
   }
 
   // 1. RENDER VISUALS VIA UNIFIED PROVIDER REGISTRY (skips valid cached shots unless --force)

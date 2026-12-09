@@ -3,6 +3,7 @@ const fs = require('fs');
 const http = require('http');
 const os = require('os');
 const path = require('path');
+const vm = require('vm');
 const zlib = require('zlib');
 const { execFileSync } = require('child_process');
 
@@ -71,24 +72,209 @@ function createSyntheticMp4Buffer(tmpDir, name = 'mock_gw.mp4', color = 'navy') 
   return fs.readFileSync(out);
 }
 
-class MockFlowDomCdp {
+const FLOW_SLIDER_SECONDS = [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
+
+function splitSelectorChain(selector) {
+  const parts = [];
+  let cur = '';
+  let inBracket = false;
+  for (const ch of selector.trim()) {
+    if (ch === '[') inBracket = true;
+    else if (ch === ']') inBracket = false;
+    if (!inBracket && /\s/.test(ch)) {
+      if (cur) {
+        parts.push(cur);
+        cur = '';
+      }
+    } else {
+      cur += ch;
+    }
+  }
+  if (cur) parts.push(cur);
+  return parts;
+}
+
+function matchesSimpleSelector(el, simple) {
+  let rest = simple.trim();
+  if (!rest) return false;
+  const tagMatch = rest.match(/^([a-zA-Z][a-zA-Z0-9-]*)/);
+  if (tagMatch) {
+    if (el.tagName !== tagMatch[1].toUpperCase()) return false;
+    rest = rest.slice(tagMatch[1].length);
+  }
+  while (rest.length > 0) {
+    if (rest[0] === '.') {
+      const m = rest.match(/^\.([a-zA-Z0-9_-]+)/);
+      if (!m || !el.classes.has(m[1])) return false;
+      rest = rest.slice(m[0].length);
+    } else if (rest[0] === '[') {
+      const m = rest.match(/^\[([a-zA-Z0-9_-]+)(?:(\*?=)"([^"]*)"(?:\s+(i))?)?\]/);
+      if (!m) return false;
+      const [, attrName, op, expected, caseFlag] = m;
+      const actual = el.getAttribute(attrName);
+      if (actual === null || actual === undefined) return false;
+      if (op === '=') {
+        const ok = caseFlag ? actual.toLowerCase() === expected.toLowerCase() : actual === expected;
+        if (!ok) return false;
+      } else if (op === '*=') {
+        const ok = caseFlag ? actual.toLowerCase().includes(expected.toLowerCase()) : actual.includes(expected);
+        if (!ok) return false;
+      }
+      rest = rest.slice(m[0].length);
+    } else {
+      return false;
+    }
+  }
+  return true;
+}
+
+function matchesSelectorChain(el, selector) {
+  const parts = splitSelectorChain(selector);
+  if (parts.length === 0) return false;
+  if (!matchesSimpleSelector(el, parts[parts.length - 1])) return false;
+  let cur = el.parent;
+  for (let i = parts.length - 2; i >= 0; i--) {
+    while (cur && !matchesSimpleSelector(cur, parts[i])) {
+      cur = cur.parent;
+    }
+    if (!cur) return false;
+    cur = cur.parent;
+  }
+  return true;
+}
+
+function matchesSelectorList(el, selectorList) {
+  return String(selectorList || '')
+    .split(',')
+    .some(sel => matchesSelectorChain(el, sel));
+}
+
+class FakeEvent {
+  constructor(type, opts = {}) {
+    this.type = type;
+    this.bubbles = Boolean(opts.bubbles);
+  }
+}
+
+class FakeElement {
+  constructor(tagName, opts = {}) {
+    this.tagName = String(tagName || 'DIV').toUpperCase();
+    this.classes = new Set(opts.classes || []);
+    this.attrs = new Map(Object.entries(opts.attrs || {}));
+    this.innerText = opts.innerText !== undefined ? opts.innerText : '';
+    this.textContent = opts.textContent !== undefined ? opts.textContent : this.innerText;
+    this.disabled = Boolean(opts.disabled);
+    this.parent = null;
+    this.children = [];
+    this.onClick = opts.onClick || null;
+    this.onEvent = opts.onEvent || null;
+    this.scrollTop = 0;
+    this.classList = {
+      contains: (cls) => this.classes.has(cls)
+    };
+  }
+
+  appendChild(child) {
+    child.parent = this;
+    this.children.push(child);
+    return child;
+  }
+
+  getAttribute(name) {
+    return this.attrs.has(name) ? this.attrs.get(name) : null;
+  }
+
+  setAttribute(name, val) {
+    this.attrs.set(name, String(val));
+  }
+
+  closest(selectorList) {
+    let cur = this;
+    while (cur) {
+      if (matchesSelectorList(cur, selectorList)) return cur;
+      cur = cur.parent;
+    }
+    return null;
+  }
+
+  click() {
+    if (this.disabled) return;
+    if (typeof this.onClick === 'function') this.onClick(this);
+  }
+
+  dispatchEvent(ev) {
+    if (typeof this.onEvent === 'function') this.onEvent(ev, this);
+    return true;
+  }
+
+  getBoundingClientRect() {
+    return { x: 100, y: 100, width: 120, height: 36 };
+  }
+
+  querySelectorAll(selectorList) {
+    const out = [];
+    const walk = (node) => {
+      for (const ch of node.children) {
+        if (matchesSelectorList(ch, selectorList)) out.push(ch);
+        walk(ch);
+      }
+    };
+    walk(this);
+    return out;
+  }
+
+  querySelector(selectorList) {
+    return this.querySelectorAll(selectorList)[0] || null;
+  }
+}
+
+class FakeHTMLInputElement extends FakeElement {
+  constructor(opts = {}) {
+    super('INPUT', opts);
+    this.min = opts.min !== undefined ? String(opts.min) : '0';
+    this.max = opts.max !== undefined ? String(opts.max) : '12';
+    this._value = opts.value !== undefined ? String(opts.value) : '7';
+  }
+}
+
+Object.defineProperty(FakeHTMLInputElement.prototype, 'value', {
+  configurable: true,
+  enumerable: true,
+  get() {
+    return this._value;
+  },
+  set(v) {
+    this._value = String(v);
+  }
+});
+
+class FakeFlowDomCdp {
   constructor(state = {}) {
     this.state = {
-      triggerText: state.triggerText || '🍌 Nano Banana Pro crop_16_9 x1',
-      modelTriggerText: state.modelTriggerText || '🍌 Nano Banana Pro arrow_drop_down',
+      mode: state.mode || 'image',
+      ratio: state.ratio || '16:9',
+      resolution: state.resolution || '720p',
+      subMode: state.subMode || 'ingredients',
+      activeModelDisplay: state.activeModelDisplay || 'Nano Banana Pro',
+      emptyModelTriggerAfterClick: Boolean(state.emptyModelTriggerAfterClick),
       dropdownOptions: state.dropdownOptions || [
-        { index: 0, text: '🍌 Nano Banana Pro Sẽ ngừng hoạt động vào ngày 22 thg 12', rawText: '🍌 Nano Banana Pro\nSẽ ngừng hoạt động vào ngày 22 thg 12' },
-        { index: 1, text: '🍌 Nano Banana 2 Lite', rawText: '🍌 Nano Banana 2 Lite' },
-        { index: 2, text: '🍌 Nano Banana 2.1', rawText: '🍌 Nano Banana 2.1' },
-        { index: 3, text: '🍌 Nano Banana 3', rawText: '🍌 Nano Banana 3' }
+        { rawText: '🍌 Nano Banana Pro\nSẽ ngừng hoạt động vào ngày 22 thg 12', selectedDisplay: 'Nano Banana Pro' },
+        { rawText: '🍌 Nano Banana 2 Lite', selectedDisplay: 'Nano Banana 2 Lite' },
+        { rawText: '🍌 Nano Banana 2.1', selectedDisplay: 'Nano Banana 2.1' },
+        { rawText: '🍌 Nano Banana 3', selectedDisplay: 'Nano Banana 3' }
       ],
       hasRatioDropdown: Boolean(state.hasRatioDropdown),
       hasSlider: Boolean(state.hasSlider),
-      sliderValue: state.sliderValue !== undefined ? state.sliderValue : 7,
+      sliderIndex: state.sliderIndex !== undefined ? state.sliderIndex : 7,
+      sliderEvents: [],
+      popoverOpen: Boolean(state.popoverOpen),
+      modelDropdownOpen: false,
+      ratioDropdownOpen: false,
+      popoverOpenedCount: 0,
       dropdownOpenedCount: 0,
       clickedModelIndices: [],
       clickedRatio: null,
-      popoverOpenedCount: 0
+      escapePresses: 0
     };
     this._verifiedFlowSettings = null;
   }
@@ -96,97 +282,190 @@ class MockFlowDomCdp {
   isOpen() { return true; }
   retain() { return this; }
   close() {}
-  async send() { return {}; }
   async clickMouse() {}
 
-  async evaluate(expr) {
-    const s = String(expr || '');
-
-    // Trigger exists check
-    if (s.includes('return !!document.querySelector(\'.settings-trigger-button') || s.includes('clicked_create')) {
-      return true;
+  async send(method, params = {}) {
+    if (method === 'Input.dispatchKeyEvent' && params.type === 'rawKeyDown' && params.windowsVirtualKeyCode === 27) {
+      this.state.escapePresses++;
+      if (this.state.modelDropdownOpen) {
+        this.state.modelDropdownOpen = false;
+      } else if (this.state.ratioDropdownOpen) {
+        this.state.ratioDropdownOpen = false;
+      } else if (this.state.popoverOpen) {
+        this.state.popoverOpen = false;
+      }
     }
+    return {};
+  }
 
-    // Read settings trigger text
-    if (s.includes('b ? b.innerText.replace') && s.includes('.settings-trigger-button')) {
-      return this.state.triggerText;
+  getTriggerText() {
+    const ratioTok = `crop_${this.state.ratio.replace(':', '_')}`;
+    if (this.state.mode === 'video') {
+      const sec = FLOW_SLIDER_SECONDS[this.state.sliderIndex] || 10;
+      return `Video · ${this.state.resolution} · ${sec} giây ${ratioTok} x1`;
     }
+    return `🍌 ${this.state.activeModelDisplay} ${ratioTok} x1`;
+  }
 
-    // Open settings popover
-    if (s.includes('if (open) return true') || s.includes('return { opened: true }')) {
-      this.state.popoverOpenedCount++;
-      return { opened: true };
-    }
+  buildDocument() {
+    const root = new FakeElement('BODY');
+    const st = this.state;
 
-    // Ratio dropdown or radio in image mode
-    if (s.includes('dropdown_opened') && s.includes('tỷ lệ khung hình')) {
-      return this.state.hasRatioDropdown ? { mode: 'dropdown_opened' } : { mode: 'radio_clicked' };
-    }
-    if (s.includes('menuitemradio') && s.includes('targetRatio')) {
-      const m = s.match(/\)\(("[^"]+")\)\s*$/);
-      if (m) this.state.clickedRatio = JSON.parse(m[1]);
-      return true;
-    }
+    const triggerBtn = new FakeElement('BUTTON', {
+      classes: ['settings-trigger-button', 'prompt-settings-trigger'],
+      innerText: this.getTriggerText(),
+      onClick: () => {
+        st.popoverOpen = true;
+        st.popoverOpenedCount++;
+      }
+    });
+    root.appendChild(triggerBtn);
 
-    // Read model selector trigger text (selectFlowModel)
-    if (s.includes('btn.getAttribute(\'aria-label\')') && s.includes('raw.closest(\'button\')')) {
-      return { text: this.state.modelTriggerText, ariaLabel: 'Chọn nhóm mô hình' };
-    }
+    if (st.popoverOpen) {
+      const settingsPane = new FakeElement('DIV', { classes: ['cdk-overlay-pane'] });
 
-    // Click model selector trigger to open dropdown
-    if (s.includes('raw.closest(\'button\')') && s.includes('if (btn) btn.click()')) {
-      this.state.dropdownOpenedCount++;
-      return true;
-    }
+      settingsPane.appendChild(new FakeElement('BUTTON', {
+        attrs: { role: 'radio', 'aria-checked': st.mode === 'image' ? 'true' : 'false' },
+        innerText: 'Hình ảnh',
+        onClick: () => { st.mode = 'image'; }
+      }));
+      settingsPane.appendChild(new FakeElement('BUTTON', {
+        attrs: { role: 'radio', 'aria-checked': st.mode === 'video' ? 'true' : 'false' },
+        innerText: 'Video',
+        onClick: () => { st.mode = 'video'; }
+      }));
+      settingsPane.appendChild(new FakeElement('BUTTON', {
+        attrs: { role: 'radio', 'aria-checked': st.subMode === 'ingredients' ? 'true' : 'false' },
+        innerText: 'Thành phần',
+        onClick: () => { st.subMode = 'ingredients'; }
+      }));
+      settingsPane.appendChild(new FakeElement('BUTTON', {
+        attrs: { role: 'radio', 'aria-checked': st.subMode === 'frames' ? 'true' : 'false' },
+        innerText: 'Khung hình',
+        onClick: () => { st.subMode = 'frames'; }
+      }));
 
-    // Discover dropdown options
-    if (s.includes('targetPane.querySelectorAll(\'button[role="menuitem"]')) {
-      if (s.includes('hit.click()')) {
-        const idxMatch = s.match(/\}\)\((\d+)\)\s*$/);
-        const idx = idxMatch ? parseInt(idxMatch[1], 10) : -1;
-        this.state.clickedModelIndices.push(idx);
-        const opt = this.state.dropdownOptions.find(o => o.index === idx);
-        if (opt) {
-          const clean = catalog.cleanDomModelLabel(opt.rawText || opt.text);
-          this.state.modelTriggerText = `${clean} arrow_drop_down`;
-          if (this.state.triggerText.includes('Video')) {
-            // Video trigger does not show model name
-          } else {
-            const ratioTok = this.state.clickedRatio ? `crop_${this.state.clickedRatio.replace(':', '_')}` : 'crop_16_9';
-            this.state.triggerText = `🍌 ${clean} ${ratioTok} x1`;
-          }
+      if (st.hasRatioDropdown && st.mode === 'image') {
+        settingsPane.appendChild(new FakeElement('BUTTON', {
+          attrs: { 'aria-label': 'Tỷ lệ khung hình' },
+          innerText: `${st.ratio} arrow_drop_down`,
+          onClick: () => { st.ratioDropdownOpen = true; }
+        }));
+      } else {
+        for (const r of ['16:9', '9:16']) {
+          settingsPane.appendChild(new FakeElement('BUTTON', {
+            attrs: { role: 'radio', 'aria-checked': st.ratio === r ? 'true' : 'false' },
+            innerText: r,
+            onClick: () => {
+              st.ratio = r;
+              st.clickedRatio = r;
+            }
+          }));
         }
-        return true;
       }
-      return this.state.dropdownOptions;
-    }
 
-    // Read model trigger text after click
-    if (s.includes('raw.closest(\'button\')') && !s.includes('ariaLabel') && !s.includes('btn.click()')) {
-      return this.state.modelTriggerText;
-    }
+      const modelTriggerText = st.emptyModelTriggerAfterClick && st.clickedModelIndices.length > 0
+        ? ''
+        : `${st.activeModelDisplay} arrow_drop_down`;
+      settingsPane.appendChild(new FakeElement('BUTTON', {
+        attrs: { 'aria-label': 'Chọn nhóm mô hình' },
+        innerText: modelTriggerText,
+        onClick: () => {
+          st.modelDropdownOpen = true;
+          st.dropdownOpenedCount++;
+        }
+      }));
 
-    // Duration range slider
-    if (s.includes('input[type="range"]') && s.includes('secNum - 3')) {
-      if (!this.state.hasSlider) return false;
-      const m = s.match(/\}\)\((\d+)\)\s*$/);
-      if (m) {
-        const sec = parseInt(m[1], 10);
-        this.state.sliderValue = Math.max(0, Math.min(12, sec - 3));
-        this.state.triggerText = this.state.triggerText.replace(/\d+\s*giây/, `${sec} giây`);
+      for (const resLabel of ['720p', '360p']) {
+        settingsPane.appendChild(new FakeElement('BUTTON', {
+          attrs: { role: 'radio', 'aria-checked': st.resolution === resLabel ? 'true' : 'false' },
+          innerText: resLabel,
+          onClick: () => { st.resolution = resLabel; }
+        }));
       }
-      return true;
-    }
 
-    // Radio toggle checks
-    if (s.includes('alreadyChecked')) {
-      if (s.includes('d.label') && this.state.hasSlider) {
-        return null; // Force slider path
+      if (st.hasSlider) {
+        const slider = new FakeHTMLInputElement({
+          attrs: { type: 'range' },
+          min: '0',
+          max: String(FLOW_SLIDER_SECONDS.length - 1),
+          value: String(st.sliderIndex),
+          onEvent: (ev, el) => {
+            st.sliderEvents.push(ev.type);
+            const parsedIdx = Number(el.value);
+            if (Number.isInteger(parsedIdx) && parsedIdx >= 0 && parsedIdx < FLOW_SLIDER_SECONDS.length) {
+              st.sliderIndex = parsedIdx;
+            }
+          }
+        });
+        settingsPane.appendChild(slider);
       }
-      return { clicked: true };
+
+      settingsPane.appendChild(new FakeElement('BUTTON', {
+        attrs: { role: 'radio', 'aria-checked': 'true' },
+        innerText: 'x1'
+      }));
+
+      root.appendChild(settingsPane);
     }
 
-    return true;
+    if (st.ratioDropdownOpen) {
+      const ratioPane = new FakeElement('DIV', { classes: ['cdk-overlay-pane'] });
+      for (const r of ['16:9', '9:16', '1:1']) {
+        ratioPane.appendChild(new FakeElement('BUTTON', {
+          attrs: { role: 'menuitemradio' },
+          innerText: `${r} aspect`,
+          onClick: () => {
+            st.ratio = r;
+            st.clickedRatio = r;
+            st.ratioDropdownOpen = false;
+          }
+        }));
+      }
+      root.appendChild(ratioPane);
+    }
+
+    if (st.modelDropdownOpen) {
+      const menuPane = new FakeElement('DIV', { classes: ['cdk-overlay-pane'] });
+      st.dropdownOptions.forEach((opt, idx) => {
+        menuPane.appendChild(new FakeElement('BUTTON', {
+          attrs: {
+            role: 'menuitem',
+            ...(opt.disabled ? { 'aria-disabled': 'true' } : {})
+          },
+          disabled: Boolean(opt.disabled),
+          innerText: opt.rawText,
+          onClick: () => {
+            st.clickedModelIndices.push(idx);
+            if (!opt.keepStale) {
+              st.activeModelDisplay = opt.selectedDisplay;
+              st.modelDropdownOpen = false;
+            }
+          }
+        }));
+      });
+      root.appendChild(menuPane);
+    }
+
+    return root;
+  }
+
+  async evaluate(expr) {
+    const doc = this.buildDocument();
+    const sandbox = {
+      document: doc,
+      window: { HTMLInputElement: FakeHTMLInputElement },
+      Event: FakeEvent,
+      Array,
+      Object,
+      String,
+      Number,
+      Math,
+      Boolean,
+      RegExp,
+      JSON
+    };
+    return vm.runInNewContext(String(expr), sandbox);
   }
 }
 
@@ -294,7 +573,60 @@ class MockFlowDomCdp {
     assert.strictEqual(passthrough.model, 'Omni 1.3 Experimental');
     assert.strictEqual(passthrough.spec.isCatalogEntry, false);
     assert.deepStrictEqual(passthrough.spec.domLabels, ['Omni 1.3 Experimental']);
-    console.log('  [PASS] 5-level precedence, legacy fields, <provider>/<model>, and pass-through verified.\n');
+
+    // Cross-modality & cross-provider isolation regressions
+    const videoSbWithOmni = { project: { model: 'Omni 1.1 Flash' }, visuals: { provider: 'google-flow' } };
+    const thumbOnVideoSb = catalog.resolveGenerationTarget({}, videoSbWithOmni, { modality: 'image' }, emptyEnv);
+    assert.strictEqual(thumbOnVideoSb.provider, 'google-flow');
+    assert.strictEqual(thumbOnVideoSb.modelId, 'nano-banana-3', 'Image modality must not inherit video project.model');
+    assert.strictEqual(catalog.resolveModelSpec('Omni 1.1 Flash', { modality: 'image', provider: 'google-flow' }), null);
+
+    // LLM must NOT inherit VIDEOGEN_DEFAULT_PROVIDER=google-flow or visual sb.provider
+    const llmWithFlowEnv = catalog.resolveGenerationTarget({}, { provider: 'google-flow' }, { modality: 'llm' }, {
+      VIDEOGEN_DEFAULT_PROVIDER: 'google-flow',
+      VIDEOGEN_DEFAULT_LLM_MODEL: 'gpt-4o-mini'
+    });
+    assert.strictEqual(llmWithFlowEnv.provider, 'gateway');
+    assert.strictEqual(llmWithFlowEnv.modelId, 'gpt-4o-mini');
+
+    // Switching provider at a higher level must ignore lower-level models owned by another provider
+    const gwOverExplainer = catalog.resolveGenerationTarget(
+      {},
+      { render_mode: 'image', provider: 'google-flow', image_model: 'Nano Banana 3' },
+      { provider: 'gateway' },
+      emptyEnv
+    );
+    assert.strictEqual(gwOverExplainer.provider, 'gateway');
+    assert.strictEqual(gwOverExplainer.modelId, 'gpt-image-1');
+
+    const flowSbOverGwEnv = catalog.resolveGenerationTarget(
+      {},
+      { render_mode: 'image', provider: 'google-flow' },
+      {},
+      customEnv
+    );
+    assert.strictEqual(flowSbOverGwEnv.provider, 'google-flow');
+    assert.strictEqual(flowSbOverGwEnv.modelId, 'nano-banana-3');
+
+    // Narrowed PROVIDER_ALIASES must not strip non-canonical prefixes like flow/ or litellm/
+    assert.deepStrictEqual(catalog.parseModelRef('flow/custom-model'), { provider: null, model: 'flow/custom-model' });
+    assert.deepStrictEqual(catalog.parseModelRef('litellm/gpt-4o'), { provider: null, model: 'litellm/gpt-4o' });
+    assert.deepStrictEqual(Object.keys(catalog.PROVIDER_ALIASES).sort(), ['gateway', 'google-flow']);
+
+    // Veo 3.1 variant separation & image_mode inference & normalizeModelId prefix stripping
+    const veoFast = catalog.resolveModelSpec('Veo 3.1 - Fast', { modality: 'video', provider: 'google-flow' });
+    const veoQuality = catalog.resolveModelSpec('Veo 3.1 - Quality', { modality: 'video', provider: 'google-flow' });
+    assert.strictEqual(veoFast.id, 'veo-3.1-fast');
+    assert.strictEqual(veoQuality.id, 'veo-3.1-quality');
+    assert.strictEqual(
+      catalog.findMatchingDomModelIndex(['Veo 3.1 - Fast', 'Veo 3.1 - Quality', 'Veo 3.1 - Lite'], veoQuality),
+      1,
+      'Veo 3.1 - Quality must match index 1, not tie with Veo 3.1 - Fast'
+    );
+    assert.strictEqual(catalog.scoreDomModelMatch('Veo 3.1 - Lite', veoFast), 0);
+    assert.strictEqual(catalog.inferModality({}, { visuals: { engine: 'image_mode' } }), 'image');
+    assert.strictEqual(catalog.normalizeModelId('google-flow/omni-1.2'), 'omni-1.2');
+    console.log('  [PASS] 5-level precedence, modality/provider isolation, Veo variants & aliases verified.\n');
 
     // =========================================================================
     // Test 3: Cache Hash Invalidation on Provider / Model Switch
@@ -303,11 +635,16 @@ class MockFlowDomCdp {
     const shotA = { id: 'shot_01', flow_prompt: 'Wide tracking shot across misty forest' };
     const hOmni12 = flow.computeShotContentHash(shotA, { isShotImage: false, resolution: '720p', provider: 'google-flow', model: 'Omni 1.2' });
     const hOmni12Flash = flow.computeShotContentHash(shotA, { isShotImage: false, resolution: '720p', provider: 'google-flow', model: 'Omni 1.2 Flash' });
+    const hOmni12Prefixed = flow.computeShotContentHash(shotA, { isShotImage: false, resolution: '720p', provider: 'google-flow', model: 'google-flow/omni-1.2' });
     const hOmni11 = flow.computeShotContentHash(shotA, { isShotImage: false, resolution: '720p', provider: 'google-flow', model: 'Omni 1.1 Flash' });
+    const hVeoFast = flow.computeShotContentHash(shotA, { isShotImage: false, resolution: '720p', provider: 'google-flow', model: 'Veo 3.1 - Fast' });
+    const hVeoQuality = flow.computeShotContentHash(shotA, { isShotImage: false, resolution: '720p', provider: 'google-flow', model: 'Veo 3.1 - Quality' });
     const hGateway = flow.computeShotContentHash(shotA, { isShotImage: false, resolution: '720p', provider: 'gateway', model: 'Omni 1.2 Flash' });
 
     assert.strictEqual(hOmni12, hOmni12Flash, 'Equivalent model aliases must produce identical content hash');
+    assert.strictEqual(hOmni12, hOmni12Prefixed, 'Provider-prefixed model ref must hash identically to bare model ID');
     assert.notStrictEqual(hOmni12, hOmni11, 'Switching model from Omni 1.1 Flash to Omni 1.2 must invalidate content hash');
+    assert.notStrictEqual(hVeoFast, hVeoQuality, 'Switching between Veo 3.1 Fast and Quality must invalidate content hash');
     assert.notStrictEqual(hOmni12, hGateway, 'Switching provider must invalidate content hash');
 
     const cachedMp4 = path.join(tmpDir, 'cached_shot.mp4');
@@ -355,24 +692,30 @@ class MockFlowDomCdp {
       () => providers.resolveProvider('nonexistent-provider-xyz'),
       /google-flow.*gateway/i
     );
-    console.log('  [PASS] Capability fail-fast guards verified.\n');
+
+    // 4e. Removed unused alias exports must stay absent
+    assert.strictEqual(providers.generateVision, undefined);
+    assert.strictEqual(gateway.generateVision, undefined);
+    assert.strictEqual(flow.selectCharacterModelNanoBananaPro, undefined);
+    console.log('  [PASS] Capability fail-fast guards & canonical exports verified.\n');
 
     // =========================================================================
-    // Test 5: flow.js Generic DOM Model Selection & Preflight Unit Tests
+    // Test 5: flow.js Generic DOM Model Selection & Preflight Unit Tests (vm-backed DOM)
     // =========================================================================
     console.log('Test 5: flow.js generic selectFlowModel, ensureFlowSettings & ensureVideoSettings...');
 
     // 5a. Image preflight MUST NOT skip when trigger shows Nano Banana Pro but Nano Banana 3 is requested
-    const imgCdp = new MockFlowDomCdp({
-      triggerText: '🍌 Nano Banana Pro crop_16_9 x1',
-      modelTriggerText: '🍌 Nano Banana Pro arrow_drop_down',
+    const imgCdp = new FakeFlowDomCdp({
+      mode: 'image',
+      ratio: '16:9',
+      activeModelDisplay: 'Nano Banana Pro',
       hasRatioDropdown: true
     });
     await flow.ensureFlowSettings({ mode: 'image', ratio: '9:16', model: 'Nano Banana 3', cdp: imgCdp });
     assert.strictEqual(imgCdp.state.dropdownOpenedCount, 1, 'Must open model dropdown to switch from Pro to Nano Banana 3');
     assert.deepStrictEqual(imgCdp.state.clickedModelIndices, [3], 'Must select index 3 (Nano Banana 3)');
     assert.strictEqual(imgCdp.state.clickedRatio, '9:16', 'Must select 9:16 via aspect ratio dropdown');
-    assert.ok(imgCdp.state.triggerText.includes('Nano Banana 3'), 'Trigger must confirm Nano Banana 3');
+    assert.ok(imgCdp.getTriggerText().includes('Nano Banana 3'), 'Trigger must confirm Nano Banana 3');
 
     // Subsequent call with exact same model + ratio skips popover!
     const opensBefore = imgCdp.state.popoverOpenedCount;
@@ -384,38 +727,68 @@ class MockFlowDomCdp {
     assert.deepStrictEqual(imgCdp.state.clickedModelIndices, [3, 0], 'Must select index 0 (Nano Banana Pro with deprecation notice)');
 
     // 5b. Video preflight with Omni 1.2 Flash + duration slider + backward-compatible Omni 1.1 Flash
-    const vidCdp = new MockFlowDomCdp({
-      triggerText: 'Video · 720p · 10 giây crop_16_9 x1',
-      modelTriggerText: 'Veo 3.1 - Lite arrow_drop_down',
+    const vidCdp = new FakeFlowDomCdp({
+      mode: 'video',
+      ratio: '16:9',
+      resolution: '720p',
+      activeModelDisplay: 'Veo 3.1 - Lite',
       hasSlider: true,
+      sliderIndex: 7,
       dropdownOptions: [
-        { index: 0, text: 'Omni 1.2 Flash', rawText: 'Omni 1.2 Flash' },
-        { index: 1, text: 'Omni 1.1 Flash', rawText: 'Omni 1.1 Flash' },
-        { index: 2, text: 'Veo 3.1 - Lite', rawText: 'Veo 3.1 - Lite' }
+        { rawText: 'Omni 1.2 Flash', selectedDisplay: 'Omni 1.2 Flash' },
+        { rawText: 'Omni 1.1 Flash', selectedDisplay: 'Omni 1.1 Flash' },
+        { rawText: 'Veo 3.1 - Lite', selectedDisplay: 'Veo 3.1 - Lite' }
       ]
     });
     await flow.ensureVideoSettings({ ratio: '16:9', resolution: '720p', clipDuration: 6, duration: '6 giây', model: 'omni-1.2', cdp: vidCdp });
     assert.deepStrictEqual(vidCdp.state.clickedModelIndices, [0], 'omni-1.2 alias must select Omni 1.2 Flash');
-    assert.strictEqual(vidCdp.state.sliderValue, 3, '6 seconds must map to slider value 3 (6 - 3)');
+    assert.strictEqual(vidCdp.state.sliderIndex, 3, 'Executed Flow slider script must map 6s -> index 3 in 3..15s range');
+    assert.ok(vidCdp.state.sliderEvents.includes('input') && vidCdp.state.sliderEvents.includes('change'), 'Slider script must dispatch input & change events');
+    assert.ok(vidCdp.getTriggerText().includes('6 giây'), 'Trigger must reflect updated 6 giây duration from slider events');
 
     // Backward-compatible switch to Omni 1.1 Flash when available in dropdown
     await flow.ensureVideoSettings({ ratio: '16:9', resolution: '720p', clipDuration: 10, duration: '10 giây', model: 'Omni 1.1 Flash', cdp: vidCdp });
     assert.deepStrictEqual(vidCdp.state.clickedModelIndices, [0, 1], 'Must switch to Omni 1.1 Flash and not skip due to model change');
+    assert.strictEqual(vidCdp.state.sliderIndex, 7, '10s must map back to index 7');
 
     // 5c. Fail-fast when requested model is absent from live dropdown (lists discovered options!)
-    const missingModelCdp = new MockFlowDomCdp({
-      triggerText: 'Video · 720p · 10 giây crop_16_9 x1',
-      modelTriggerText: 'Omni 1.2 Flash arrow_drop_down',
+    const missingModelCdp = new FakeFlowDomCdp({
+      mode: 'video',
+      popoverOpen: true,
+      activeModelDisplay: 'Omni 1.2 Flash',
       dropdownOptions: [
-        { index: 0, text: 'Omni 1.2 Flash', rawText: 'Omni 1.2 Flash' },
-        { index: 1, text: 'Veo 3.1 - Lite', rawText: 'Veo 3.1 - Lite' }
+        { rawText: 'Omni 1.2 Flash', selectedDisplay: 'Omni 1.2 Flash' },
+        { rawText: 'Veo 3.1 - Lite', selectedDisplay: 'Veo 3.1 - Lite' }
       ]
     });
     await assert.rejects(
       () => flow.selectFlowModel(missingModelCdp, 'Omni 1.1 Flash', { modality: 'video', scope: 'overlay', dropdownWaitMs: 5, selectWaitMs: 5 }),
       /Không tìm thấy model "Omni 1\.1 Flash".*Omni 1\.2 Flash, Veo 3\.1 - Lite/
     );
-    console.log('  [PASS] Generic Flow DOM selector, preflight verification, slider & fail-fast error verified.\n');
+    assert.strictEqual(missingModelCdp.state.modelDropdownOpen, false, 'Must close dropdown via Escape on missing model');
+
+    // 5d. Fail-closed when post-click trigger is empty or unchanged (and dismiss lingering dropdown via Escape)
+    const emptyAfterCdp = new FakeFlowDomCdp({
+      mode: 'video',
+      popoverOpen: true,
+      activeModelDisplay: 'Veo 3.1 - Lite',
+      emptyModelTriggerAfterClick: true,
+      dropdownOptions: [
+        { rawText: 'Omni 1.2 Flash', selectedDisplay: 'Omni 1.2 Flash', keepStale: true },
+        { rawText: 'Veo 3.1 - Lite', selectedDisplay: 'Veo 3.1 - Lite' }
+      ]
+    });
+    const emptyRes = await flow.selectFlowModel(emptyAfterCdp, 'omni-1.2', { modality: 'video', scope: 'overlay', dropdownWaitMs: 5, selectWaitMs: 5 });
+    assert.strictEqual(emptyRes.ok, false, 'Empty post-click trigger must fail closed (ok: false)');
+    assert.strictEqual(emptyAfterCdp.state.modelDropdownOpen, false, 'Must dismiss open dropdown via Escape on !verifiedAfter');
+    assert.ok(emptyAfterCdp.state.escapePresses >= 1);
+
+    // 5e. Cross-modality guard in ensureFlowSettings rejects video model cleanly
+    await assert.rejects(
+      () => flow.ensureFlowSettings({ mode: 'image', model: 'Omni 1.1 Flash', cdp: imgCdp }),
+      /Flow Preflight Error/i
+    );
+    console.log('  [PASS] Generic Flow DOM selector (vm-executed), preflight verification, slider & fail-closed guards verified.\n');
 
     // =========================================================================
     // Test 6: Local HTTP Mock Server Tests for gateway.js (Image, Video, LLM, SSRF, Key Redaction)
@@ -444,6 +817,11 @@ class MockFlowDomCdp {
             res.end(JSON.stringify({ data: [{ url: `http://127.0.0.1:${mockServer.address().port}/media/img2.png` }] }));
             return;
           }
+          if (jsonBody && jsonBody.prompt === 'REDIRECT_TO_INTERNAL') {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ data: [{ url: `http://127.0.0.1:${mockServer.address().port}/redirect-internal` }] }));
+            return;
+          }
           if (jsonBody && jsonBody.prompt === 'TRIGGER_SECRET_LEAK_ERROR') {
             res.writeHead(401, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ error: { message: `Invalid key ${SECRET_TEST_KEY} with Bearer ${SECRET_TEST_KEY}` } }));
@@ -451,6 +829,12 @@ class MockFlowDomCdp {
           }
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ data: [{ b64_json: pngBuf1.toString('base64') }] }));
+          return;
+        }
+
+        if (req.url === '/redirect-internal') {
+          res.writeHead(302, { Location: `http://127.0.0.1:${internalServer.address().port}/secret-cdp` });
+          res.end();
           return;
         }
 
@@ -466,9 +850,20 @@ class MockFlowDomCdp {
             res.end(JSON.stringify({ id: 'job_fail_1', status: 'queued' }));
             return;
           }
+          if (jsonBody && jsonBody.prompt === 'COMPLETED_NO_ARTIFACT') {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ id: 'job_empty_1', status: 'queued' }));
+            return;
+          }
           pollHits = 0;
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ id: 'job_ok_1', status: 'queued' }));
+          return;
+        }
+
+        if (req.url === '/v1/videos/generations/job_empty_1' && req.method === 'GET') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ id: 'job_empty_1', status: 'completed' }));
           return;
         }
 
@@ -524,6 +919,14 @@ class MockFlowDomCdp {
       });
     });
 
+    let internalHits = 0;
+    const internalServer = http.createServer((req, res) => {
+      internalHits++;
+      res.writeHead(200, { 'Content-Type': 'text/plain' });
+      res.end('INTERNAL_SECRET');
+    });
+    await new Promise(resolve => internalServer.listen(0, '127.0.0.1', resolve));
+
     await new Promise(resolve => mockServer.listen(0, '127.0.0.1', resolve));
     const mockBaseUrl = `http://127.0.0.1:${mockServer.address().port}`;
     const mockEnv = {
@@ -533,15 +936,35 @@ class MockFlowDomCdp {
       VIDEOGEN_GATEWAY_POLL_INTERVAL_MS: '20'
     };
 
-    // 6a. SSRF & URL Security checks
+    // 6a. SSRF & URL Security checks (including IPv6 hex IPv4-mapped, fe80::/10, cross-origin https loopback, and pre-hop redirect blocking)
     assert.throws(() => gateway.validateGatewayUrl('http://api.openai.com'), /loopback/i);
     assert.throws(() => gateway.validateGatewayUrl('file:///etc/passwd'), /giao thức/i);
     assert.throws(() => gateway.validateGatewayUrl('https://169.254.169.254/latest'), /metadata|nội bộ/i);
+    assert.throws(() => gateway.validateGatewayUrl('https://[::ffff:169.254.169.254]/latest'), /metadata|nội bộ/i);
+    assert.throws(() => gateway.validateGatewayUrl('https://[febf::1]/v1'), /metadata|nội bộ/i);
     assert.throws(() => gateway.validateGatewayUrl('https://10.0.0.5/v1'), /metadata|nội bộ/i);
     assert.throws(() => gateway.validateGatewayUrl('https://user:pass@gateway.example.com'), /xác thực/i);
     assert.throws(() => gateway.validateMediaDownloadUrl('http://evil.example.com/a.mp4', mockBaseUrl), /HTTP không an toàn/i);
+    assert.throws(() => gateway.validateMediaDownloadUrl('https://127.0.0.1:9222/json', 'https://ai-gateway.vercel.sh'), /loopback/i);
+    assert.throws(() => gateway.validateMediaDownloadUrl('https://localhost:9222/json', 'https://ai-gateway.vercel.sh'), /loopback/i);
+    assert.throws(() => gateway.validateMediaDownloadUrl('https://[::ffff:127.0.0.1]:9222/json', 'https://ai-gateway.vercel.sh'), /loopback/i);
+    assert.throws(() => gateway.validateMediaDownloadUrl('https://[::ffff:169.254.169.254]/latest', 'https://ai-gateway.vercel.sh'), /metadata|nội bộ/i);
     assert.strictEqual(gateway.validateGatewayUrl('https://ai-gateway.vercel.sh/'), 'https://ai-gateway.vercel.sh');
     assert.strictEqual(gateway.validateGatewayUrl(mockBaseUrl), mockBaseUrl);
+
+    // Redirect to another loopback port MUST be blocked BEFORE hitting internalServer
+    await assert.rejects(
+      () => providers.generateImage({
+        prompt: 'REDIRECT_TO_INTERNAL',
+        outputPath: path.join(tmpDir, 'gw_ssrf_redir.png'),
+        provider: 'gateway',
+        model: 'openai/gpt-image-1',
+        env: mockEnv
+      }),
+      /HTTP không an toàn|loopback/i
+    );
+    assert.strictEqual(internalHits, 0, 'SSRF redirect target must NEVER receive a network request');
+    await new Promise(resolve => internalServer.close(resolve));
 
     // 6b. generateImage (b64_json & URL modes) via unified providers.generateImage
     const gwImg1 = path.join(tmpDir, 'gw_img_b64.png');
@@ -617,6 +1040,41 @@ class MockFlowDomCdp {
     assert.ok(caughtVidErr.includes('thất bại'));
     assert.ok(!caughtVidErr.includes(SECRET_TEST_KEY), 'API key must never leak in async video failure');
 
+    // Completed video job without URL/b64 MUST report missing artifact (not Timeout)
+    await assert.rejects(
+      () => providers.generateVideo({
+        prompt: 'COMPLETED_NO_ARTIFACT',
+        outputPath: path.join(tmpDir, 'gw_vid_empty.mp4'),
+        provider: 'gateway',
+        model: 'fal-ai/kling-v2',
+        env: mockEnv
+      }),
+      /không trả về URL hoặc b64_json/i
+    );
+
+    // renderStoryboard MUST fail fast on missing gateway URL, missing gateway video model, and HTTP 401
+    await assert.rejects(
+      () => providers.renderStoryboard({
+        project_name: 'gw_missing_url',
+        shots: [{ id: 'shot_01', type: 'image', image_prompt: 'Test' }]
+      }, { provider: 'gateway', rendersDir: path.join(tmpDir, 'renders_cfg_err'), env: {} }),
+      /Provider Config Error.*VIDEOGEN_GATEWAY_URL/i
+    );
+    await assert.rejects(
+      () => providers.renderStoryboard({
+        project_name: 'gw_missing_vid_model',
+        shots: [{ id: 'shot_01', type: 'video', flow_prompt: 'Test' }]
+      }, { provider: 'gateway', rendersDir: path.join(tmpDir, 'renders_cfg_err2'), env: mockEnv }),
+      /Provider Config Error.*model/i
+    );
+    await assert.rejects(
+      () => providers.renderStoryboard({
+        project_name: 'gw_auth_401',
+        shots: [{ id: 'shot_01', type: 'image', image_prompt: 'TRIGGER_SECRET_LEAK_ERROR' }]
+      }, { provider: 'gateway', rendersDir: path.join(tmpDir, 'renders_401'), env: mockEnv }),
+      /Gateway HTTP 401/i
+    );
+
     // 6f. generateText (text + multimodal vision)
     const txtRes = await providers.generateText({
       system: 'You are a concise QA helper.',
@@ -669,6 +1127,15 @@ class MockFlowDomCdp {
       assert.strictEqual(multiRes.results[1].status, 'rendered');
       assert.ok(fs.existsSync(path.join(multiRenderDir, 'multi_prov_demo', 'shot_01.png')));
       assert.ok(fs.existsSync(path.join(multiRenderDir, 'multi_prov_demo', 'shot_02.mp4')));
+
+      // Verify flow.renderStoryboard delegates cleanly through Unified Provider Registry
+      const delegDir = path.join(tmpDir, 'flow_deleg_renders');
+      const delegRes = await flow.renderStoryboard({
+        project_name: 'deleg_demo',
+        shots: [{ id: 'shot_01', type: 'image', image_prompt: 'Scene via wrapper' }]
+      }, { provider: 'mock-local', model: 'mock-v1', rendersDir: delegDir });
+      assert.strictEqual(customCalls, 2);
+      assert.strictEqual(delegRes.results[0].status, 'rendered');
     } finally {
       providers.unregisterProvider('mock-local');
     }
