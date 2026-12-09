@@ -335,10 +335,16 @@ async function renderStoryboard(sb, options = {}) {
     videoModel: cliVideoModel
   };
 
-  const flowCfg = flow.resolveFlowVideoConfig(sb, {
-    resolution: requestedResolution || undefined
-  });
-  const resolution = flowCfg.resolution;
+  const sbProject = (sb && sb.project) || {};
+  const sbGeometry = (sb && sb.geometry) || {};
+  const flowProjectUrl = options.flowProjectUrl || sb.flow_project_url || sbProject.flow_project_url || null;
+  const rawFlowMode = options.flowMode || sb.flow_mode || sbProject.flow_mode || null;
+  const flowMode = rawFlowMode ? String(rawFlowMode).toLowerCase() : null;
+  const isShorts = (sb.ratio === '9:16') || (sb.aspect_ratio === '9:16') || (sbGeometry.aspect_ratio === '9:16') || (sb.format === 'shorts_40s') || (sbProject.aspect_ratio === '9:16');
+  const ratio = options.ratio || sb.ratio || sb.aspect_ratio || sbGeometry.aspect_ratio || sbProject.aspect_ratio || (isShorts ? '9:16' : '16:9');
+  const resolution = requestedResolution || sb.resolution || sbProject.resolution || sbGeometry.resolution || '1080p';
+  const clipDurationNum = Number(options.clipDuration || sb.clip_duration || sb.duration_per_shot_sec || sbProject.clip_duration || 10);
+  const clipDuration = Number.isFinite(clipDurationNum) && clipDurationNum > 0 ? clipDurationNum : 10;
 
   const baseName = sbPath ? path.basename(sbPath, '.json') : 'storyboard';
   const rawEpisodeName = sb.series_id || (sb.project && sb.project.id ? sb.project.id : '') || sb.project_name || baseName;
@@ -432,7 +438,7 @@ async function renderStoryboard(sb, options = {}) {
   const summaryHeader = renderPlan.length > 0
     ? `${renderPlan[0].target.provider}/${renderPlan[0].target.model || 'default'}`
     : 'empty';
-  console.log(`=== BẮT ĐẦU RENDER (${summaryHeader}) CHO: ${(sb.project && sb.project.title) || sb.title || episodeName} [${flowCfg.ratio} · ${resolution.toUpperCase()}] ===`);
+  console.log(`=== BẮT ĐẦU RENDER (${summaryHeader}) CHO: ${(sb.project && sb.project.title) || sb.title || episodeName} [${ratio} · ${resolution.toUpperCase()}] ===`);
 
   const activeSessions = new Map();
   const results = [];
@@ -488,12 +494,12 @@ async function renderStoryboard(sb, options = {}) {
           const imgRes = await provider.generateImage({
             prompt: promptText,
             outputPath: outFile,
-            ratio: shot.aspect_ratio || shot.ratio || flowCfg.ratio,
+            ratio: shot.aspect_ratio || shot.ratio || ratio,
             resolution,
             model: target.model,
             modelId: target.modelId,
             modelSpec: target.spec,
-            flowProjectUrl: flowCfg.flowProjectUrl,
+            flowProjectUrl,
             seenHashes,
             session,
             env
@@ -505,18 +511,18 @@ async function renderStoryboard(sb, options = {}) {
           }
         } else {
           const hasTypedIngredients = Boolean(shot.reference_video) || (Array.isArray(shot.ingredients) && shot.ingredients.length > 0);
-          const effectiveFlowMode = shot.flow_mode || flowCfg.flowMode || (hasTypedIngredients ? 'ingredients' : null);
-          const shotDuration = Number(shot.duration_sec || shot.duration_seconds || shot.duration || flowCfg.clipDuration) || flowCfg.clipDuration;
+          const effectiveFlowMode = shot.flow_mode || flowMode || (hasTypedIngredients ? 'ingredients' : null);
+          const shotDuration = Number(shot.duration_sec || shot.duration_seconds || shot.duration || clipDuration) || clipDuration;
           const vidRes = await provider.generateVideo({
             shotId,
             prompt: promptText,
             outputPath: outFile,
-            ratio: shot.aspect_ratio || shot.ratio || flowCfg.ratio,
+            ratio: shot.aspect_ratio || shot.ratio || ratio,
             resolution,
             clipDuration: shotDuration,
             durationLabel: `${shotDuration} giây`,
             flowMode: effectiveFlowMode,
-            flowProjectUrl: flowCfg.flowProjectUrl,
+            flowProjectUrl,
             model: target.model,
             modelId: target.modelId,
             modelSpec: target.spec,

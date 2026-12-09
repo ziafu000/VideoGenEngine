@@ -2116,8 +2116,8 @@ async function createCharacterAssets(sb, options = {}) {
     }
 
     // Return to main project URL after character creation
-    if (flowCfg.flowProjectUrl) {
-      await openFlowProject(flowCfg.flowProjectUrl, { cdp });
+    if (flowProjectUrl) {
+      await openFlowProject(flowProjectUrl, { cdp });
     }
     return { created, skipped };
   } finally {

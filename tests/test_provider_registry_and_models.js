@@ -455,7 +455,10 @@ class FakeFlowDomCdp {
     const sandbox = {
       document: doc,
       window: { HTMLInputElement: FakeHTMLInputElement },
+      location: { href: this.state.url || 'https://flow.google.com/project/test-proj-123' },
       Event: FakeEvent,
+      setTimeout,
+      Promise,
       Array,
       Object,
       String,
@@ -465,7 +468,7 @@ class FakeFlowDomCdp {
       RegExp,
       JSON
     };
-    return vm.runInNewContext(String(expr), sandbox);
+    return await vm.runInNewContext(String(expr), sandbox);
   }
 }
 
@@ -832,6 +835,16 @@ class FakeFlowDomCdp {
       () => flow.ensureFlowSettings({ mode: 'image', model: 'Omni 1.1 Flash', cdp: imgCdp }),
       /Flow Preflight Error/i
     );
+
+    // 5f. createCharacterAssets completes post-loop project return without ReferenceError on flowProjectUrl
+    const charRes = await flow.createCharacterAssets(
+      {
+        flow_project_url: 'https://flow.google.com/project/test-proj-123',
+        characters: [{ name: 'Hero' }]
+      },
+      { cdp: imgCdp }
+    );
+    assert.deepStrictEqual(charRes, { created: [], skipped: [] });
     console.log('  [PASS] Generic Flow DOM selector (vm-executed), preflight verification, slider & fail-closed guards verified.\n');
 
     // =========================================================================
@@ -1203,6 +1216,15 @@ class FakeFlowDomCdp {
       assert.strictEqual(delegRes.results[0].status, 'rendered');
       assert.strictEqual(delegRes.results[0].model, 'mock-v1');
 
+      // Image-only storyboard without top-level render_mode must not fail on video model resolution in renderStoryboard
+      const imgOnlyRes = await providers.renderStoryboard({
+        project_name: 'img_only_no_render_mode',
+        project: { model: 'Nano Banana 3' },
+        shots: [{ id: 'shot_01', provider: 'mock-local', model: 'mock-v1', image_prompt: 'Still scene' }]
+      }, { rendersDir: delegDir, env: emptyEnv });
+      assert.strictEqual(imgOnlyRes.results[0].status, 'rendered');
+      assert.strictEqual(customCalls, 3);
+
       // Custom registered provider <provider>/<model> prefix must work in resolveGenerationTarget, thumbnail, and explainer
       const customTarget = providers.resolveGenerationTarget({}, {}, { imageModel: 'mock-local/v1', modality: 'image' }, emptyEnv);
       assert.strictEqual(customTarget.provider, 'mock-local');
@@ -1220,7 +1242,8 @@ class FakeFlowDomCdp {
 
       const customThumbPid = `test_custom_thumb_${Date.now()}`;
       const customThumbOutDir = path.join(config.PROJECT_DIR, 'assets', 'thumbnails', customThumbPid);
-      const customThumbDlDir = path.join(config.WIN_DOWNLOADS_DIR, `thumbnails_${customThumbPid}`);
+      const customThumbDlDir = config.WIN_DOWNLOADS_DIR ? path.join(config.WIN_DOWNLOADS_DIR, `thumbnails_${customThumbPid}`) : null;
+      const customThumbDestDir = config.DEST_FINAL ? path.join(config.DEST_FINAL, 'thumbnails', customThumbPid) : null;
       try {
         const customThumbs = await thumbnail.generateThumbnails({
           prompt: 'Custom provider thumbnail',
@@ -1231,10 +1254,11 @@ class FakeFlowDomCdp {
         });
         assert.strictEqual(customThumbs.length, 1);
         assert.strictEqual(customThumbs[0].provider, 'mock-local');
-        assert.strictEqual(customCalls, 3);
+        assert.strictEqual(customCalls, 4);
       } finally {
         if (fs.existsSync(customThumbOutDir)) fs.rmSync(customThumbOutDir, { recursive: true, force: true });
-        if (fs.existsSync(customThumbDlDir)) fs.rmSync(customThumbDlDir, { recursive: true, force: true });
+        if (customThumbDlDir && fs.existsSync(customThumbDlDir)) fs.rmSync(customThumbDlDir, { recursive: true, force: true });
+        if (customThumbDestDir && fs.existsSync(customThumbDestDir)) fs.rmSync(customThumbDestDir, { recursive: true, force: true });
       }
     } finally {
       providers.unregisterProvider('mock-local');
@@ -1261,7 +1285,8 @@ class FakeFlowDomCdp {
     // 7b. thumbnail.generateThumbnails routed through gateway provider (zero Chrome CDP needed!)
     const thumbPid = `test_gw_thumb_${Date.now()}`;
     const thumbOutDir = path.join(config.PROJECT_DIR, 'assets', 'thumbnails', thumbPid);
-    const thumbDlDir = path.join(config.WIN_DOWNLOADS_DIR, `thumbnails_${thumbPid}`);
+    const thumbDlDir = config.WIN_DOWNLOADS_DIR ? path.join(config.WIN_DOWNLOADS_DIR, `thumbnails_${thumbPid}`) : null;
+    const thumbDestDir = config.DEST_FINAL ? path.join(config.DEST_FINAL, 'thumbnails', thumbPid) : null;
     try {
       const thumbs = await thumbnail.generateThumbnails({
         prompt: 'Bold 2D comic thumbnail',
@@ -1276,7 +1301,8 @@ class FakeFlowDomCdp {
       assert.ok(fs.existsSync(thumbs[0].local), 'Upscaled 1080p thumbnail JPG must exist');
     } finally {
       if (fs.existsSync(thumbOutDir)) fs.rmSync(thumbOutDir, { recursive: true, force: true });
-      if (fs.existsSync(thumbDlDir)) fs.rmSync(thumbDlDir, { recursive: true, force: true });
+      if (thumbDlDir && fs.existsSync(thumbDlDir)) fs.rmSync(thumbDlDir, { recursive: true, force: true });
+      if (thumbDestDir && fs.existsSync(thumbDestDir)) fs.rmSync(thumbDestDir, { recursive: true, force: true });
     }
 
     // 7c. doctor.checkOptionalProviders & Zero-Leak gateway key pattern detection
