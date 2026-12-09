@@ -56,6 +56,13 @@ function getKnownProviderIds() {
   return new Set(registry.keys());
 }
 
+function resolveGenerationTarget(shot = {}, sb = {}, cliOptions = {}, env = process.env, extra = {}) {
+  return catalog.resolveGenerationTarget(shot, sb, cliOptions, env, {
+    ...extra,
+    knownProviders: extra && extra.knownProviders ? extra.knownProviders : getKnownProviderIds()
+  });
+}
+
 function getProvider(id) {
   if (!id) return null;
   const normalizedId = catalog.normalizeProviderId(id, getKnownProviderIds());
@@ -124,7 +131,7 @@ async function generateImage(options = {}) {
     env = process.env
   } = options;
 
-  const target = catalog.resolveGenerationTarget(
+  const target = resolveGenerationTarget(
     shot,
     storyboard,
     {
@@ -133,8 +140,7 @@ async function generateImage(options = {}) {
       imageModel: options.imageModel,
       modality: 'image'
     },
-    env,
-    { knownProviders: getKnownProviderIds() }
+    env
   );
 
   const provider = resolveProvider(target.provider);
@@ -165,7 +171,7 @@ async function generateVideo(options = {}) {
     env = process.env
   } = options;
 
-  const target = catalog.resolveGenerationTarget(
+  const target = resolveGenerationTarget(
     shot,
     storyboard,
     {
@@ -174,8 +180,7 @@ async function generateVideo(options = {}) {
       videoModel: options.videoModel,
       modality: 'video'
     },
-    env,
-    { knownProviders: getKnownProviderIds() }
+    env
   );
 
   const provider = resolveProvider(target.provider);
@@ -211,7 +216,7 @@ async function generateText(options = {}) {
     env = process.env
   } = options;
 
-  const target = catalog.resolveGenerationTarget(
+  const target = resolveGenerationTarget(
     shot,
     storyboard,
     {
@@ -220,8 +225,7 @@ async function generateText(options = {}) {
       llmModel: options.llmModel,
       modality: 'llm'
     },
-    env,
-    { knownProviders: getKnownProviderIds() }
+    env
   );
 
   const provider = resolveProvider(target.provider);
@@ -246,7 +250,7 @@ async function generateText(options = {}) {
  */
 async function createCharacterAssets(sb, options = {}) {
   const env = options.env || process.env;
-  const target = catalog.resolveGenerationTarget(
+  const target = resolveGenerationTarget(
     {},
     sb || {},
     {
@@ -255,8 +259,7 @@ async function createCharacterAssets(sb, options = {}) {
       imageModel: options.imageModel,
       modality: 'image'
     },
-    env,
-    { knownProviders: getKnownProviderIds() }
+    env
   );
 
   const provider = resolveProvider(target.provider);
@@ -288,12 +291,11 @@ function storyboardRequiresBridge(sb = {}, options = {}) {
   };
 
   if (Array.isArray(sb && sb.characters) && sb.characters.length > 0 && !options.skipCharacters) {
-    const charTarget = catalog.resolveGenerationTarget(
+    const charTarget = resolveGenerationTarget(
       {},
       sb,
       { provider: options.provider, imageModel: options.imageModel, modality: 'image' },
-      env,
-      { knownProviders: getKnownProviderIds() }
+      env
     );
     if (charTarget.provider === 'google-flow') return true;
   }
@@ -302,7 +304,7 @@ function storyboardRequiresBridge(sb = {}, options = {}) {
     const s = shots[i];
     const shotId = config.sanitizeIdentifier(s.id || `shot_${String(i + 1).padStart(2, '0')}`, `shot_${i + 1}`);
     if (targetShots.length > 0 && !targetShots.includes(shotId)) continue;
-    const t = catalog.resolveGenerationTarget(s, sb, cliOpts, env, { knownProviders: getKnownProviderIds() });
+    const t = resolveGenerationTarget(s, sb, cliOpts, env);
     if (t.provider === 'google-flow') return true;
   }
   return false;
@@ -334,8 +336,7 @@ async function renderStoryboard(sb, options = {}) {
   };
 
   const flowCfg = flow.resolveFlowVideoConfig(sb, {
-    resolution: requestedResolution || undefined,
-    model: cliModel || undefined
+    resolution: requestedResolution || undefined
   });
   const resolution = flowCfg.resolution;
 
@@ -359,7 +360,7 @@ async function renderStoryboard(sb, options = {}) {
     const shotId = config.sanitizeIdentifier(rawShotId, `shot_${i + 1}`);
     if (targetShots.length > 0 && !targetShots.includes(shotId)) continue;
 
-    const target = catalog.resolveGenerationTarget(s, sb, cliOpts, env, { knownProviders });
+    const target = resolveGenerationTarget(s, sb, cliOpts, env, { knownProviders });
     const provider = resolveProvider(target.provider);
     const isShotImage = target.modality === 'image';
     const resolvedIngredients = isShotImage
@@ -596,9 +597,11 @@ module.exports = {
   catalog,
   registerProvider,
   unregisterProvider,
+  getKnownProviderIds,
   getProvider,
   listProviders,
   resolveProvider,
+  resolveGenerationTarget,
   validateCapabilities,
   storyboardRequiresBridge,
   generateImage,

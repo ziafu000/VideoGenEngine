@@ -1965,7 +1965,7 @@ async function createCharacterAssets(sb, options = {}) {
   }
 
   const force = Boolean(options.force);
-  const flowCfg = resolveFlowVideoConfig(sb, options);
+  const flowProjectUrl = options.flowProjectUrl || sb.flow_project_url || (sb.project && sb.project.flow_project_url) || null;
   const charImageTarget = catalog.resolveGenerationTarget(
     {},
     sb,
@@ -1983,12 +1983,12 @@ async function createCharacterAssets(sb, options = {}) {
   const skipped = [];
 
   try {
-    if (flowCfg.flowProjectUrl) {
-      await openFlowProject(flowCfg.flowProjectUrl, { cdp });
+    if (flowProjectUrl) {
+      await openFlowProject(flowProjectUrl, { cdp });
     }
 
     const currentUrl = await cdp.evaluate('location.href').catch(() => '');
-    const charRouteUrl = buildCharacterRouteUrl(flowCfg.flowProjectUrl, currentUrl);
+    const charRouteUrl = buildCharacterRouteUrl(flowProjectUrl, currentUrl);
     if (!charRouteUrl) {
       throw new Error('Không xác định được URL dự án Google Flow (cần mở một dự án hoặc đặt flow_project_url).');
     }

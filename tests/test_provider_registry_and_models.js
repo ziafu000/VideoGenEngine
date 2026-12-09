@@ -581,6 +581,49 @@ class FakeFlowDomCdp {
     assert.strictEqual(thumbOnVideoSb.modelId, 'nano-banana-3', 'Image modality must not inherit video project.model');
     assert.strictEqual(catalog.resolveModelSpec('Omni 1.1 Flash', { modality: 'image', provider: 'google-flow' }), null);
 
+    // Mixed-modality storyboard: generic CLI video model must not break embedded image shot
+    const mixedShotImg = catalog.resolveGenerationTarget(
+      { id: 'shot_01', type: 'image', image_prompt: 'Still frame' },
+      videoSbWithOmni,
+      { model: 'Omni 1.2 Flash' },
+      emptyEnv
+    );
+    assert.strictEqual(mixedShotImg.modality, 'image');
+    assert.strictEqual(mixedShotImg.modelId, 'nano-banana-3');
+
+    // Explicit wrong-modality overrides MUST throw [Provider Config Error] rather than silently falling back
+    assert.throws(
+      () => catalog.resolveGenerationTarget({}, {}, { imageModel: 'Omni 1.1 Flash', modality: 'image' }, emptyEnv),
+      /Provider Config Error/i
+    );
+    assert.throws(
+      () => catalog.resolveGenerationTarget({}, {}, { videoModel: 'Nano Banana 3', modality: 'video' }, emptyEnv),
+      /Provider Config Error/i
+    );
+    assert.throws(
+      () => catalog.resolveGenerationTarget({}, videoSbWithOmni, { model: 'Nano Banana 3' }, emptyEnv),
+      /Provider Config Error/i
+    );
+    await assert.rejects(
+      () => providers.generateImage({ prompt: 'Test', outputPath: path.join(tmpDir, 'bad_mod.png'), imageModel: 'Omni 1.1 Flash', env: emptyEnv }),
+      /Provider Config Error/i
+    );
+    await assert.rejects(
+      () => providers.generateVideo({ prompt: 'Test', outputPath: path.join(tmpDir, 'bad_mod.mp4'), videoModel: 'Nano Banana 3', env: emptyEnv }),
+      /Provider Config Error/i
+    );
+    await assert.rejects(
+      () => thumbnail.generateThumbnails({ prompt: 'Test', imageModel: 'Omni 1.1 Flash', count: 1, env: emptyEnv }),
+      /Provider Config Error/i
+    );
+    await assert.rejects(
+      () => providers.renderStoryboard(
+        { project_name: 'bad_cli_mod', shots: [{ id: 'shot_01', flow_prompt: 'Video prompt' }] },
+        { model: 'Nano Banana 3', rendersDir: path.join(tmpDir, 'renders_bad_mod'), env: emptyEnv }
+      ),
+      /Provider Config Error/i
+    );
+
     // LLM must NOT inherit VIDEOGEN_DEFAULT_PROVIDER=google-flow or visual sb.provider
     const llmWithFlowEnv = catalog.resolveGenerationTarget({}, { provider: 'google-flow' }, { modality: 'llm' }, {
       VIDEOGEN_DEFAULT_PROVIDER: 'google-flow',
@@ -697,6 +740,7 @@ class FakeFlowDomCdp {
     assert.strictEqual(providers.generateVision, undefined);
     assert.strictEqual(gateway.generateVision, undefined);
     assert.strictEqual(flow.selectCharacterModelNanoBananaPro, undefined);
+    assert.strictEqual(thumbnail.classifyThumbnailRefusal, undefined);
     console.log('  [PASS] Capability fail-fast guards & canonical exports verified.\n');
 
     // =========================================================================
@@ -947,8 +991,11 @@ class FakeFlowDomCdp {
     assert.throws(() => gateway.validateMediaDownloadUrl('http://evil.example.com/a.mp4', mockBaseUrl), /HTTP không an toàn/i);
     assert.throws(() => gateway.validateMediaDownloadUrl('https://127.0.0.1:9222/json', 'https://ai-gateway.vercel.sh'), /loopback/i);
     assert.throws(() => gateway.validateMediaDownloadUrl('https://localhost:9222/json', 'https://ai-gateway.vercel.sh'), /loopback/i);
+    assert.throws(() => gateway.validateMediaDownloadUrl('https://localhost.:9222/json', 'https://ai-gateway.vercel.sh'), /loopback/i);
+    assert.throws(() => gateway.validateMediaDownloadUrl('https://sub.localhost.:9222/json', 'https://ai-gateway.vercel.sh'), /loopback/i);
     assert.throws(() => gateway.validateMediaDownloadUrl('https://[::ffff:127.0.0.1]:9222/json', 'https://ai-gateway.vercel.sh'), /loopback/i);
     assert.throws(() => gateway.validateMediaDownloadUrl('https://[::ffff:169.254.169.254]/latest', 'https://ai-gateway.vercel.sh'), /metadata|nội bộ/i);
+    assert.strictEqual(gateway.validateGatewayUrl('http://localhost.:4000/v1'), 'http://localhost.:4000/v1');
     assert.strictEqual(gateway.validateGatewayUrl('https://ai-gateway.vercel.sh/'), 'https://ai-gateway.vercel.sh');
     assert.strictEqual(gateway.validateGatewayUrl(mockBaseUrl), mockBaseUrl);
 
@@ -989,6 +1036,24 @@ class FakeFlowDomCdp {
       env: mockEnv
     });
     assert.ok(fs.existsSync(gwImg2) && fs.statSync(gwImg2).size === pngBuf2.length);
+
+    // Base URLs ending in /v1 MUST NOT produce /v1/v1/...
+    const mockEnvWithV1 = { ...mockEnv, VIDEOGEN_GATEWAY_URL: `${mockBaseUrl}/v1` };
+    const gwImgV1 = path.join(tmpDir, 'gw_img_v1_base.png');
+    await providers.generateImage({
+      prompt: 'Base URL ending with /v1 test',
+      outputPath: gwImgV1,
+      provider: 'gateway',
+      model: 'openai/gpt-image-1',
+      env: mockEnvWithV1
+    });
+    assert.ok(fs.existsSync(gwImgV1) && fs.statSync(gwImgV1).size === pngBuf1.length);
+    const txtV1Res = await providers.generateText({
+      prompt: 'Base URL /v1 chat test',
+      model: 'gateway/openai/gpt-4o-mini',
+      env: mockEnvWithV1
+    });
+    assert.strictEqual(txtV1Res.text, 'TEXT_OK');
 
     // 6c. API key MUST be redacted from error messages
     let caughtSecretErr = '';
@@ -1136,6 +1201,41 @@ class FakeFlowDomCdp {
       }, { provider: 'mock-local', model: 'mock-v1', rendersDir: delegDir });
       assert.strictEqual(customCalls, 2);
       assert.strictEqual(delegRes.results[0].status, 'rendered');
+      assert.strictEqual(delegRes.results[0].model, 'mock-v1');
+
+      // Custom registered provider <provider>/<model> prefix must work in resolveGenerationTarget, thumbnail, and explainer
+      const customTarget = providers.resolveGenerationTarget({}, {}, { imageModel: 'mock-local/v1', modality: 'image' }, emptyEnv);
+      assert.strictEqual(customTarget.provider, 'mock-local');
+      assert.strictEqual(customTarget.modelId, 'v1');
+
+      const customExpSb = explainer.createExplainerStoryboard({
+        title: 'Custom Provider Explainer',
+        seriesId: 'exp_custom',
+        episodeId: 'ep01',
+        transcriptText: 'One concise visual clause.',
+        imageModel: 'mock-local/v1'
+      });
+      assert.strictEqual(customExpSb.provider, 'mock-local');
+      assert.strictEqual(customExpSb.image_model, 'v1');
+
+      const customThumbPid = `test_custom_thumb_${Date.now()}`;
+      const customThumbOutDir = path.join(config.PROJECT_DIR, 'assets', 'thumbnails', customThumbPid);
+      const customThumbDlDir = path.join(config.WIN_DOWNLOADS_DIR, `thumbnails_${customThumbPid}`);
+      try {
+        const customThumbs = await thumbnail.generateThumbnails({
+          prompt: 'Custom provider thumbnail',
+          projectId: customThumbPid,
+          count: 1,
+          imageModel: 'mock-local/v1',
+          env: emptyEnv
+        });
+        assert.strictEqual(customThumbs.length, 1);
+        assert.strictEqual(customThumbs[0].provider, 'mock-local');
+        assert.strictEqual(customCalls, 3);
+      } finally {
+        if (fs.existsSync(customThumbOutDir)) fs.rmSync(customThumbOutDir, { recursive: true, force: true });
+        if (fs.existsSync(customThumbDlDir)) fs.rmSync(customThumbDlDir, { recursive: true, force: true });
+      }
     } finally {
       providers.unregisterProvider('mock-local');
     }

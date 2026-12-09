@@ -27,7 +27,7 @@ function sleep(ms) {
 }
 
 function normalizeHost(hostname) {
-  return String(hostname || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+  return String(hostname || '').trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
 }
 
 function parseIpv6Hextets(rawHost) {
@@ -262,8 +262,11 @@ function buildHeaders(apiKey, extra = {}) {
 }
 
 function joinGatewayPath(baseUrl, relPath) {
-  const cleanBase = baseUrl.replace(/\/+$/, '');
-  const cleanRel = String(relPath || '').startsWith('/') ? String(relPath) : `/${relPath}`;
+  const cleanBase = String(baseUrl || '').replace(/\/+$/, '');
+  let cleanRel = String(relPath || '').startsWith('/') ? String(relPath) : `/${relPath}`;
+  if (/\/v1$/i.test(cleanBase) && /^\/v1(?:\/|$)/i.test(cleanRel)) {
+    cleanRel = cleanRel.slice(3) || '/';
+  }
   return `${cleanBase}${cleanRel}`;
 }
 

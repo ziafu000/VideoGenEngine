@@ -451,13 +451,6 @@ function resolveGenerationTarget(shot = {}, sb = {}, cliOptions = {}, env = proc
 
   const sbDefaultModality = inferModality({}, safeSb, {});
 
-  const filterModalityCompatible = (rawVal) => {
-    if (!rawVal) return null;
-    const hit = findCatalogEntry(rawVal, knownProviders);
-    if (hit && hit.modality !== modality) return null;
-    return rawVal;
-  };
-
   const pickModelForModality = (obj, subObj1 = null, subObj2 = null, allowGenericModel = true) => {
     const specific = modality === 'image'
       ? firstNonEmpty(
@@ -477,21 +470,25 @@ function resolveGenerationTarget(shot = {}, sb = {}, cliOptions = {}, env = proc
           subObj2 && subObj2.video_model
         ));
 
-    const validSpecific = filterModalityCompatible(specific);
-    if (validSpecific) return validSpecific;
-
+    if (specific) return specific;
     if (!allowGenericModel) return null;
 
-    const generic = firstNonEmpty(
+    return firstNonEmpty(
       obj.model,
       subObj1 && subObj1.model,
       subObj2 && subObj2.model
     );
-    return filterModalityCompatible(generic);
   };
 
   // Level 1: CLI
-  const cliModelRaw = pickModelForModality(safeCli, null, null, true);
+  const cliSpecificModel = pickModelForModality(safeCli, null, null, false);
+  let cliModelRaw = cliSpecificModel || pickModelForModality(safeCli, null, null, true);
+  if (!cliSpecificModel && cliModelRaw && !safeCli.modality && sbDefaultModality !== modality) {
+    const cliHit = findCatalogEntry(cliModelRaw, knownProviders);
+    if (cliHit && cliHit.modality !== modality) {
+      cliModelRaw = null;
+    }
+  }
   const cliExplicitProvider = normalizeProviderId(safeCli.provider, knownProviders);
 
   // Level 2: Shot
@@ -520,13 +517,11 @@ function resolveGenerationTarget(shot = {}, sb = {}, cliOptions = {}, env = proc
   );
 
   // Level 4: Environment
-  const envModelRaw = filterModalityCompatible(
-    modality === 'image'
-      ? firstNonEmpty(safeEnv.VIDEOGEN_DEFAULT_IMAGE_MODEL)
-      : (modality === 'llm'
-        ? firstNonEmpty(safeEnv.VIDEOGEN_DEFAULT_LLM_MODEL)
-        : firstNonEmpty(safeEnv.VIDEOGEN_DEFAULT_VIDEO_MODEL))
-  );
+  const envModelRaw = modality === 'image'
+    ? firstNonEmpty(safeEnv.VIDEOGEN_DEFAULT_IMAGE_MODEL)
+    : (modality === 'llm'
+      ? firstNonEmpty(safeEnv.VIDEOGEN_DEFAULT_LLM_MODEL)
+      : firstNonEmpty(safeEnv.VIDEOGEN_DEFAULT_VIDEO_MODEL));
   const envExplicitProvider = normalizeProviderId(
     modality === 'llm'
       ? firstNonEmpty(safeEnv.VIDEOGEN_DEFAULT_LLM_PROVIDER)
@@ -591,7 +586,9 @@ function resolveGenerationTarget(shot = {}, sb = {}, cliOptions = {}, env = proc
   // Level 5 default model based on resolved provider & modality
   if (!resolvedModelRaw) {
     if (resolvedProvider === 'google-flow') {
-      resolvedModelRaw = modality === 'image' ? DEFAULT_IMAGE_MODEL_ID : DEFAULT_VIDEO_MODEL_ID;
+      if (modality === 'image') resolvedModelRaw = DEFAULT_IMAGE_MODEL_ID;
+      else if (modality === 'video') resolvedModelRaw = DEFAULT_VIDEO_MODEL_ID;
+      else resolvedModelRaw = null;
     } else if (resolvedProvider === 'gateway') {
       if (modality === 'image') resolvedModelRaw = 'gpt-image-1';
       else if (modality === 'llm') resolvedModelRaw = 'gpt-4o-mini';
@@ -603,6 +600,15 @@ function resolveGenerationTarget(shot = {}, sb = {}, cliOptions = {}, env = proc
   const spec = resolvedModelRaw
     ? resolveModelSpec(resolvedModelRaw, { modality, provider: resolvedProvider, knownProviders })
     : null;
+  if (resolvedModelRaw && !spec) {
+    const mismatchHit = findCatalogEntry(resolvedModelRaw, knownProviders);
+    const mismatchModality = mismatchHit ? mismatchHit.modality : 'incompatible';
+    const err = new Error(
+      `[Provider Config Error] Model "${resolvedModelRaw}" (${resolvedProvider}) thuộc chế độ "${mismatchModality}", không tương thích với chế độ "${modality}".`
+    );
+    err.fatal = true;
+    throw err;
+  }
   const modelId = spec ? spec.id : null;
   const displayName = spec ? spec.displayName : null;
 

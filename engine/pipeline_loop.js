@@ -233,7 +233,7 @@ async function runPipelineForStoryboard(sbPath, options = {}) {
     for (let i = 0; i < shots.length; i++) {
       const s = shots[i];
       const shotId = s.id || `shot_${String(i + 1).padStart(2, '0')}`;
-      const shotTarget = providers.catalog.resolveGenerationTarget(s, sb, { provider, model, imageModel });
+      const shotTarget = providers.resolveGenerationTarget(s, sb, { provider, model, imageModel });
       const ext = shotTarget.modality === 'image' ? '.png' : '.mp4';
       const outFile = path.join(epRenderDir, `${shotId}${ext}`);
       renderResults.push({

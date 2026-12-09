@@ -11,7 +11,7 @@ const fs = require('fs');
 const path = require('path');
 const { execFileSync } = require('child_process');
 const config = require('./config');
-const catalog = require('./providers/catalog');
+const providers = require('./providers');
 
 // Helper to optionally load bespoke episode scenes from storyboards/ or custom path
 function loadCustomScenes(scenesPath, seriesId, episodeId) {
@@ -518,7 +518,7 @@ function createExplainerStoryboard({
   // Đặc biệt: 4 giây đầu tiên (Opening Hook) bắt buộc duy trì nhịp nhanh dồn dập (~1.0s/ảnh).
   const finalShots = applyMultiImagePacing(shots);
 
-  const resolvedImageTarget = catalog.resolveGenerationTarget(
+  const resolvedImageTarget = providers.resolveGenerationTarget(
     {},
     {},
     {

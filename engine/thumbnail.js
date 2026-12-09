@@ -31,22 +31,6 @@ function craftThumbnailPrompt(sb) {
   return `A high-contrast 2D comic YouTube thumbnail. SCENE: At the very top, one single line of giant, massive comic hook text in bold bright golden-yellow typography with thick black outlines reads exactly: "${hookText}?". Below the text, on the left, an expressive white stickman mascot effortlessly lifting an entire heavy pickup truck overhead with ONE HAND like a superhero. On the right, floating next to his head is a simple kindergarten math chalkboard showing "7 + 5 = ?" with red question marks, and the stickman has wide derpy cartoon eyes and a sweat drop, completely incapable of simple math. ENVIRONMENT: Warm apricot and terracotta gradient watercolor wash vignette on subtle cream parchment paper, educational indicator arrows. STYLE: High-contrast educational graphic novel illustration, bold black ink line art, flat vibrant color accents, clean paper texture. STRICTLY NO WATERMARK, NO LOGO, NO 3D, NO CGI, NO PHOTOREALISM.`;
 }
 
-// Helper: Classify thumbnail prompt refusal or error using TypeSafe Jev
-function classifyThumbnailRefusal(text) {
-  if (!text || text.trim().length === 0) return { choice: 'neutral', confidence: 1.0 };
-  const res = jev.classify(text, {
-    refusal: 'prompt was refused, blocked or violates safety policy or terms',
-    error: 'system error, capacity limit or generation failure occurred',
-    neutral: 'normal generation or progress status'
-  });
-  if (res.choice) return res;
-  const lower = text.toLowerCase();
-  if (lower.includes('không thành công') || lower.includes('vi phạm') || lower.includes('policy') || lower.includes('violate') || lower.includes('blocked') || lower.includes('failed')) {
-    return { choice: 'refusal', confidence: 0.9 };
-  }
-  return { choice: 'neutral', confidence: 0.8 };
-}
-
 async function generateThumbnails({
   prompt,
   storyboard,
@@ -81,7 +65,7 @@ async function generateThumbnails({
     }
   } catch {}
 
-  const target = providers.catalog.resolveGenerationTarget(
+  const target = providers.resolveGenerationTarget(
     {},
     storyboard || {},
     {
@@ -188,6 +172,5 @@ async function generateThumbnails({
 
 module.exports = {
   generateThumbnails,
-  craftThumbnailPrompt,
-  classifyThumbnailRefusal
+  craftThumbnailPrompt
 };
