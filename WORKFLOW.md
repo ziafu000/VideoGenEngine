@@ -8,10 +8,12 @@ Technical reference for the **VideoGenEngine** open-source video production back
 
 ## 1. System Components & Architecture
 
-### 1.1. Visual & Sound Effects Engine (Google Flow via CDP)
-- Operated via Chrome DevTools Protocol (CDP) using a dedicated Chrome automation profile.
-- **Video Mode:** Supports `Omni 1.1 Flash` and `Veo 3.1` variants (4s / 6s / 8s / 10s clips, 16:9 or 9:16), optional Video → Ingredients (`flow_mode: "ingredients"`) with exact `@Character` chip matching and CDP media upload for local `video`/`image` references (`reference_video` or typed `ingredients[]`), and Cloud AI 1080p Super-Resolution (with 720p direct CDN fallback).
-- **Image Mode:** Supports zero-credit static frame generation (`Nano Banana Pro`) with automated UI preflight settings lock (`ensureFlowSettings` in `engine/flow.js`), in-browser Base64 extraction over CDP (preserving session cookies), and MD5 deduplication against duplicate generations.
+### 1.1. Unified Provider Registry & Visual Engine (`engine/providers/`, `engine/flow.js`)
+- Visual generation (`image`, `video`, `character_sheet`) and `llm` text/vision contracts are routed through a zero-dependency **Unified Provider Registry** (`engine/providers/`):
+  - **`google-flow` (Default, Chrome CDP):**
+    - **Video Mode:** Defaults to **`Omni 1.2 Flash`** (`omni-1.2`), supporting data-driven catalog aliases (`Omni 1.1 Flash`, `Veo 3.1 - Lite`, `Veo 3.1`) and arbitrary pass-through model labels, 3s–15s slider or 4s/6s/8s/10s clip durations, 16:9 or 9:16, optional Video → Ingredients (`flow_mode: "ingredients"`) with exact `@Character` chip matching and CDP media upload (`reference_video` or typed `ingredients[]`), and Cloud AI 1080p Super-Resolution (with 720p direct CDN fallback).
+    - **Image Mode:** Defaults to **`Nano Banana 3`** (`nano-banana-3`; 100% backward-compatible with `Nano Banana Pro`, `Nano Banana 2.1`, `Nano Banana 2 Lite`), with automated generic model selection & exact active-model preflight (`ensureFlowSettings`), aspect-ratio dropdown/radio support, in-browser Base64 extraction over CDP, and MD5 deduplication.
+  - **`gateway` (Optional, Zero-Dep Node 20 `fetch`):** OpenAI / LiteLLM / Vercel AI Gateway / OpenRouter compatible HTTP adapter supporting `POST /v1/images/generations`, async submit+poll video (`/v1/videos/generations`), and `POST /v1/chat/completions` (text + multimodal vision). Configured via `VIDEOGEN_GATEWAY_URL` (`https://` or loopback `http://127.0.0.1` / `localhost` only) and `VIDEOGEN_GATEWAY_API_KEY` (never logged or hashed).
 - **Audio Separation:** Prompts instruct Flow to produce pure diegetic sound effects (`AUDIO: SFX ONLY`) with zero speech or burned-in text.
 
 ### 1.2. Multi-Engine Voiceover Architecture
@@ -108,7 +110,8 @@ Every production is driven by a single declarative JSON storyboard inside your p
     "title": "Sample Production Title",
     "series": "Sample Series",
     "aspect_ratio": "16:9",
-    "model": "Omni 1.1 Flash",
+    "provider": "google-flow",
+    "model": "google-flow/omni-1.2",
     "duration_per_clip": 10
   },
   "voice_profiles": {
@@ -146,7 +149,7 @@ Every production is driven by a single declarative JSON storyboard inside your p
 | :--- | :--- |
 | `geometry` / `project.aspect_ratio` | `"16:9"`, `"9:16"`, `"1:1"`, or `"4:5"` |
 | `geometry.resolution` / `resolution` | `"1080p"` (Cloud Super-Resolution) or `"720p"` (Direct CDN) |
-| `project.model` / `visuals.engine` | `"Omni 1.1 Flash"`, `"Veo 3.1"`, `"flow_video"`, or `"nano_banana_pro"` |
+| `provider` / `project.model` / `visuals.image_model` | Provider (`"google-flow"` or `"gateway"`) and model ID or `<provider>/<model>` string (defaults: `google-flow/omni-1.2` for video, `google-flow/nano-banana-3` for image; backward-compatible with `"Omni 1.1 Flash"`, `"Nano Banana Pro"`, `engine: "nano_banana_pro"`). |
 | `flow_project_url` | Optional Google Flow project URL opened before rendering or character creation |
 | `flow_mode` | Optional `"ingredients"` to enable Video → Ingredients mode (auto-enabled when a shot defines `reference_video` or typed `ingredients[]`) |
 | `characters[]` | Optional character asset specs (`name`, `portrait_prompt`, `body_prompt`, `description`, `reference_character`) created via `./videogen character` |
@@ -242,7 +245,7 @@ AUDIO: SFX ONLY. [Synchronized diegetic sound effects across beats]. NO MUSIC.
 - **Standardized Single-Pass Concat Filter:** `engine/compositor.js` strictly avoids `-c copy` on Flow video clips and composes all clips in a single-pass FFmpeg filtergraph (`concat=n=N:v=1:a=1[v][a]`), decoding frames and re-indexing PTS into a unified timebase before encoding H.264/AAC directly to the master file (with zero intermediate `raw_master.mp4` write).
 
 ### 8.3. Static Image-Cut Pipeline (`ffconcat` & Multi-Image Pacing)
-- **Automated Flow Settings Lock:** `ensureFlowSettings` in `engine/flow.js` verifies and locks Google Flow into Image mode, target aspect ratio, and `Nano Banana Pro` before each prompt batch.
+- **Automated Flow Settings Lock:** `ensureFlowSettings` in `engine/flow.js` verifies and locks Google Flow into Image mode, target aspect ratio, and the resolved image model (default `Nano Banana 3`, backward-compatible with `Nano Banana Pro`) before each prompt batch, failing fast with discovered DOM options if the requested model is absent.
 - **Multi-Image Clause Pacing (`applyMultiImagePacing` in `engine/explainer.js`):** Automatically splits longer spoken clauses into multiple sequential visual cuts (`<= 1.8s` kept as 1 cut, `> 1.8s` split into 2 cuts, `> 3.2s` split into 3 cuts, and opening 4s segmented into rapid hook cuts), while ensuring TTS synthesizes only once per unique clause (`isContinuationSubCut` in `engine/tts.js`).
 - **1-Pass Static Assembly (`assembleStaticCuts`):** Compiles timed still frames via `ffconcat version 1.0` muxed directly with the master voiceover WAV, with deterministic `finally`-block cleanup of temporary concat manifests.
 
@@ -261,6 +264,11 @@ Extracts vertical highlight clips from a 16:9 master video (`engine/shorts.js`):
 
 ### 8.7. Opt-In 2-Pass Audio Loudness Normalization (`audio_mix.normalize`)
 - **Atomic 2-Pass `loudnorm` (`engine/compositor.js`):** When `audio_mix.normalize` is enabled (`true` or `{ enabled: true, target_lufs: -14, true_peak_dbtp: -1.5, lra: 11 }`), `assembleStoryboard` (static-cuts, silent-cinema, and voiced), `compositeVideo`, `compositeSilentCinema`, and `engine/pipeline_loop.js` measure integrated loudness via FFmpeg `loudnorm` Pass 1 (`measureAudioLoudness` with `-vn`), apply linear 2-pass normalization atomically with video stream copy (`applyLoudnessNormalization`), and re-measure/log `LUFS / dBTP / LRA` telemetry. Disabled by default for 100% backward compatibility.
+
+### 8.8. Unified Provider Registry & 5-Level Model Override Chain (`engine/providers/`)
+- **Strict 5-Level Override Precedence:** `CLI (--provider / --model / --image-model)` > `Shot (shot.provider / shot.model / shot.image_model)` > `Storyboard (sb.provider / sb.model / visuals.* / project.* / legacy engine)` > `.env (VIDEOGEN_DEFAULT_PROVIDER / VIDEOGEN_DEFAULT_VIDEO_MODEL / VIDEOGEN_DEFAULT_IMAGE_MODEL / VIDEOGEN_DEFAULT_LLM_MODEL)` > `Default (google-flow + Nano Banana 3 / Omni 1.2 Flash)`.
+- **`<provider>/<model>` Routing:** Supports qualified references such as `google-flow/omni-1.2`, `google-flow/nano-banana-3`, `gateway/openai/gpt-image-1`, and `gateway/fal-ai/kling-v2`, allowing mixed providers inside a single storyboard.
+- **Capability Fail-Fast & Cache Invalidation:** `engine/providers/index.js` checks provider capabilities (`image`, `video`, `video_ingredients`, `character_sheet`, `llm`) before rendering starts, and `computeShotContentHash` includes normalized `provider` and `model` so switching models invalidates stale cached renders cleanly. Run `./videogen providers` to inspect registered adapters and live readiness.
 
 ---
 

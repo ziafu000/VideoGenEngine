@@ -16,7 +16,7 @@ const path = require('path');
 const crypto = require('crypto');
 const config = require('./config');
 const bridge = require('./bridge');
-const flow = require('./flow');
+const providers = require('./providers');
 const tts = require('./tts');
 const subtitles = require('./subtitles');
 const compositor = require('./compositor');
@@ -158,7 +158,10 @@ async function runPipelineForStoryboard(sbPath, options = {}) {
     skipCharacters = false,
     force = false,
     channel = null,
-    audioMix = null
+    audioMix = null,
+    provider = null,
+    model = null,
+    imageModel = null
   } = options;
 
   const { path: resolvedPath, data: sb } = resolveStoryboard(sbPath);
@@ -193,7 +196,13 @@ async function runPipelineForStoryboard(sbPath, options = {}) {
   console.log(`============================================================`);
 
   // Ensure bridge connection if browser actions are needed
-  if (!skipBridge && (!skipRender || !effectiveSkipVoice || !noUpload)) {
+  const renderNeedsBridge = !skipRender && providers.storyboardRequiresBridge(sb, {
+    provider,
+    model,
+    imageModel,
+    skipCharacters
+  });
+  if (!skipBridge && (renderNeedsBridge || !effectiveSkipVoice || !noUpload)) {
     try {
       await bridge.ensureBridge();
     } catch (err) {
@@ -202,30 +211,41 @@ async function runPipelineForStoryboard(sbPath, options = {}) {
   }
 
   // 0. OPTIONAL CHARACTER ASSETS CREATION (if storyboard.characters is defined)
-  if (!skipRender && !skipCharacters && Array.isArray(sb.characters) && sb.characters.length > 0 && typeof flow.createCharacterAssets === 'function') {
-    console.log(`\n[-] [0/4] Kiểm tra & tạo tài sản nhân vật (${sb.characters.length} nhân vật) trên Google Flow...`);
-    await flow.createCharacterAssets(sb, { force });
+  if (!skipRender && !skipCharacters && Array.isArray(sb.characters) && sb.characters.length > 0) {
+    console.log(`\n[-] [0/4] Kiểm tra & tạo tài sản nhân vật (${sb.characters.length} nhân vật) qua Unified Provider Registry...`);
+    await providers.createCharacterAssets(sb, { force, provider, model, imageModel });
   }
 
-  // 1. RENDER GOOGLE FLOW (Bỏ qua các shot đã có file render hợp lệ qua ffprobe)
+  // 1. RENDER VISUALS VIA UNIFIED PROVIDER REGISTRY (skips valid cached shots unless --force)
   const shots = sb.shots || [];
   const renderResults = [];
 
   if (!skipRender && shots.length > 0) {
-    console.log(`\n[-] [1/4] Kiểm tra & render video cảnh quay trên Google Flow [${resolution.toUpperCase()}]...`);
-    await flow.renderStoryboard(sb, { resolution, sbPath: resolvedPath, force });
+    console.log(`\n[-] [1/4] Kiểm tra & render cảnh quay qua Unified Provider Registry [${resolution.toUpperCase()}]...`);
+    await providers.renderStoryboard(sb, {
+      resolution,
+      sbPath: resolvedPath,
+      force,
+      provider,
+      model,
+      imageModel
+    });
     for (let i = 0; i < shots.length; i++) {
       const s = shots[i];
       const shotId = s.id || `shot_${String(i + 1).padStart(2, '0')}`;
-      const outFile = path.join(epRenderDir, `${shotId}.mp4`);
+      const shotTarget = providers.catalog.resolveGenerationTarget(s, sb, { provider, model, imageModel });
+      const ext = shotTarget.modality === 'image' ? '.png' : '.mp4';
+      const outFile = path.join(epRenderDir, `${shotId}${ext}`);
       renderResults.push({
         shotId,
         status: fs.existsSync(outFile) ? 'rendered' : 'missing',
-        file: outFile
+        file: outFile,
+        provider: shotTarget.provider,
+        model: shotTarget.model
       });
     }
   } else {
-    console.log(`\n[-] [1/4] Bỏ qua bước Google Flow render.`);
+    console.log(`\n[-] [1/4] Bỏ qua bước render visual.`);
   }
 
   // 2. TẠO LỜI THOẠI TTS (Tự động bỏ qua khi chế độ cinema_silent / tts: false)
@@ -549,6 +569,9 @@ async function runLoop(storyboardPaths = [], options = {}) {
     force = false,
     channel = null,
     audioMix = null,
+    provider = null,
+    model = null,
+    imageModel = null,
     delayMs = 5000,
     stopOnQuota = true
   } = options;
@@ -591,7 +614,10 @@ async function runLoop(storyboardPaths = [], options = {}) {
         skipVoice,
         force,
         channel,
-        audioMix
+        audioMix,
+        provider,
+        model,
+        imageModel
       });
 
       if (res.publicationSuccess) {

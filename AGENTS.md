@@ -20,7 +20,7 @@ Self-contained engineering and operational instructions for coding agents workin
   1. **Geometry:** `aspect_ratio` (`9:16`, `16:9`, `1:1`, `4:5`) & `resolution` (`1080p` Cloud Super-Res vs. `720p` Direct CDN).
   2. **Timeline:** `shots_count` × `duration_per_shot_sec` (4s, 6s, 8s, 10s) for video clips, or variable per-cut durations for static image-cut sequences.
   3. **Voice & Calibration:** `provider` (`vieneu`, `f5-tts`, `elevenlabs`), provider-specific voice config (`assets/voice_profiles.json` for `vieneu`, storyboard `voice.ref_audio`/`ref_text` or direct-CLI env vars for `f5-tts`, inline `storyboard.voice_profiles` for `elevenlabs`), `target_density_wps`, and engine parameters (`temperature`, `watermark`, `speed`, `studio_eq`).
-  4. **Visuals & Guardrails:** `engine` / `model` (`Omni 1.1 Flash`, `Veo 3.1`, `flow_video`, `nano_banana_pro`), optional `@Character` ingredient chips (`flow_mode: "ingredients"`), and prompt cleanliness guardrails.
+  4. **Visuals & Guardrails:** `provider` (`google-flow`, `gateway`), `model` / `image_model` (defaults: `Omni 1.2 Flash` / `Nano Banana 3`, backward-compatible with `Omni 1.1 Flash`, `Nano Banana Pro`, `Veo 3.1`), optional `@Character` ingredient chips (`flow_mode: "ingredients"`), and prompt cleanliness guardrails.
   5. **Subtitles & Typography:** `hardsub` (`true` vs. `false`) and presets (`clean`, `bouncy_neon`, `dual_zone_cinema`), or data-driven HyperFrames overlays via `./videogen podcast-short`.
   6. **Audio Mixing Bus:** 3-channel independent gain matrix (`voice_volume`, `sfx_volume`, `bgm_path`, `bgm_volume`; set `bgm_volume: 0` to omit BGM).
 
@@ -119,12 +119,12 @@ Configured via `voice.provider` (`vieneu`, `f5-tts`, `elevenlabs`), each reading
    - **Anti-Voice-Doubling Guard:** Captures `previousHistoryId` before synthesis and waits for a new matching history item; `engine/compositor.js` enforces an MD5 uniqueness assertion across all voice files and aborts on duplicate hashes.
 
 ### 3.4. Visual Production Technical Protocols (`engine/flow.js`, `engine/explainer.js`, `engine/thumbnail.js`)
-1. **Video Mode (`Omni 1.1 Flash` / `Veo 3.1`):**
+1. **Video Mode (`Omni 1.2 Flash` / `Omni 1.1 Flash` / `Veo 3.1`):**
    - Supports `16:9` (`crop_16_9`) and `9:16` (`crop_9_16`), optional `flow_mode: "ingredients"` with exact ingredient matching (`matchExactIngredientOption`), and Flow `/character` asset creation (`./videogen character`).
    - Cloud 1080p Super-Resolution is monitored via TypeSafe Jev (`browser-jev classify`), falling back to 720p direct CDN on cloud queue errors (~70ms).
-   - Existing clips validated by `ffprobe` are skipped unless `--force` is passed.
-2. **Image Mode (`Nano Banana Pro` — 0 Credits):**
-   - `ensureFlowSettings` locks Google Flow into Image mode, target aspect ratio, and `Nano Banana Pro` before batch submission (fail-closed on empty DOM).
+   - Existing clips validated by `ffprobe` are skipped unless `--force` is passed or the provider/model/ingredient content hash changed.
+2. **Image Mode (`Nano Banana 3` default / `Nano Banana Pro` — 0 Credits):**
+   - `ensureFlowSettings` locks Google Flow into Image mode, target aspect ratio, and the resolved image model via `engine/providers/catalog.js` before batch submission (fail-closed on empty DOM or missing dropdown option).
    - Downloads signed CDN images inside the authenticated Chrome session via CDP `evaluate()` returning Base64 (sliced with `indexOf(',')` to avoid string duplication), enforces MD5 deduplication against `seenHashes`, and prunes offscreen Flow DOM/Blob memory (`pruneFlowDomMemory`, `cdp.releaseMemory`).
    - `applyMultiImagePacing` in `engine/explainer.js` splits long spoken clauses into multiple timed cuts while `tts.isContinuationSubCut` ensures voice is synthesized only once per unique clause.
 3. **Thumbnail Prompt Hygiene (`engine/thumbnail.js`):**

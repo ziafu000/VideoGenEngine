@@ -1,0 +1,589 @@
+/**
+ * engine/providers/index.js: Unified Provider Registry & Multi-Provider Router.
+ *
+ * Central entry point for visual (`image`, `video`, `character_sheet`) and `llm`
+ * generation across interchangeable providers (`google-flow`, `gateway`, or custom).
+ *
+ * Enforces:
+ *   - 5-level override resolution (`CLI > Shot > Storyboard > .env > Default`)
+ *   - Pre-render fail-fast capability validation (`image`, `video`, `video_ingredients`, `character_sheet`, `llm`)
+ *   - Content-hash caching incorporating `provider` and normalized `model`
+ *   - Shared post-render MD5 zero-dupe guard and `ffprobe` validation
+ */
+
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const config = require('../config');
+const flow = require('../flow');
+const catalog = require('./catalog');
+const googleFlowProvider = require('./google_flow');
+const gatewayProvider = require('./gateway');
+
+const registry = new Map();
+
+function registerProvider(provider) {
+  if (!provider || typeof provider !== 'object' || !provider.id || typeof provider.id !== 'string') {
+    throw new Error('registerProvider yêu cầu object có thuộc tính "id" hợp lệ.');
+  }
+  const id = provider.id.trim().toLowerCase();
+  const caps = provider.capabilities && typeof provider.capabilities === 'object'
+    ? provider.capabilities
+    : {};
+
+  const normalized = {
+    ...provider,
+    id,
+    name: provider.name || id,
+    capabilities: {
+      image: Boolean(caps.image),
+      video: Boolean(caps.video),
+      video_ingredients: Boolean(caps.video_ingredients),
+      character_sheet: Boolean(caps.character_sheet),
+      llm: Boolean(caps.llm)
+    }
+  };
+  registry.set(id, normalized);
+  return normalized;
+}
+
+function unregisterProvider(id) {
+  if (!id) return false;
+  return registry.delete(String(id).trim().toLowerCase());
+}
+
+function getKnownProviderIds() {
+  return new Set(registry.keys());
+}
+
+function getProvider(id) {
+  if (!id) return null;
+  const normalizedId = catalog.normalizeProviderId(id, getKnownProviderIds());
+  return registry.get(normalizedId) || null;
+}
+
+function listProviders() {
+  return Array.from(registry.values()).map(p => ({
+    id: p.id,
+    name: p.name,
+    capabilities: { ...p.capabilities }
+  }));
+}
+
+function resolveProvider(id) {
+  const provider = getProvider(id);
+  if (!provider) {
+    const available = Array.from(registry.keys()).join(', ');
+    throw new Error(`Provider không tồn tại: "${id}". Các provider đã đăng ký: [${available}].`);
+  }
+  return provider;
+}
+
+/**
+ * Fail-fast capability check before running generation or opening browser sessions.
+ */
+function validateCapabilities(provider, requirements = {}, contextLabel = 'request') {
+  const caps = (provider && provider.capabilities) || {};
+  const pid = (provider && provider.id) || 'unknown';
+
+  if (requirements.image && !caps.image) {
+    throw new Error(`[Provider Capability Error] Provider "${pid}" không hỗ trợ tạo ảnh (image) cho ${contextLabel}.`);
+  }
+  if (requirements.video && !caps.video) {
+    throw new Error(`[Provider Capability Error] Provider "${pid}" không hỗ trợ tạo video (video) cho ${contextLabel}.`);
+  }
+  if (requirements.llm && !caps.llm) {
+    throw new Error(`[Provider Capability Error] Provider "${pid}" không hỗ trợ LLM text/vision (llm) cho ${contextLabel}. Hãy dùng --provider=gateway.`);
+  }
+  if (requirements.video_ingredients && !caps.video_ingredients) {
+    throw new Error(
+      `[Provider Capability Error] ${contextLabel} sử dụng ingredients / reference_video / characters[], nhưng provider "${pid}" không hỗ trợ "video_ingredients". ` +
+      `Hãy chuyển sang --provider=google-flow hoặc bỏ ingredients trên shot này.`
+    );
+  }
+  if (requirements.character_sheet && !caps.character_sheet) {
+    throw new Error(
+      `[Provider Capability Error] ${contextLabel} yêu cầu tạo tài sản nhân vật (character_sheet), nhưng provider "${pid}" không hỗ trợ "character_sheet". ` +
+      `Hãy dùng --provider=google-flow.`
+    );
+  }
+  return true;
+}
+
+// Register built-in providers
+registerProvider(googleFlowProvider);
+registerProvider(gatewayProvider);
+
+/**
+ * Single image generation entry point via Unified Provider Registry.
+ */
+async function generateImage(options = {}) {
+  const {
+    shot = {},
+    storyboard = {},
+    env = process.env
+  } = options;
+
+  const target = catalog.resolveGenerationTarget(
+    shot,
+    storyboard,
+    {
+      provider: options.provider,
+      model: options.model,
+      imageModel: options.imageModel,
+      modality: 'image'
+    },
+    env,
+    { knownProviders: getKnownProviderIds() }
+  );
+
+  const provider = resolveProvider(target.provider);
+  validateCapabilities(provider, { image: true }, options.contextLabel || 'image generation');
+
+  if (typeof provider.generateImage !== 'function') {
+    throw new Error(`Provider "${provider.id}" chưa cài đặt phương thức generateImage().`);
+  }
+
+  return await provider.generateImage({
+    ...options,
+    model: target.model,
+    modelId: target.modelId,
+    modelSpec: target.spec,
+    provider: provider.id,
+    env
+  });
+}
+
+/**
+ * Single video generation entry point via Unified Provider Registry.
+ */
+async function generateVideo(options = {}) {
+  const {
+    shot = {},
+    storyboard = {},
+    ingredients = [],
+    env = process.env
+  } = options;
+
+  const target = catalog.resolveGenerationTarget(
+    shot,
+    storyboard,
+    {
+      provider: options.provider,
+      model: options.model,
+      videoModel: options.videoModel,
+      modality: 'video'
+    },
+    env,
+    { knownProviders: getKnownProviderIds() }
+  );
+
+  const provider = resolveProvider(target.provider);
+  const hasIngredients = Array.isArray(ingredients) && ingredients.length > 0;
+  validateCapabilities(
+    provider,
+    { video: true, video_ingredients: hasIngredients },
+    options.contextLabel || `video generation (${options.shotId || 'shot'})`
+  );
+
+  if (typeof provider.generateVideo !== 'function') {
+    throw new Error(`Provider "${provider.id}" chưa cài đặt phương thức generateVideo().`);
+  }
+
+  return await provider.generateVideo({
+    ...options,
+    model: target.model,
+    modelId: target.modelId,
+    modelSpec: target.spec,
+    provider: provider.id,
+    ingredients,
+    env
+  });
+}
+
+/**
+ * Text / Multimodal Vision completion entry point via Unified Provider Registry.
+ */
+async function generateText(options = {}) {
+  const {
+    shot = {},
+    storyboard = {},
+    env = process.env
+  } = options;
+
+  const target = catalog.resolveGenerationTarget(
+    shot,
+    storyboard,
+    {
+      provider: options.provider,
+      model: options.model,
+      llmModel: options.llmModel,
+      modality: 'llm'
+    },
+    env,
+    { knownProviders: getKnownProviderIds() }
+  );
+
+  const provider = resolveProvider(target.provider);
+  validateCapabilities(provider, { llm: true }, options.contextLabel || 'llm generateText');
+
+  if (typeof provider.generateText !== 'function') {
+    throw new Error(`Provider "${provider.id}" chưa cài đặt phương thức generateText().`);
+  }
+
+  return await provider.generateText({
+    ...options,
+    model: target.model,
+    modelId: target.modelId,
+    modelSpec: target.spec,
+    provider: provider.id,
+    env
+  });
+}
+
+/**
+ * Character sheet creation routed through Unified Provider Registry with fail-fast capability check.
+ */
+async function createCharacterAssets(sb, options = {}) {
+  const env = options.env || process.env;
+  const target = catalog.resolveGenerationTarget(
+    {},
+    sb || {},
+    {
+      provider: options.provider,
+      model: options.imageModel || options.model,
+      imageModel: options.imageModel,
+      modality: 'image'
+    },
+    env,
+    { knownProviders: getKnownProviderIds() }
+  );
+
+  const provider = resolveProvider(target.provider);
+  validateCapabilities(provider, { character_sheet: true }, 'createCharacterAssets');
+
+  if (typeof provider.createCharacterAssets !== 'function') {
+    throw new Error(`Provider "${provider.id}" chưa cài đặt phương thức createCharacterAssets().`);
+  }
+
+  return await provider.createCharacterAssets(sb, {
+    ...options,
+    imageModel: target.model,
+    modelSpec: target.spec
+  });
+}
+
+/**
+ * Determine whether any targeted shot in a storyboard requires the Chrome CDP bridge (`google-flow`).
+ */
+function storyboardRequiresBridge(sb = {}, options = {}) {
+  const env = options.env || process.env;
+  const shots = Array.isArray(sb && sb.shots) ? sb.shots : [];
+  const targetShots = Array.isArray(options.targetShots) ? options.targetShots : [];
+  const cliOpts = {
+    provider: options.provider,
+    model: options.model,
+    imageModel: options.imageModel,
+    videoModel: options.videoModel
+  };
+
+  if (Array.isArray(sb && sb.characters) && sb.characters.length > 0 && !options.skipCharacters) {
+    const charTarget = catalog.resolveGenerationTarget({}, sb, { ...cliOpts, modality: 'image' }, env, { knownProviders: getKnownProviderIds() });
+    if (charTarget.provider === 'google-flow') return true;
+  }
+
+  for (let i = 0; i < shots.length; i++) {
+    const s = shots[i];
+    const shotId = config.sanitizeIdentifier(s.id || `shot_${String(i + 1).padStart(2, '0')}`, `shot_${i + 1}`);
+    if (targetShots.length > 0 && !targetShots.includes(shotId)) continue;
+    const t = catalog.resolveGenerationTarget(s, sb, cliOpts, env, { knownProviders: getKnownProviderIds() });
+    if (t.provider === 'google-flow') return true;
+  }
+  return false;
+}
+
+/**
+ * Multi-provider storyboard renderer with upfront fail-fast capability checks,
+ * provider/model-aware content hash caching, MD5 deduplication, and lazy session pooling.
+ */
+async function renderStoryboard(sb, options = {}) {
+  const {
+    resolution: requestedResolution = null,
+    targetShots = [],
+    sbPath = '',
+    force = false,
+    provider: cliProvider = null,
+    model: cliModel = null,
+    imageModel: cliImageModel = null,
+    videoModel: cliVideoModel = null,
+    env = process.env,
+    rendersDir = config.RENDERS_DIR
+  } = options;
+
+  const cliOpts = {
+    provider: cliProvider,
+    model: cliModel,
+    imageModel: cliImageModel,
+    videoModel: cliVideoModel
+  };
+
+  const flowCfg = flow.resolveFlowVideoConfig(sb, {
+    resolution: requestedResolution || undefined,
+    model: cliModel || undefined
+  });
+  const resolution = flowCfg.resolution;
+
+  const baseName = sbPath ? path.basename(sbPath, '.json') : 'storyboard';
+  const rawEpisodeName = sb.series_id || (sb.project && sb.project.id ? sb.project.id : '') || sb.project_name || baseName;
+  const episodeName = config.sanitizeIdentifier(rawEpisodeName, 'storyboard');
+  const epRenderDir = path.resolve(rendersDir, episodeName);
+  if (!config.isPathContained(rendersDir, epRenderDir)) {
+    throw new Error(`Đường dẫn thư mục render không an toàn: ${epRenderDir}`);
+  }
+  if (!fs.existsSync(epRenderDir)) fs.mkdirSync(epRenderDir, { recursive: true });
+
+  const shots = Array.isArray(sb.shots) ? sb.shots : [];
+  const knownProviders = getKnownProviderIds();
+
+  // Phase 1: Plan & fail-fast validate ALL target shots BEFORE touching any browser or API
+  const renderPlan = [];
+  for (let i = 0; i < shots.length; i++) {
+    const s = shots[i];
+    const rawShotId = s.id || `shot_${String(i + 1).padStart(2, '0')}`;
+    const shotId = config.sanitizeIdentifier(rawShotId, `shot_${i + 1}`);
+    if (targetShots.length > 0 && !targetShots.includes(shotId)) continue;
+
+    const target = catalog.resolveGenerationTarget(s, sb, cliOpts, env, { knownProviders });
+    const provider = resolveProvider(target.provider);
+    const isShotImage = target.modality === 'image';
+    const resolvedIngredients = isShotImage
+      ? []
+      : flow.resolveShotIngredients(s, { sb, sbPath, episodeName, shotId, rendersDir });
+
+    const hasIngredients = resolvedIngredients.length > 0;
+    validateCapabilities(
+      provider,
+      {
+        image: isShotImage,
+        video: !isShotImage,
+        video_ingredients: !isShotImage && hasIngredients
+      },
+      `shot "${shotId}"`
+    );
+
+    const ext = isShotImage ? '.png' : '.mp4';
+    const outFile = path.join(epRenderDir, `${shotId}${ext}`);
+    const promptText = s.image_prompt || s.flow_prompt || s.prompt || '';
+    const hasLocalMediaIngredients = resolvedIngredients.some(ing => Boolean(ing.path));
+    const contentHash = flow.computeShotContentHash(s, {
+      isShotImage,
+      resolution,
+      ingredients: resolvedIngredients,
+      provider: target.provider,
+      model: target.modelId || target.model || ''
+    });
+    const hashFile = path.join(epRenderDir, `.${shotId}.hash`);
+
+    renderPlan.push({
+      index: i,
+      shot: s,
+      shotId,
+      target,
+      provider,
+      isShotImage,
+      resolvedIngredients,
+      hasLocalMediaIngredients,
+      outFile,
+      hashFile,
+      contentHash,
+      promptText
+    });
+  }
+
+  const seenHashes = new Set();
+  const seenVideoHashes = new Set();
+  if (fs.existsSync(epRenderDir)) {
+    for (const f of fs.readdirSync(epRenderDir)) {
+      try {
+        if (f.endsWith('.png')) {
+          seenHashes.add(crypto.createHash('md5').update(fs.readFileSync(path.join(epRenderDir, f))).digest('hex'));
+        } else if (f.endsWith('.mp4')) {
+          seenVideoHashes.add(crypto.createHash('md5').update(fs.readFileSync(path.join(epRenderDir, f))).digest('hex'));
+        }
+      } catch {}
+    }
+  }
+
+  const summaryHeader = renderPlan.length > 0
+    ? `${renderPlan[0].target.provider}/${renderPlan[0].target.model || 'default'}`
+    : 'empty';
+  console.log(`=== BẮT ĐẦU RENDER (${summaryHeader}) CHO: ${(sb.project && sb.project.title) || sb.title || episodeName} [${flowCfg.ratio} · ${resolution.toUpperCase()}] ===`);
+
+  const activeSessions = new Map();
+  const results = [];
+
+  try {
+    for (const item of renderPlan) {
+      const {
+        index,
+        shot,
+        shotId,
+        target,
+        provider,
+        isShotImage,
+        resolvedIngredients,
+        hasLocalMediaIngredients,
+        outFile,
+        hashFile,
+        contentHash,
+        promptText
+      } = item;
+
+      if (!force) {
+        if (isShotImage) {
+          if (fs.existsSync(outFile) && fs.statSync(outFile).size > 1000 && fs.existsSync(hashFile) && fs.readFileSync(hashFile, 'utf8').trim() === contentHash) {
+            console.log(`[✓] [${index + 1}/${shots.length}] ${shotId}: Đã tồn tại với nội dung & model đồng nhất (${target.qualifiedModel}), bỏ qua.`);
+            results.push({ shotId, status: 'cached', file: outFile, provider: target.provider, model: target.model });
+            continue;
+          }
+        } else if (fs.existsSync(outFile)) {
+          const cacheDecision = flow.shouldSkipCachedVideo(outFile, hashFile, contentHash, hasLocalMediaIngredients);
+          if (cacheDecision.skip) {
+            const existingProbe = cacheDecision.probe;
+            console.log(`[✓] [${index + 1}/${shots.length}] ${shotId}: Đã tồn tại & đạt kiểm định ffprobe (${existingProbe.width}x${existingProbe.height}, ${existingProbe.duration.toFixed(2)}s), bỏ qua (dùng --force để render lại).`);
+            results.push({ shotId, status: 'cached', file: outFile, provider: target.provider, model: target.model });
+            continue;
+          } else {
+            console.warn(`[!] [${index + 1}/${shots.length}] ${shotId}: Cache vô hiệu (${cacheDecision.reason}), sẽ render lại với ${target.qualifiedModel}.`);
+          }
+        }
+      }
+
+      // Lazy-open provider session (e.g. shared CDP tab for google-flow)
+      let session = activeSessions.get(provider.id) || null;
+      if (!session && typeof provider.openSession === 'function') {
+        session = await provider.openSession({ sb, options });
+        activeSessions.set(provider.id, session);
+      }
+
+      console.log(`\n>>> [${index + 1}/${shots.length}] Xử lý ${shotId} [${target.qualifiedModel}]...`);
+      try {
+        if (isShotImage) {
+          console.log(`    [-] [${target.provider}/${target.model}] Gửi câu lệnh vẽ ảnh: "${promptText.slice(0, 60)}..."`);
+          const imgRes = await provider.generateImage({
+            prompt: promptText,
+            outputPath: outFile,
+            ratio: shot.aspect_ratio || shot.ratio || flowCfg.ratio,
+            resolution,
+            model: target.model,
+            modelId: target.modelId,
+            modelSpec: target.spec,
+            flowProjectUrl: flowCfg.flowProjectUrl,
+            seenHashes,
+            session,
+            env
+          });
+          try { fs.writeFileSync(hashFile, contentHash, 'utf8'); } catch {}
+          results.push({ shotId, status: 'rendered', file: outFile, provider: target.provider, model: target.model, meta: imgRes });
+          if (provider.id === 'google-flow') {
+            await new Promise(r => setTimeout(r, 3500));
+          }
+        } else {
+          const hasTypedIngredients = Boolean(shot.reference_video) || (Array.isArray(shot.ingredients) && shot.ingredients.length > 0);
+          const effectiveFlowMode = shot.flow_mode || flowCfg.flowMode || (hasTypedIngredients ? 'ingredients' : null);
+          const shotDuration = Number(shot.duration_sec || shot.duration_seconds || shot.duration || flowCfg.clipDuration) || flowCfg.clipDuration;
+          const vidRes = await provider.generateVideo({
+            shotId,
+            prompt: promptText,
+            outputPath: outFile,
+            ratio: shot.aspect_ratio || shot.ratio || flowCfg.ratio,
+            resolution,
+            clipDuration: shotDuration,
+            durationLabel: `${shotDuration} giây`,
+            flowMode: effectiveFlowMode,
+            flowProjectUrl: flowCfg.flowProjectUrl,
+            model: target.model,
+            modelId: target.modelId,
+            modelSpec: target.spec,
+            ingredients: resolvedIngredients,
+            seenVideoHashes,
+            session,
+            env
+          });
+          try { fs.writeFileSync(hashFile, contentHash, 'utf8'); } catch {}
+          results.push({ shotId, status: 'rendered', file: outFile, provider: target.provider, model: target.model, meta: vidRes });
+        }
+      } catch (err) {
+        console.error(`    [!] Lỗi khi xử lý ${shotId} [${target.qualifiedModel}]: ${err.message}`);
+        results.push({ shotId, status: 'failed', error: err.message, provider: target.provider, model: target.model });
+        if (flow.classifyFlowShotError(err.message) === 'insufficient_credits' || err.message.includes('[Flow Preflight Error]') || err.message.includes('[Provider Capability Error]')) {
+          throw err;
+        }
+      }
+    }
+  } finally {
+    for (const [pid, session] of activeSessions.entries()) {
+      const provider = registry.get(pid);
+      if (provider && typeof provider.closeSession === 'function') {
+        await provider.closeSession(session).catch(() => {});
+      }
+    }
+    activeSessions.clear();
+  }
+
+  console.log('\n✓ Hoàn tất lượt render qua Unified Provider Registry!');
+  return {
+    episodeName,
+    renderDir: epRenderDir,
+    results
+  };
+}
+
+/**
+ * Run non-destructive health checks across all registered providers (never exposing secrets).
+ */
+async function healthCheck(options = {}) {
+  const report = {};
+  for (const provider of registry.values()) {
+    if (typeof provider.healthCheck === 'function') {
+      try {
+        report[provider.id] = await provider.healthCheck(options);
+      } catch (err) {
+        report[provider.id] = {
+          id: provider.id,
+          configured: false,
+          ready: false,
+          status: 'error',
+          detail: gatewayProvider.redactSecret(err && err.message ? err.message : String(err))
+        };
+      }
+    } else {
+      report[provider.id] = {
+        id: provider.id,
+        configured: true,
+        ready: true,
+        status: 'registered',
+        detail: 'Custom registered provider'
+      };
+    }
+  }
+  return report;
+}
+
+module.exports = {
+  catalog,
+  registerProvider,
+  unregisterProvider,
+  getProvider,
+  listProviders,
+  resolveProvider,
+  validateCapabilities,
+  storyboardRequiresBridge,
+  generateImage,
+  generateVideo,
+  generateText,
+  generateVision: generateText,
+  createCharacterAssets,
+  renderStoryboard,
+  healthCheck
+};
