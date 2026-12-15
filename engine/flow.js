@@ -409,24 +409,6 @@ function stripMaterialIconPrefix(label) {
 }
 
 /**
- * Pure helper: determine whether a DOM descriptor for `.settings-trigger-button`
- * represents a visible project-editor trigger (rejecting hidden home-page triggers).
- */
-function isSettingsTriggerVisible(desc = {}) {
-  if (!desc || typeof desc !== 'object') return false;
-  if (desc.hidden) return false;
-  const display = String(desc.display || '').trim().toLowerCase();
-  if (display === 'none') return false;
-  const visibility = String(desc.visibility || '').trim().toLowerCase();
-  if (visibility === 'hidden' || visibility === 'collapse') return false;
-  if (typeof desc.width === 'number' && desc.width <= 0) return false;
-  if (typeof desc.height === 'number' && desc.height <= 0) return false;
-  const locPath = String(desc.pathname || desc.href || '').trim();
-  if (locPath && !locPath.includes('/project/')) return false;
-  return true;
-}
-
-/**
  * Pure helper: resolve effective Google Flow video sub-mode (`ingredients` vs `frames` vs null).
  * Auto-defaults to `'ingredients'` when a shot carries ingredients and `flowMode` is unset/null/empty,
  * preventing Google Flow from staying in `Khung hình` (Frames) where `button.add-menu-trigger` is hidden.
@@ -2365,6 +2347,7 @@ async function ensureFlowProjectEditorReady(cdp, { pollTimeoutMs = 10000, pollIn
 
   if (triggerState === 'ready') return true;
   if (triggerState === 'clicked_create') {
+    cdp._verifiedFlowSettings = null;
     const stepMs = Math.max(50, Math.min(pollIntervalMs, 500));
     const deadline = Date.now() + Math.max(stepMs, pollTimeoutMs);
     while (Date.now() < deadline) {
@@ -3159,7 +3142,6 @@ module.exports = {
   classifyFlowShotError,
   normalizeIngredientLabel,
   stripMaterialIconPrefix,
-  isSettingsTriggerVisible,
   resolveEffectiveFlowMode,
   parseFlowCredits,
   normalizeIngredientSpec,

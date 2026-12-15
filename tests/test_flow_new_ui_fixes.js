@@ -606,29 +606,7 @@ class FakeNewFlowDomCdp {
   // =========================================================================
   // Test 2: P0 Visibility-aware .settings-trigger-button & home-page "Dự án mới" click
   // =========================================================================
-  console.log('Test 2: isSettingsTriggerVisible & home-page hidden settings trigger recovery...');
-
-  assert.strictEqual(
-    flow.isSettingsTriggerVisible({ hidden: true, display: 'none', width: 0, height: 0, pathname: '/' }),
-    false
-  );
-  assert.strictEqual(
-    flow.isSettingsTriggerVisible({ hidden: false, display: 'flex', width: 120, height: 36, pathname: '/' }),
-    false,
-    'Home page "/" must not be treated as an open project editor'
-  );
-  assert.strictEqual(
-    flow.isSettingsTriggerVisible({ hidden: true, display: 'none', width: 0, height: 0, pathname: '/project/abc' }),
-    false
-  );
-  assert.strictEqual(
-    flow.isSettingsTriggerVisible({ hidden: false, display: 'flex', width: 0, height: 36, pathname: '/project/abc' }),
-    false
-  );
-  assert.strictEqual(
-    flow.isSettingsTriggerVisible({ hidden: false, display: 'flex', width: 160, height: 36, pathname: '/project/abc' }),
-    true
-  );
+  console.log('Test 2: Home-page hidden settings trigger recovery & new-project cache invalidation...');
 
   // ensureVideoSettings starting on "/" with hidden .settings-trigger-button -> clicks projects-grid-new-project-button
   const homeVidCdp = new FakeNewFlowDomCdp({
@@ -652,6 +630,28 @@ class FakeNewFlowDomCdp {
   assert.strictEqual(homeVidCdp.state.subMode, 'ingredients');
   assert.strictEqual(homeVidCdp.state.ratio, '9:16');
   assert.strictEqual(homeVidCdp.state.outputCount, 'x1');
+
+  const reusedSessionCdp = new FakeNewFlowDomCdp({
+    onHomePage: true,
+    pathname: '/',
+    mode: 'video',
+    subMode: 'frames',
+    ratio: '9:16',
+    durationLabel: '8 giây',
+    outputCount: 'x1',
+    activeModelDisplay: 'Omni 1.2 Flash'
+  });
+  reusedSessionCdp._verifiedFlowSettings = 'video:ingredients:9:16:8 giây:veo-3.1-lite';
+  await flow.ensureVideoSettings({
+    model: 'veo-3.1-lite',
+    ratio: '9:16',
+    clipDuration: 8,
+    flowMode: 'ingredients',
+    cdp: reusedSessionCdp
+  });
+  assert.strictEqual(reusedSessionCdp.state.createdProjectClicks, 1);
+  assert.strictEqual(reusedSessionCdp.state.subMode, 'ingredients');
+  assert.strictEqual(reusedSessionCdp.state.activeModelDisplay, 'Veo 3.1 - Lite');
 
   // ensureFlowSettings (image mode) starting on "/" with English "New project" fallback
   const homeImgCdp = new FakeNewFlowDomCdp({
