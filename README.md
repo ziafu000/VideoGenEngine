@@ -1,10 +1,11 @@
 # 🎬 VideoGenEngine — Universal Open-Source Video Pipeline Backend (v2.0)
 
-> **Parameter-driven, zero-API-cost video pipeline backend orchestrating Google Flow, local neural TTS (VieNeu-TTS / F5-TTS), ElevenLabs, FFmpeg, HyperFrames, and TypeSafe Jev AI via Chrome DevTools Protocol (CDP).**
+> **Open-source, pure headless declarative video orchestration backend combining a structured JSON storyboard schema, a provider-agnostic Unified Provider Registry & adapter gateway (remote/local OpenAI-compatible HTTP API gateways, custom `registerProvider()` adapters, and a pluggable `google-flow` Chrome CDP browser adapter), headless Blender 3D previz & lookdev (+ Forma parametric assets), local & cloud neural TTS (VieNeu-TTS / F5-TTS / ElevenLabs), deterministic FFmpeg + HyperFrames compositing & `libass` subtitles, and automated multi-platform scheduling.**
 >
 > 💡 *A modular, cross-platform core backend for autonomous video production — keeping 100% of channel identities, storyboards, voice assets, and art styles strictly isolated in your private workspace.*
 
 [![Node.js](https://img.shields.io/badge/Node.js-v20%2B-green?logo=node.js)](https://nodejs.org/)
+[![Blender](https://img.shields.io/badge/Blender-4.2%2B%20Headless%20Previz-E87D0D?logo=blender)](https://www.blender.org/)
 [![Google Flow](https://img.shields.io/badge/Google%20Flow-Omni%201.2%20Flash%20%7C%20Nano%20Banana%203%20%7C%20Veo%203.1-4285F4?logo=google)](https://flow.google.com/)
 [![ElevenLabs](https://img.shields.io/badge/ElevenLabs-Multi--Voice%20TTS-F97316)](https://elevenlabs.io/)
 [![VieNeu-TTS](https://img.shields.io/badge/VieNeu--TTS-v3%20Turbo%2048kHz-blue)](https://github.com/pnnbao97/VieNeu-TTS)
@@ -15,7 +16,7 @@
 
 ---
 
-## 🎬 Why VideoGenEngine? — The $20 AI Video Pipeline Backend
+## 🎬 Why VideoGenEngine? — Declarative Headless Video Orchestration
 
 <div align="center">
   <table>
@@ -52,17 +53,16 @@
   </table>
 </div>
 
-### 💡 The Cost-Effective Alternative to Fragmented Paid Video APIs
-Building automated AI video pipelines traditionally relies on expensive, fragmented SaaS stacks combining paid LLM APIs with per-second video generation credits ($150+/month) and brittle manual editing.
+### 💡 Systems Architecture vs. Ad-Hoc Media Pipelines
+Building automated video production pipelines often devolves into brittle glue scripts, tightly coupled vendor calls, and manual NLE assembly. VideoGenEngine replaces ad-hoc workflows with a deterministic, schema-driven backend engineered for modularity, reproducibility, and provider portability.
 
-| Feature / Metric | Fragmented SaaS Stack | VideoGenEngine Backend |
+| Systems Dimension | Ad-Hoc Scripts & Manual NLE Workflows | VideoGenEngine Core Backend |
 | :--- | :--- | :--- |
-| **Monthly Cost** | **$150+ / month** (API tokens + video credits) | **$20 / month** (Your existing Google AI plan) |
-| **Video Generation** | Per-second API charges & strict quotas | **Unified Provider Registry**: **Google Flow** (Omni 1.2 Flash / Nano Banana 3 / Veo 3.1 via CDP) or optional **HTTP Gateway** (LiteLLM / Vercel AI Gateway / OpenRouter) |
-| **Video Resolution** | 720p base web downloads | **1080p Cloud Super-Resolution** (with 70ms Jev fallback to 720p) |
-| **Character Consistency** | Prompt guesswork & face drift | **`@Character` Asset Chips** locked via Chrome CDP |
-| **Voice & Subtitles** | Clashing AI dialogue & manual captioning | **Local Neural TTS (VieNeu / F5-TTS) + ElevenLabs + libass ASS** |
-| **Orchestration** | Hours of manual clicking & NLE stitching | **1-Command Deterministic CLI** (`./videogen run`) |
+| **Architecture & Declarative Schema** | Imperative glue scripts, hardcoded media paths, and format-specific pipelines | **Structured JSON Storyboard Schema** (6 orthogonal parameter dimensions: geometry, timeline, voice, visuals, subtitles, audio mix) with strict workspace isolation |
+| **Provider Abstraction & Pluggable Adapters** | Tightly coupled to a single vendor SDK or manual browser exports | **Unified Provider Registry & Adapter Gateway**: remote & local OpenAI-compatible **HTTP API Gateways** (`gateway`: LiteLLM / Vercel AI Gateway / OpenRouter / local loopback endpoints), custom **`registerProvider()` adapters**, and a pluggable **Chrome CDP browser adapter** (`google-flow`: Omni 1.2 Flash / Nano Banana 3 / Veo 3.1, with 1080p upscale & 70ms Jev fallback) |
+| **3D Previz & Asset Consistency** | Prompt guesswork, inconsistent geometry, and character drift across shots | **Headless Blender 3D Previz & Lookdev** (`./videogen previz`) + **Forma Parametric `.glb` Assets** (`./videogen asset3d`) + `@Character` ingredient references |
+| **Voice & Deterministic Compositing** | Unsynced dialogue, container timebase freezes (`-c copy`), and manual captioning | **Local & Cloud Neural TTS** (VieNeu-TTS / F5-TTS / ElevenLabs), single-pass **FFmpeg Concat Filter**, **HyperFrames** overlays, **`libass` ASS subtitles**, and MD5 deduplication guards |
+| **Reproducible CLI Orchestration & Scheduling** | Hours of manual NLE stitching and repetitive dashboard uploads | **Deterministic Headless CLI** (`./videogen run`, `./videogen loop`) with content-hash caching, preflight diagnostics (`doctor`), and automated multi-platform scheduling (YouTube, Facebook Reels, TikTok) |
 
 * **Token-Efficient Agent Architecture:** Instead of forcing an AI agent to write ephemeral glue scripts or guess FFmpeg flags, VideoGenEngine exposes deterministic, modular CLI subcommands (`./videogen`). Any coding or directing agent can orchestrate full pipelines from a declarative JSON storyboard.
 
