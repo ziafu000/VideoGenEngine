@@ -2260,7 +2260,8 @@ async function downloadLatest(targetFile, options = {}) {
 /**
  * Read current Google Flow credit balance, daily refresh label, and account badge
  * by opening `<flow-account-panel>` from the header user button, parsing values,
- * and closing the panel with `Escape`. Strictly read-only (0 credits).
+ * and closing the panel with `Escape` (falling back to the close button/backdrop).
+ * Strictly read-only (0 credits).
  */
 async function getFlowCredits(cdpOrOptions = null) {
   const existingCdp = (cdpOrOptions && typeof cdpOrOptions.evaluate === 'function')
@@ -2311,9 +2312,20 @@ async function getFlowCredits(cdpOrOptions = null) {
     return parseFlowCredits(raw || {});
   } finally {
     if (openedPanel) {
-      await cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', windowsVirtualKeyCode: 27, text: '' }).catch(() => {});
-      await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', windowsVirtualKeyCode: 27, text: '' }).catch(() => {});
+      await cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27, text: '' }).catch(() => {});
+      await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27, text: '' }).catch(() => {});
       await sleep(200);
+      const stillOpen = await cdp.evaluate(`(() => {
+        const panel = document.querySelector('flow-account-panel');
+        if (!panel) return false;
+        const closeBtn = panel.querySelector('button.close-btn, button[aria-label*="Đóng"], button[aria-label*="Close"], button.close-button')
+          || document.querySelector('.cdk-overlay-backdrop');
+        if (closeBtn) closeBtn.click();
+        return true;
+      })()`).catch(() => false);
+      if (stillOpen) {
+        await sleep(200);
+      }
     }
     cdp.close();
   }

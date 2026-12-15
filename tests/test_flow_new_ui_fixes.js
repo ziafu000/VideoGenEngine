@@ -236,6 +236,8 @@ class FakeNewFlowDomCdp {
       popoverOpen: Boolean(state.popoverOpen),
       modelDropdownOpen: false,
       accountPanelOpen: false,
+      accountPanelIgnoreEscape: Boolean(state.accountPanelIgnoreEscape),
+      accountPanelCloseClicks: 0,
       accountHeaderAria: state.accountHeaderAria || 'Thông tin về tài khoản',
       hasAccountButton: state.hasAccountButton !== false,
       creditsText: state.creditsText !== undefined ? state.creditsText : '140 tín dụng Google Flow',
@@ -264,7 +266,9 @@ class FakeNewFlowDomCdp {
       } else if (this.state.popoverOpen) {
         this.state.popoverOpen = false;
       } else if (this.state.accountPanelOpen) {
-        this.state.accountPanelOpen = false;
+        if (!this.state.accountPanelIgnoreEscape) {
+          this.state.accountPanelOpen = false;
+        }
       } else if (this.state.ingredientOverlayOpen) {
         this.state.ingredientOverlayOpen = false;
       }
@@ -306,6 +310,15 @@ class FakeNewFlowDomCdp {
       if (st.refreshLabel) {
         panel.appendChild(new FakeElement('SPAN', { classes: ['refresh-daily-label'], innerText: st.refreshLabel }));
       }
+      panel.appendChild(new FakeElement('BUTTON', {
+        classes: ['close-btn'],
+        attrs: { 'aria-label': 'Đóng bảng điều khiển tài khoản' },
+        innerText: 'close',
+        onClick: () => {
+          st.accountPanelCloseClicks++;
+          st.accountPanelOpen = false;
+        }
+      }));
       root.appendChild(panel);
     }
 
@@ -820,6 +833,19 @@ class FakeNewFlowDomCdp {
   assert.strictEqual(enCredits.credits, 1000);
   assert.strictEqual(enCredits.accountBadge, 'PRO');
   assert.strictEqual(creditsEnCdp.state.accountPanelOpen, false);
+
+  // Fallback close when unfocused CDP Escape does not dismiss flow-account-panel
+  const creditsFallbackCloseCdp = new FakeNewFlowDomCdp({
+    accountPanelIgnoreEscape: true,
+    creditsText: '140 tín dụng Google Flow',
+    refreshLabel: 'Đặt lại lúc 10:45 vào 17 thg 12',
+    accountBadge: 'ULTRA'
+  });
+  const fbCredits = await flow.getFlowCredits(creditsFallbackCloseCdp);
+  assert.strictEqual(fbCredits.credits, 140);
+  assert.strictEqual(creditsFallbackCloseCdp.state.escapePresses, 1);
+  assert.strictEqual(creditsFallbackCloseCdp.state.accountPanelCloseClicks, 1);
+  assert.strictEqual(creditsFallbackCloseCdp.state.accountPanelOpen, false, 'getFlowCredits must fall back to close-btn when Escape leaves panel open');
 
   const missingBtnCdp = new FakeNewFlowDomCdp({ hasAccountButton: false });
   const emptyCredits = await flow.getFlowCredits(missingBtnCdp);
