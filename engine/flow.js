@@ -58,18 +58,35 @@ async function pruneFlowDomMemory(cdp, maxTiles = 12) {
   }
 }
 
+const FIND_VISIBLE_SETTINGS_TRIGGER_FN = `function findVisibleSettingsTrigger() {
+  const btns = Array.from(document.querySelectorAll('.settings-trigger-button, button.prompt-settings-trigger'));
+  return btns.find((b) => {
+    if (!b || b.hidden || (typeof b.getAttribute === 'function' && b.getAttribute('hidden') !== null)) return false;
+    if (typeof getComputedStyle === 'function') {
+      const cs = getComputedStyle(b);
+      if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return false;
+    }
+    if (typeof b.getBoundingClientRect === 'function') {
+      const r = b.getBoundingClientRect();
+      if (r && (r.width <= 0 || r.height <= 0)) return false;
+    }
+    return true;
+  }) || null;
+}`;
+
 // 1. Get status of Google Flow UI
 async function getStatus(options = {}) {
   const cdp = await getFlowClient(options.cdp);
   try {
     return await cdp.evaluate(`(() => {
+      ${FIND_VISIBLE_SETTINGS_TRIGGER_FN}
       const pm = document.querySelector('.ProseMirror');
       const genBtn = document.querySelector('button.generate-icon-button, button[aria-label="Start generation"], button[aria-label="Bắt đầu tạo"]');
       const videoTiles = document.querySelectorAll('flow-video-tile');
       const pendingTile = document.querySelector('flow-pending-tile');
       const loading = document.querySelectorAll('mat-progress-spinner, mat-progress-bar, .loading, .spinner');
       const activeChips = Array.from(document.querySelectorAll('flow-character-ingredient-chip')).filter(c => !c.innerText.includes('add'));
-      const settingsBtn = document.querySelector('.settings-trigger-button, button.prompt-settings-trigger');
+      const settingsBtn = findVisibleSettingsTrigger();
 
       return {
         promptValue: pm ? pm.innerText.trim() : null,
@@ -362,11 +379,79 @@ function shouldSkipCachedVideo(outFile, hashFile, contentHash, hasLocalMediaIngr
   return { skip: true, reason: 'valid_cached', probe };
 }
 
+const MATERIAL_ICON_LIGATURES = new Set([
+  'image', 'images', 'photo', 'photo_library', 'collections', 'perm_media',
+  'videocam', 'movie', 'video_library', 'smart_display',
+  'accessibility_new', 'person', 'people', 'group', 'face', 'portrait', 'badge',
+  'drive_folder_upload', 'upload', 'upload_file', 'file_upload', 'cloud_upload', 'folder',
+  'dashboard', 'grid_view', 'apps', 'category',
+  'brush', 'palette', 'style', 'auto_awesome',
+  'voice_selection', 'mic', 'record_voice_over', 'graphic_eq'
+]);
+
 /**
- * Pure helper: match bilingual VI/EN Google Flow Ingredients picker tab labels.
+ * Pure helper: strip a leading Material icon ligature token from a UI tab label
+ * when followed by actual label text (e.g. "image Hình ảnh" -> "hình ảnh",
+ * "accessibility_new Nhân vật" -> "nhân vật", while preserving bare "image" -> "image").
+ */
+function stripMaterialIconPrefix(label) {
+  const norm = normalizeIngredientLabel(label);
+  if (!norm) return '';
+  const spaceIdx = norm.indexOf(' ');
+  if (spaceIdx <= 0) return norm;
+  const firstToken = norm.slice(0, spaceIdx);
+  const rest = norm.slice(spaceIdx + 1).trim();
+  if (!rest) return norm;
+  if (MATERIAL_ICON_LIGATURES.has(firstToken) || /^[a-z][a-z0-9]*(?:_[a-z0-9]+)+$/.test(firstToken)) {
+    return rest;
+  }
+  return norm;
+}
+
+/**
+ * Pure helper: resolve effective Google Flow video sub-mode (`ingredients` vs `frames` vs null).
+ * Auto-defaults to `'ingredients'` when a shot carries ingredients and `flowMode` is unset/null/empty,
+ * preventing Google Flow from staying in `Khung hình` (Frames) where `button.add-menu-trigger` is hidden.
+ */
+function resolveEffectiveFlowMode(flowMode, ingredients = []) {
+  const normalized = typeof flowMode === 'string' ? flowMode.trim().toLowerCase() : '';
+  if (normalized) return normalized;
+  if (Array.isArray(ingredients) && ingredients.length > 0) {
+    return 'ingredients';
+  }
+  return null;
+}
+
+/**
+ * Pure helper: parse Google Flow account panel credit metadata from raw DOM strings.
+ * Handles English ("1,250 Google Flow credits") and Vietnamese ("140 tín dụng Google Flow",
+ * "1.250 tín dụng Google Flow") formats cleanly.
+ */
+function parseFlowCredits(raw = {}) {
+  const creditsText = String((raw && raw.creditsText) || '').replace(/\s+/g, ' ').trim();
+  const refreshLabel = String((raw && (raw.refreshLabel || raw.refreshText)) || '').replace(/\s+/g, ' ').trim();
+  const accountBadge = String((raw && raw.accountBadge) || '').replace(/\s+/g, ' ').trim();
+  let credits = null;
+  const numMatch = creditsText.match(/(\d+(?:[.,]\d{3})+|\d+)/);
+  if (numMatch) {
+    const digitsOnly = numMatch[1].replace(/[.,]/g, '');
+    const parsed = parseInt(digitsOnly, 10);
+    if (Number.isFinite(parsed)) credits = parsed;
+  }
+  return {
+    credits,
+    creditsText,
+    refreshLabel,
+    accountBadge
+  };
+}
+
+/**
+ * Pure helper: match bilingual VI/EN Google Flow Ingredients picker tab labels,
+ * tolerating leading Material icon ligature tokens in `innerText`.
  */
 function matchIngredientTabLabel(label, type) {
-  const norm = normalizeIngredientLabel(label);
+  const norm = stripMaterialIconPrefix(label);
   const t = String(type || '').trim().toLowerCase();
   if (!norm || !t) return false;
   const tabMap = {
@@ -479,15 +564,33 @@ async function tryClickExactOverlayOption(cdp, targetName, options = {}) {
 async function switchIngredientTab(cdp, tabType) {
   const tabs = await cdp.evaluate(`(() => {
     const candidates = Array.from(document.querySelectorAll('.cdk-overlay-pane [role="tab"], .cdk-overlay-pane button, .cdk-overlay-pane mat-list-item'));
-    return candidates.map((el, index) => ({
-      index,
-      text: el.innerText || el.textContent || '',
-      ariaLabel: el.getAttribute('aria-label') || ''
-    }));
+    return candidates.map((el, index) => {
+      let cleanText = '';
+      if (typeof el.cloneNode === 'function') {
+        try {
+          const clone = el.cloneNode(true);
+          if (typeof clone.querySelectorAll === 'function') {
+            clone.querySelectorAll('mat-icon, .material-icons, .material-symbols-outlined, .material-symbols-rounded, [aria-hidden="true"]').forEach(n => n.remove());
+          }
+          cleanText = (clone.textContent || '').replace(/\\s+/g, ' ').trim();
+        } catch {}
+      }
+      const rawText = el.innerText || el.textContent || '';
+      return {
+        index,
+        text: cleanText || rawText,
+        rawText,
+        ariaLabel: el.getAttribute('aria-label') || ''
+      };
+    });
   })()`);
 
   if (!Array.isArray(tabs) || tabs.length === 0) return false;
-  const hit = tabs.find(t => matchIngredientTabLabel(t.text, tabType) || matchIngredientTabLabel(t.ariaLabel, tabType));
+  const hit = tabs.find(t =>
+    matchIngredientTabLabel(t.text, tabType) ||
+    matchIngredientTabLabel(t.rawText, tabType) ||
+    matchIngredientTabLabel(t.ariaLabel, tabType)
+  );
   if (!hit || typeof hit.index !== 'number') return false;
 
   return await cdp.evaluate(`((targetIndex) => {
@@ -538,7 +641,8 @@ function findUploadButtonIndex(candidates = []) {
     }))
     .filter(c => {
       if (c.role === 'tab' || c.inTab) return false;
-      if (c.text && tabLabels.has(c.text) && !c.aria.includes('tải nội dung') && !c.aria.includes('upload file') && !c.aria.includes('upload media')) {
+      const strippedText = stripMaterialIconPrefix(c.text);
+      if ((c.text && tabLabels.has(c.text) || (strippedText && tabLabels.has(strippedText))) && !c.aria.includes('tải nội dung') && !c.aria.includes('upload file') && !c.aria.includes('upload media')) {
         return false;
       }
       return true;
@@ -1019,10 +1123,14 @@ async function submitPrompt(promptText, options = {}) {
     // Check if Google Flow is out of credits before submitting
     const creditState = await cdp.evaluate(`(() => {
       const warnBtn = document.querySelector('.prompt-warning-button');
-      const creditBanner = document.querySelector('.credit-banner, [class*="credit-banner"]');
+      const bannerNodes = Array.from(document.querySelectorAll('flow-credit-banner, .credit-banner, [class*="credit-banner"]'));
+      const bannerText = bannerNodes
+        .map(el => (el.innerText || el.textContent || '').trim())
+        .filter(Boolean)
+        .join(' ');
       return {
         warnLabel: warnBtn ? (warnBtn.getAttribute('aria-label') || '') : '',
-        bannerText: creditBanner ? (creditBanner.innerText || '') : ''
+        bannerText
       };
     })()`);
     const creditCheck = detectInsufficientCredits(creditState);
@@ -1737,7 +1845,13 @@ async function openFlowProject(projectUrl, options = {}) {
       const start = Date.now();
       while (Date.now() - start < 25000) {
         await sleep(800);
-        const ready = await cdp.evaluate(`Boolean(document.querySelector('.settings-trigger-button, button.prompt-settings-trigger, .ProseMirror, flow-project-nav-list'))`).catch(() => false);
+        const ready = await cdp.evaluate(`(() => {
+          ${FIND_VISIBLE_SETTINGS_TRIGGER_FN}
+          const loc = typeof location !== 'undefined' && location ? location : null;
+          const locPath = loc ? (loc.pathname || loc.href || '') : '';
+          if (locPath && !locPath.includes('/project/')) return false;
+          return Boolean(findVisibleSettingsTrigger() || document.querySelector('.ProseMirror, flow-project-nav-list'));
+        })()`).catch(() => false);
         if (ready) break;
       }
       await sleep(1000);
@@ -2143,10 +2257,135 @@ async function downloadLatest(targetFile, options = {}) {
   return await downloadLatestDirect(targetFile, options);
 }
 
+/**
+ * Read current Google Flow credit balance, daily refresh label, and account badge
+ * by opening `<flow-account-panel>` from the header user button, parsing values,
+ * and closing the panel with `Escape` (falling back to the close button/backdrop).
+ * Strictly read-only (0 credits).
+ */
+async function getFlowCredits(cdpOrOptions = null) {
+  const existingCdp = (cdpOrOptions && typeof cdpOrOptions.evaluate === 'function')
+    ? cdpOrOptions
+    : (cdpOrOptions && cdpOrOptions.cdp ? cdpOrOptions.cdp : null);
+  const cdp = await getFlowClient(existingCdp);
+  let openedPanel = false;
+  try {
+    const alreadyOpen = await cdp.evaluate(`Boolean(document.querySelector('flow-account-panel .credits-count, flow-account-panel'))`);
+    if (!alreadyOpen) {
+      const clicked = await cdp.evaluate(`(() => {
+        const btn = document.querySelector(
+          'flow-header-user-icon .header-user-button[aria-label="Thông tin về tài khoản"], ' +
+          'flow-header-user-icon .header-user-button[aria-label="Account info"], ' +
+          'flow-header-user-icon .header-user-button[aria-label="Account information"], ' +
+          'flow-header-user-icon .header-user-button[aria-label="Google Account"], ' +
+          'flow-header-user-icon .header-user-button, ' +
+          'button.header-user-button'
+        );
+        if (!btn) return false;
+        btn.click();
+        return true;
+      })()`);
+      if (!clicked) {
+        return parseFlowCredits({});
+      }
+      openedPanel = true;
+      for (let i = 0; i < 10; i++) {
+        await sleep(150);
+        const hasPanel = await cdp.evaluate(`Boolean(document.querySelector('flow-account-panel .credits-count'))`).catch(() => false);
+        if (hasPanel) break;
+      }
+    }
+
+    const raw = await cdp.evaluate(`(() => {
+      const panel = document.querySelector('flow-account-panel');
+      if (!panel) return { creditsText: '', refreshLabel: '', accountBadge: '' };
+      const creditsEl = panel.querySelector('.credits-count');
+      const refreshEl = panel.querySelector('.refresh-daily-label');
+      const badgeEl = panel.querySelector('.account-badge');
+      return {
+        creditsText: creditsEl ? (creditsEl.innerText || creditsEl.textContent || '').trim() : '',
+        refreshLabel: refreshEl ? (refreshEl.innerText || refreshEl.textContent || '').trim() : '',
+        accountBadge: badgeEl ? (badgeEl.innerText || badgeEl.textContent || '').trim() : ''
+      };
+    })()`);
+
+    return parseFlowCredits(raw || {});
+  } finally {
+    if (openedPanel) {
+      await cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27, text: '' }).catch(() => {});
+      await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27, text: '' }).catch(() => {});
+      await sleep(200);
+      const stillOpen = await cdp.evaluate(`(() => {
+        const panel = document.querySelector('flow-account-panel');
+        if (!panel) return false;
+        const closeBtn = panel.querySelector('button.close-btn, button[aria-label*="Đóng"], button[aria-label*="Close"], button.close-button')
+          || document.querySelector('.cdk-overlay-backdrop');
+        if (closeBtn) closeBtn.click();
+        return true;
+      })()`).catch(() => false);
+      if (stillOpen) {
+        await sleep(200);
+      }
+    }
+    cdp.close();
+  }
+}
+
+/**
+ * Ensure Google Flow is inside an open project editor with a visible settings trigger button.
+ * On the new Flow home page (`/`), `<flow-home-page>` renders a hidden `.settings-trigger-button`;
+ * this verifies visibility and route before treating the editor as open, and clicks
+ * `button.projects-grid-new-project-button` (or bilingual fallback) when on the home page.
+ */
+async function ensureFlowProjectEditorReady(cdp, { pollTimeoutMs = 10000, pollIntervalMs = 500 } = {}) {
+  const triggerState = await cdp.evaluate(`(() => {
+    ${FIND_VISIBLE_SETTINGS_TRIGGER_FN}
+    const loc = typeof location !== 'undefined' && location ? location : null;
+    const locPath = loc ? (loc.pathname || loc.href || '') : '';
+    const isProjectRoute = !locPath || locPath.includes('/project/');
+    const trigger = findVisibleSettingsTrigger();
+    if (trigger && isProjectRoute) return 'ready';
+    const createBtn = document.querySelector('button.projects-grid-new-project-button')
+      || Array.from(document.querySelectorAll('button, a')).find((b) => {
+        const tl = (b.innerText || b.textContent || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+        return tl.includes('start creating') || tl.includes('dự án mới') || tl.includes('new project');
+      });
+    if (createBtn) {
+      createBtn.click();
+      return 'clicked_create';
+    }
+    return false;
+  })()`);
+
+  if (triggerState === 'ready') return true;
+  if (triggerState === 'clicked_create') {
+    cdp._verifiedFlowSettings = null;
+    const stepMs = Math.max(50, Math.min(pollIntervalMs, 500));
+    const deadline = Date.now() + Math.max(stepMs, pollTimeoutMs);
+    while (Date.now() < deadline) {
+      await sleep(stepMs);
+      const ready = await cdp.evaluate(`(() => {
+        ${FIND_VISIBLE_SETTINGS_TRIGGER_FN}
+        const loc = typeof location !== 'undefined' && location ? location : null;
+        const locPath = loc ? (loc.pathname || loc.href || '') : '';
+        const isProjectRoute = !locPath || locPath.includes('/project/');
+        return Boolean(findVisibleSettingsTrigger() && isProjectRoute);
+      })()`).catch(() => false);
+      if (ready) {
+        await sleep(300);
+        return true;
+      }
+    }
+    throw new Error('[Flow Preflight Error] Đã bấm "Dự án mới" nhưng settings trigger button chưa hiển thị trên giao diện Flow.');
+  }
+  throw new Error('[Flow Preflight Error] Không tìm thấy settings trigger button trên giao diện Flow (DOM rỗng hoặc chưa tải xong).');
+}
+
 // 7. Ensure Flow Settings (Generic data-driven Image & Video preflight using catalog.js)
 async function ensureFlowSettings({
   mode = 'image',
   flowMode = null,
+  ingredients = [],
   ratio = '16:9',
   resolution = null,
   clipDuration = null,
@@ -2155,11 +2394,14 @@ async function ensureFlowSettings({
   modelSpec = null,
   cdp: existingCdp = null
 } = {}) {
-  const effectiveMode = (mode === 'video' || flowMode === 'ingredients' || flowMode === 'frames') ? 'video' : 'image';
+  const explicitFlowMode = typeof flowMode === 'string' ? flowMode.trim().toLowerCase() : '';
+  const effectiveMode = (mode === 'video' || explicitFlowMode === 'ingredients' || explicitFlowMode === 'thành phần' || explicitFlowMode === 'frames' || explicitFlowMode === 'khung hình') ? 'video' : 'image';
   if (effectiveMode === 'video') {
+    const effectiveFlowMode = resolveEffectiveFlowMode(flowMode, ingredients);
     const durLabel = duration || (clipDuration ? `${clipDuration} giây` : '10 giây');
     return await ensureVideoSettings({
-      flowMode: flowMode || null,
+      flowMode: effectiveFlowMode,
+      ingredients,
       ratio: ratio || '16:9',
       resolution: resolution || '720p',
       duration: durLabel,
@@ -2181,33 +2423,31 @@ async function ensureFlowSettings({
   const settingsKey = `image:${ratio}:${effectiveSpec.id}`;
   const ratioToken = `crop_${String(ratio || '16:9').replace(':', '_')}`;
   try {
-    const triggerExists = await cdp.evaluate(`(() => {
-      return !!document.querySelector('.settings-trigger-button, button.prompt-settings-trigger');
-    })()`);
-    if (!triggerExists) {
-      throw new Error('[Flow Preflight Error] Không tìm thấy settings trigger button trên giao diện Flow (DOM rỗng hoặc chưa tải xong).');
-    }
+    await ensureFlowProjectEditorReady(cdp);
 
     const curSettings = await cdp.evaluate(`(() => {
-      const b = document.querySelector('.settings-trigger-button, button.prompt-settings-trigger');
+      ${FIND_VISIBLE_SETTINGS_TRIGGER_FN}
+      const b = findVisibleSettingsTrigger();
       return b ? b.innerText.replace(/\\s+/g, ' ').trim() : '';
     })()`);
 
     const hasExactModel = catalog.matchesTriggerModelText(curSettings, effectiveSpec);
     const hasRatio = curSettings.includes(ratioToken) || curSettings.includes(ratio);
+    const hasX1 = curSettings.includes('x1');
 
-    if (hasExactModel && hasRatio) {
+    if (hasExactModel && hasRatio && hasX1) {
       cdp._verifiedFlowSettings = settingsKey;
       return true;
     }
 
-    console.log(`    [-] [Flow Preflight] Tự động cấu hình chuẩn giao diện Flow: ${effectiveModel} | ${ratio}...`);
+    console.log(`    [-] [Flow Preflight] Tự động cấu hình chuẩn giao diện Flow: ${effectiveModel} | ${ratio} | x1...`);
 
     // Ensure no stale overlay blocks opening settings popover
     await cdp.evaluate(`(() => {
+      ${FIND_VISIBLE_SETTINGS_TRIGGER_FN}
       const open = document.querySelector('.cdk-overlay-pane button[aria-label="Chọn nhóm mô hình"], .cdk-overlay-pane button[role="radio"]');
       if (open) return true;
-      const b = document.querySelector('.settings-trigger-button, button.prompt-settings-trigger');
+      const b = findVisibleSettingsTrigger();
       if (b) b.click();
       return true;
     })()`);
@@ -2276,13 +2516,27 @@ async function ensureFlowSettings({
       );
     }
 
-    // 4. Close popover & verify trigger text reflects target model
+    // 4. Select output count x1 so image models (e.g. Nano Banana 3) do not default to x2
+    const clickedX1 = await cdp.evaluate(`(() => {
+      const btns = Array.from(document.querySelectorAll('.cdk-overlay-pane button[role="radio"], .cdk-overlay-pane button'));
+      const target = btns.find(b => b.getAttribute('role') === 'radio' && (b.innerText || '').trim() === 'x1')
+        || btns.find(b => (b.innerText || '').trim() === 'x1');
+      if (!target || target.getAttribute('aria-checked') === 'true') return false;
+      target.click();
+      return true;
+    })()`);
+    if (clickedX1) {
+      await sleep(350);
+    }
+
+    // 5. Close popover & verify trigger text reflects target model
     await cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', windowsVirtualKeyCode: 27, text: '' });
     await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', windowsVirtualKeyCode: 27, text: '' });
     await sleep(500);
 
     const verified = await cdp.evaluate(`(() => {
-      const b = document.querySelector('.settings-trigger-button, button.prompt-settings-trigger');
+      ${FIND_VISIBLE_SETTINGS_TRIGGER_FN}
+      const b = findVisibleSettingsTrigger();
       return b ? b.innerText.replace(/\\s+/g, ' ').trim() : '';
     })()`);
 
@@ -2301,9 +2555,10 @@ async function ensureFlowSettings({
 // 7b. Ensure Flow Video Settings (Video, Ingredients/Thành phần, Ratio, Resolution, Duration, x1, Generic Model)
 async function ensureVideoSettings({
   flowMode = null,
+  ingredients = [],
   ratio = '9:16',
   resolution = null,
-  duration = '10 giây',
+  duration = null,
   clipDuration = null,
   model = null,
   modelSpec = null,
@@ -2322,35 +2577,41 @@ async function ensureVideoSettings({
   const durationDigits = String(effectiveDuration).match(/\d+/)?.[0] || '10';
   const durationSecNum = parseInt(durationDigits, 10) || 10;
   const targetResLabel = resolution === '360p' ? '360p' : (resolution === '720p' ? '720p' : null);
-  const wantsIngredients = flowMode === 'ingredients' || flowMode === 'thành phần';
-  const wantsFrames = flowMode === 'frames' || flowMode === 'khung hình';
-  const settingsKey = `video:${flowMode || 'default'}:${ratio}:${targetResLabel || 'any'}:${effectiveDuration}:${effectiveSpec.id}`;
+  const effectiveFlowMode = resolveEffectiveFlowMode(flowMode, ingredients);
+  const wantsIngredients = effectiveFlowMode === 'ingredients' || effectiveFlowMode === 'thành phần';
+  const wantsFrames = effectiveFlowMode === 'frames' || effectiveFlowMode === 'khung hình';
+  const settingsKey = `video:${effectiveFlowMode || 'default'}:${ratio}:${targetResLabel || 'any'}:${effectiveDuration}:${effectiveSpec.id}`;
   try {
-    // Ensure 'Tất cả nội dung nghe nhìn' (All media) tab is selected so flow-video-tile elements render in viewport
-    await cdp.evaluate(`(() => {
-      const items = Array.from(document.querySelectorAll('flow-project-nav-list mat-list-item, .mdc-list-item'));
-      const allMedia = items.find(i => (i.innerText || '').includes('Tất cả nội dung') || (i.innerText || '').includes('All media'));
-      if (allMedia && !allMedia.classList.contains('mdc-list-item--activated')) {
-        allMedia.click();
+    // Ensure media library view ('Thư viện' / 'Library' / legacy 'Tất cả nội dung' / 'All media') is selected so flow-video-tile elements render in viewport
+    const clickedLibrary = await cdp.evaluate(`(() => {
+      const libraryNav = document.querySelector('a.library-nav-item')
+        || Array.from(document.querySelectorAll('flow-project-nav-list a, flow-project-nav-list mat-list-item, .mdc-list-item')).find(i => {
+          const txt = (i.innerText || i.textContent || '').replace(/\\s+/g, ' ').trim();
+          return txt.includes('Thư viện') || txt.includes('Library') || txt.includes('Tất cả nội dung') || txt.includes('All media');
+        });
+      let clicked = false;
+      if (libraryNav) {
+        const isActive = libraryNav.classList.contains('mdc-list-item--activated')
+          || libraryNav.classList.contains('active')
+          || libraryNav.getAttribute('aria-current') === 'page';
+        if (!isActive) {
+          libraryNav.click();
+          clicked = true;
+        }
       }
       const vp = document.querySelector('cdk-virtual-scroll-viewport');
       if (vp) vp.scrollTop = 0;
+      return clicked;
     })()`);
-
-    const triggerExists = await cdp.evaluate(`(() => {
-      if (document.querySelector('.settings-trigger-button, button.prompt-settings-trigger')) return true;
-      const createBtn = Array.from(document.querySelectorAll('button, a')).find(b => b.innerText && (b.innerText.includes('Start Creating') || b.innerText.includes('Dự án mới') || b.innerText.includes('New Project')));
-      if (createBtn) { createBtn.click(); return 'clicked_create'; }
-      return false;
-    })()`);
-    if (triggerExists === 'clicked_create') {
-      await sleep(3500);
-    } else if (!triggerExists) {
-      throw new Error('[Flow Preflight Error] Không tìm thấy settings trigger button trên giao diện Flow (DOM rỗng hoặc chưa tải xong).');
+    if (clickedLibrary) {
+      await sleep(300);
     }
 
+    await ensureFlowProjectEditorReady(cdp);
+
     const curSettings = await cdp.evaluate(`(() => {
-      const b = document.querySelector('.settings-trigger-button, button.prompt-settings-trigger');
+      ${FIND_VISIBLE_SETTINGS_TRIGGER_FN}
+      const b = findVisibleSettingsTrigger();
       return b ? b.innerText.replace(/\\s+/g, ' ').trim() : '';
     })()`);
 
@@ -2369,8 +2630,9 @@ async function ensureVideoSettings({
     console.log(`    [-] [Flow Preflight] Tự động cấu hình chuẩn video Flow: ${wantsIngredients ? 'Thành phần | ' : ''}${ratio} | ${targetResLabel || 'auto'} | ${effectiveDuration} | x1 (${effectiveModel})...`);
 
     const openOk = await cdp.evaluate(`(() => {
+      ${FIND_VISIBLE_SETTINGS_TRIGGER_FN}
       if (document.querySelector('.cdk-overlay-pane button[aria-label="Chọn nhóm mô hình"], .cdk-overlay-pane button[role="radio"]')) return { opened: true };
-      const b = document.querySelector('.settings-trigger-button, button.prompt-settings-trigger');
+      const b = findVisibleSettingsTrigger();
       if (!b) return null;
       b.click();
       const r = b.getBoundingClientRect();
@@ -2465,7 +2727,8 @@ async function ensureVideoSettings({
     await sleep(500);
 
     const verified = await cdp.evaluate(`(() => {
-      const b = document.querySelector('.settings-trigger-button, button.prompt-settings-trigger');
+      ${FIND_VISIBLE_SETTINGS_TRIGGER_FN}
+      const b = findVisibleSettingsTrigger();
       return b ? b.innerText.replace(/\\s+/g, ' ').trim() : '';
     })()`);
 
@@ -2735,6 +2998,7 @@ async function generateVideoShot({
   }
   const effectiveModel = effectiveSpec.displayName;
   const effectiveDurationLabel = durationLabel || `${clipDuration} giây`;
+  const effectiveFlowMode = resolveEffectiveFlowMode(flowMode, ingredients);
   const cdp = await getFlowClient(existingCdp);
 
   try {
@@ -2743,7 +3007,8 @@ async function generateVideoShot({
       try {
         await ensureFlowSettings({
           mode: 'video',
-          flowMode,
+          flowMode: effectiveFlowMode,
+          ingredients,
           ratio,
           resolution,
           clipDuration,
@@ -2864,7 +3129,8 @@ function detectInsufficientCredits(state = {}) {
   const bannerLower = bannerText.toLowerCase();
   const warnHit = warnLower.includes('tín dụng') || warnLower.includes('credit');
   const bannerHit = bannerLower.includes('hết tín dụng') || bannerLower.includes('out of credits') ||
-    bannerLower.includes('not enough credits') || bannerLower.includes('insufficient credits');
+    bannerLower.includes('not enough credits') || bannerLower.includes('insufficient credits') ||
+    bannerLower.includes('không đủ tín dụng');
   if (warnHit || bannerHit) {
     return { outOfCredits: true, msg: (warnHit ? warnLabel : bannerText).replace(/[\r\n]+/g, ' ').trim() };
   }
@@ -2887,12 +3153,16 @@ module.exports = {
   detectInsufficientCredits,
   classifyFlowShotError,
   normalizeIngredientLabel,
+  stripMaterialIconPrefix,
+  resolveEffectiveFlowMode,
+  parseFlowCredits,
   normalizeIngredientSpec,
   resolveShotIngredients,
   computeIngredientFingerprint,
   computeShotContentHash,
   shouldSkipCachedVideo,
   matchIngredientTabLabel,
+  switchIngredientTab,
   matchExactIngredientOption,
   findUploadButtonIndex,
   verifyVideoFileWithFfprobe,
@@ -2904,6 +3174,7 @@ module.exports = {
   listExistingProjectCharacters,
   createCharacterAssets,
   getFlowClient,
+  getFlowCredits,
   pruneFlowDomMemory,
   getStatus,
   clearCharacters,
