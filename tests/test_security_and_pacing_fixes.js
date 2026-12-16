@@ -303,12 +303,67 @@ function testCdpPoolingAndFlowMemory() {
   console.log('  [PASS] PERF-03 CDP connection reuse and memory hygiene verified.\n');
 }
 
+// 6. VieNeu-TTS Watermark Default & Profile/CLI Override Behavior
+console.log('Test 6: VieNeu-TTS default watermark preservation & override behavior...');
+function testVieNeuWatermarkDefault() {
+  const enginePath = path.join(config.PROJECT_DIR, 'engine', 'vieneu_engine.py');
+  const pythonBin = process.platform === 'win32' ? 'python' : 'python3';
+  const pyScript = [
+    'import importlib.util, json, os, sys, tempfile, types',
+    'from pathlib import Path',
+    'sys.modules["numpy"] = types.ModuleType("numpy")',
+    'torch_mod = types.ModuleType("torch")',
+    'torch_mod.cuda = types.SimpleNamespace(is_available=lambda: False)',
+    'sys.modules["torch"] = torch_mod',
+    'spec = importlib.util.spec_from_file_location("vieneu_engine", sys.argv[1])',
+    'mod = importlib.util.module_from_spec(spec)',
+    'spec.loader.exec_module(mod)',
+    'recorded = []',
+    'class FakeEngine:',
+    '    def infer(self, **kwargs):',
+    '        recorded.append(kwargs)',
+    '        return [0.0] * 480',
+    '    def save(self, audio, out_path):',
+    '        Path(out_path).write_bytes(b"RIFF")',
+    'mod.get_engine = lambda: FakeEngine()',
+    'with tempfile.TemporaryDirectory() as tmp:',
+    '    tmp_path = Path(tmp)',
+    '    (tmp_path / "assets").mkdir()',
+    '    (tmp_path / "engine").mkdir()',
+    '    (tmp_path / "assets" / "voice_profiles.json").write_text(json.dumps({',
+    '        "unset_profile": {"mode": "preset", "voice": "TestVoice"},',
+    '        "explicit_false": {"mode": "preset", "voice": "TestVoice", "apply_watermark": False}',
+    '    }), encoding="utf-8")',
+    '    mod.__file__ = str(tmp_path / "engine" / "vieneu_engine.py")',
+    '    out_wav = str(tmp_path / "out.wav")',
+    '    for argv in [',
+    '        ["vieneu_engine.py", "--text", "hello", "--output", out_wav, "--profile", "unset_profile"],',
+    '        ["vieneu_engine.py", "--text", "hello", "--output", out_wav, "--profile", "explicit_false"],',
+    '        ["vieneu_engine.py", "--text", "hello", "--output", out_wav, "--profile", "explicit_false", "--apply-watermark"],',
+    '    ]:',
+    '        sys.argv = argv',
+    '        mod.main()',
+    'print(json.dumps([r["apply_watermark"] for r in recorded]))',
+  ].join('\n');
+
+  const raw = execFileSync(pythonBin, ['-c', pyScript, enginePath], { encoding: 'utf8' }).trim();
+  const lastLine = raw.split(/\r?\n/).pop();
+  const results = JSON.parse(lastLine);
+  assert.deepStrictEqual(
+    results,
+    [true, false, true],
+    `Expected apply_watermark resolution [true (default), false (profile override), true (CLI override)], got ${JSON.stringify(results)}`
+  );
+  console.log('  [PASS] VieNeu-TTS defaults apply_watermark to True while respecting profile and CLI overrides.\n');
+}
+
 (async () => {
   const secOk = await doctor.runSecurityChecks(config.PROJECT_DIR);
   assert.strictEqual(secOk, true, 'doctor.runSecurityChecks must pass on repository');
   await testExplainerPacingAndAssembly();
   await testSinglePassCompositeVideo();
   testCdpPoolingAndFlowMemory();
+  testVieNeuWatermarkDefault();
   console.log('=== ALL SECURITY & PERFORMANCE TESTS PASSED ===');
 })().catch(err => {
   console.error('\n[FAIL] Test failed:', err);

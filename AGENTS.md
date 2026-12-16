@@ -107,7 +107,7 @@ node videogen bridge [status]
 ### 3.3. Multi-Engine TTS Technical Protocols
 Configured via `voice.provider` (`vieneu`, `f5-tts`, `elevenlabs`), each reading its own configuration source:
 1. **Local VieNeu-TTS (`vieneu` — `engine/vieneu_engine.py`):**
-   - 48 kHz local neural synthesis. Recommended tuning: `temperature: 0.4`–`0.5` for crisp articulation, `apply_watermark: false` to avoid sibilant artifacts.
+   - 48 kHz local neural synthesis. Recommended tuning: `temperature: 0.4`–`0.5` for crisp articulation; `apply_watermark` defaults to `true` and may only be tuned in private local voice profiles if acoustic artifacts occur.
    - Profile resolution priority (only `vieneu` reads `assets/voice_profiles.json`): `assets/voice_profiles.json` → `engine/voice_profiles.json` → `engine/voice_profiles.example.json` (keep `engine/voice_profiles.example.json` valid JSON with runtime-safe stock fallback defaults; keep placeholder-only templates in `examples/voice_profiles.example.json`).
 2. **Local F5-TTS (`f5-tts` — `engine/f5_engine.py`):**
    - Zero-shot voice cloning from private reference audio configured via storyboard `voice.ref_audio` / `voice.ref_text` / `voice.speed` (via `engine/tts.js`) or `F5_REF_AUDIO` / `F5_REF_TEXT` / `F5_SPEED` env vars when invoking `engine/f5_engine.py` directly (does not read `assets/voice_profiles.json`).
