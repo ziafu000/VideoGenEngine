@@ -609,36 +609,19 @@ async function cmdUpload(args) {
       await client.ready;
     }
 
-    // 10b. Đợi chậm rãi để bắt pop-up kiểm duyệt sơ bộ nếu upload nhanh chưa kịp check xong
+    // 10b. Wait briefly for ytcp-prechecks-warning-dialog if preliminary checks are still running.
+    // Never bypass preliminary checks: log a warning and preserve draft state instead of clicking "Publish anyway".
     await sleep(3500);
+    let prechecksPending = false;
     try {
-      await Promise.race([
-        client.eval(`(() => {
-          const preDialog = document.querySelector('ytcp-prechecks-warning-dialog');
-          if (preDialog && preDialog.offsetParent !== null) {
-            const secBtn = preDialog.querySelector('#secondary-action-button button, #secondary-action-button');
-            if (secBtn && secBtn.offsetParent !== null) {
-              secBtn.click();
-              return;
-            }
-            const priBtn = preDialog.querySelector('#primary-action-button button, #primary-action-button');
-            if (priBtn && priBtn.offsetParent !== null) {
-              priBtn.click();
-              return;
-            }
-          }
-          const all = Array.from(document.querySelectorAll('ytcp-prechecks-warning-dialog ytcp-button, ytcp-prechecks-warning-dialog button'));
-          const target = all.find(b => {
-            const t = (b.innerText || b.textContent || '').trim();
-            return t.includes('xuất bản') || t.includes('Publish anyway') || t.includes('Đã hiểu') || t.includes('Got it');
-          });
-          if (target) {
-            const native = target.querySelector('button') || target;
-            native.click();
-          }
-        })()`),
+      const precheckRes = await Promise.race([
+        client.eval(buildPrechecksWarningEval()),
         new Promise((_, rej) => setTimeout(() => rej(new Error('EVAL_TIMEOUT')), 4000))
       ]);
+      if (precheckRes && precheckRes.detected) {
+        console.warn(PRECHECKS_WARNING_LOG);
+        prechecksPending = true;
+      }
     } catch {
       try { client.close(true); } catch {}
       await sleep(500);
@@ -650,61 +633,43 @@ async function cmdUpload(args) {
     // 11. Chờ xác nhận rằng hộp thoại ytcp-uploads-dialog đã lưu xong hoặc hiện dialog xác nhận xuất bản/lên lịch
     let finalUrl = videoUrl;
     let publishConfirmed = false;
-    for (let w = 0; w < 20; w++) {
-      await sleep(1000);
-      let checkState = { state: 'WAITING' };
-      try {
-        checkState = await Promise.race([
-          client.eval(`(() => {
-            // Check if prechecks warning dialog appeared late
-            const preDialog = document.querySelector('ytcp-prechecks-warning-dialog');
-            if (preDialog && preDialog.offsetParent !== null) {
-              const btn = preDialog.querySelector('#secondary-action-button button, #secondary-action-button, #primary-action-button button, #primary-action-button');
-              if (btn && btn.offsetParent !== null) {
-                btn.click();
-                return { state: 'PRECHECK_CLICKED' };
-              }
-            }
-            const shareDialog = Array.from(document.querySelectorAll('ytcp-video-share-dialog, ytcp-uploads-still-processing-dialog')).find(d => d.offsetParent !== null);
-            const upDialog = document.querySelector('ytcp-uploads-dialog');
-            const upDialogOpen = upDialog && (upDialog.offsetParent !== null || upDialog.hasAttribute('opened'));
-            if (shareDialog && (shareDialog.innerText.includes('Đã lên lịch') || shareDialog.innerText.includes('Đã lưu') || shareDialog.innerText.includes('Scheduled'))) {
-              const link = shareDialog.querySelector('a[href*="youtu.be"], a[href*="youtube.com/shorts/"], .share-url a');
-              const shareUrl = link ? link.href : null;
-              const closeBtn = shareDialog.querySelector('#close-button, ytcp-button#close-button');
-              if (closeBtn) closeBtn.click();
-              return { state: 'CONFIRMED', url: shareUrl };
-            }
-            if (!upDialogOpen) {
-              return { state: 'DIALOG_CLOSED', url: null };
-            }
-            // Check for daily upload limit error
-            const errText = upDialog ? (upDialog.innerText || '') : '';
-            if (errText.includes('giới hạn tải video lên hằng ngày') || errText.includes('Daily upload limit reached')) {
-              return { state: 'QUOTA_LIMIT', error: 'Daily upload limit reached on YouTube Studio' };
-            }
-            return { state: 'WAITING', url: null };
-          })()`),
-          new Promise((_, rej) => setTimeout(() => rej(new Error('EVAL_TIMEOUT')), 4000))
-        ]);
-      } catch (evalErr) {
-        // Reconnect CDP client if YouTube Studio popup close froze the WebSocket
-        try { client.close(true); } catch {}
-        await sleep(500);
-        const freshTab = await getStudioTab();
-        client = new CDPClient(freshTab.webSocketDebuggerUrl);
-        await client.ready;
-        continue;
-      }
+    if (!prechecksPending) {
+      for (let w = 0; w < 20; w++) {
+        await sleep(1000);
+        let checkState = { state: 'WAITING' };
+        try {
+          checkState = await Promise.race([
+            client.eval(buildPublishConfirmEval()),
+            new Promise((_, rej) => setTimeout(() => rej(new Error('EVAL_TIMEOUT')), 4000))
+          ]);
+        } catch (evalErr) {
+          // Reconnect CDP client if YouTube Studio popup close froze the WebSocket
+          try { client.close(true); } catch {}
+          await sleep(500);
+          const freshTab = await getStudioTab();
+          client = new CDPClient(freshTab.webSocketDebuggerUrl);
+          await client.ready;
+          continue;
+        }
 
-      if (!finalUrl && checkState.url) finalUrl = checkState.url;
-      if (checkState.state === 'QUOTA_LIMIT') {
-        throw new Error(checkState.error);
+        if (!finalUrl && checkState.url) finalUrl = checkState.url;
+        if (checkState.state === 'PRECHECKS_PENDING') {
+          console.warn(PRECHECKS_WARNING_LOG);
+          prechecksPending = true;
+          break;
+        }
+        if (checkState.state === 'QUOTA_LIMIT') {
+          throw new Error(checkState.error);
+        }
+        if (checkState.state === 'CONFIRMED' || checkState.state === 'DIALOG_CLOSED') {
+          publishConfirmed = true;
+          break;
+        }
       }
-      if (checkState.state === 'CONFIRMED' || checkState.state === 'DIALOG_CLOSED') {
-        publishConfirmed = true;
-        break;
-      }
+    }
+
+    if (prechecksPending) {
+      throw new Error(PRECHECKS_WARNING_LOG);
     }
 
     if (!publishConfirmed) {
@@ -814,7 +779,82 @@ async function main() {
   }
 }
 
-main().catch(err => {
-  console.error('Fatal error:', err);
-  process.exit(1);
-});
+const PRECHECKS_WARNING_LOG = '[YouTube] Prechecks still running — waiting/preserving draft rather than bypassing checks';
+
+function inspectPrechecksWarningInDom(doc) {
+  function isVisible(el) {
+    if (!el) return false;
+    if (typeof getComputedStyle === 'function') {
+      try {
+        const style = getComputedStyle(el);
+        if (style && (style.display === 'none' || style.visibility === 'hidden')) {
+          return false;
+        }
+      } catch {}
+    }
+    if (el.offsetParent != null) return true;
+    if (typeof el.getBoundingClientRect === 'function') {
+      const rect = el.getBoundingClientRect();
+      if (rect && (rect.width > 0 || rect.height > 0)) return true;
+    }
+    return typeof el.hasAttribute === 'function' && el.hasAttribute('opened');
+  }
+
+  const preDialog = doc.querySelector('ytcp-prechecks-warning-dialog');
+  if (!isVisible(preDialog)) {
+    return { detected: false, dismissed: false };
+  }
+  // Never click #secondary-action-button ("Publish anyway" / "xuất bản") to bypass preliminary checks.
+  // Safely return to the upload dialog via #primary-action-button (Back/Close) when visible.
+  const priBtn = preDialog.querySelector('#primary-action-button button, #primary-action-button');
+  if (isVisible(priBtn)) {
+    priBtn.click();
+    return { detected: true, dismissed: true };
+  }
+  return { detected: true, dismissed: false };
+}
+
+function buildPrechecksWarningEval() {
+  return `(${inspectPrechecksWarningInDom.toString()})(document)`;
+}
+
+function buildPublishConfirmEval() {
+  return `(() => {
+    const pre = (${inspectPrechecksWarningInDom.toString()})(document);
+    if (pre.detected) {
+      return { state: 'PRECHECKS_PENDING', dismissed: pre.dismissed, url: null };
+    }
+    const shareDialog = Array.from(document.querySelectorAll('ytcp-video-share-dialog, ytcp-uploads-still-processing-dialog')).find(d => d.offsetParent !== null);
+    const upDialog = document.querySelector('ytcp-uploads-dialog');
+    const upDialogOpen = upDialog && (upDialog.offsetParent !== null || upDialog.hasAttribute('opened'));
+    if (shareDialog && (shareDialog.innerText.includes('Đã lên lịch') || shareDialog.innerText.includes('Đã lưu') || shareDialog.innerText.includes('Scheduled'))) {
+      const link = shareDialog.querySelector('a[href*="youtu.be"], a[href*="youtube.com/shorts/"], .share-url a');
+      const shareUrl = link ? link.href : null;
+      const closeBtn = shareDialog.querySelector('#close-button, ytcp-button#close-button');
+      if (closeBtn) closeBtn.click();
+      return { state: 'CONFIRMED', url: shareUrl };
+    }
+    if (!upDialogOpen) {
+      return { state: 'DIALOG_CLOSED', url: null };
+    }
+    const errText = upDialog ? (upDialog.innerText || '') : '';
+    if (errText.includes('giới hạn tải video lên hằng ngày') || errText.includes('Daily upload limit reached')) {
+      return { state: 'QUOTA_LIMIT', error: 'Daily upload limit reached on YouTube Studio' };
+    }
+    return { state: 'WAITING', url: null };
+  })()`;
+}
+
+module.exports = {
+  PRECHECKS_WARNING_LOG,
+  inspectPrechecksWarningInDom,
+  buildPrechecksWarningEval,
+  buildPublishConfirmEval,
+};
+
+if (require.main === module) {
+  main().catch(err => {
+    console.error('Fatal error:', err);
+    process.exit(1);
+  });
+}

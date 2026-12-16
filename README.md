@@ -96,7 +96,7 @@ VideoGenEngine is architected with a **100% hard boundary** between the open-sou
    - **Widescreen Multi-Shot & Silent-Cinema Series (`16:9`):** Character consistency via `@Character` ingredient chips (`./videogen character`, `flow_mode: "ingredients"`), Dual-Zone ASS subtitles (bottom dialogue + top HUD), or `cinema_silent` mode (`tts: false`) with `xfade` transitions and Unicode/logo title & closing cards.
    - **Custom Formats:** Copy `examples/storyboards/universal_template.json` or `examples/storyboards/template_short_9x16.json` into `storyboards/` and fill in your own workspace parameters and visual style.
 4. 🎙️ **Multi-Engine Audio Architecture (`vieneu`, `f5-tts`, `elevenlabs`):**
-   - **Local Neural TTS (`vieneu` — `engine/vieneu_engine.py`):** 48 kHz local neural synthesis with configurable sampling temperature (`0.4`–`0.5` recommended for crisp articulation), optional watermark toggle (`apply_watermark: false`), and private profiles loaded from gitignored `assets/voice_profiles.json`.
+   - **Local Neural TTS (`vieneu` — `engine/vieneu_engine.py`):** 48 kHz local neural synthesis with configurable sampling temperature (`0.4`–`0.5` recommended for crisp articulation), synthesis watermarking preserved by default (configurable per local profile), and private profiles loaded from gitignored `assets/voice_profiles.json`.
    - **Local Zero-Shot Voice Cloning (`f5-tts` — `engine/f5_engine.py`):** Offline CUDA zero-shot voice cloning using your private reference audio configured via storyboard `voice.ref_audio` / `voice.ref_text` (or `F5_REF_AUDIO` / `F5_REF_TEXT` env vars when invoking `engine/f5_engine.py` directly; does not read `assets/voice_profiles.json`), configurable playback speed, automatic trailing dead-silence trimming with 2-tier clause/sentence padding, optional pronunciation dictionary (`assets/pronunciation_dict.json`), broadcast EQ chain, and exact `ffprobe` duration measurement for audio-visual sync.
    - **Browser CDP Synthesis (`elevenlabs` — `engine/tts.js`):** Reads inline `storyboard.voice_profiles` for automated voice/slider calibration (Stability, Similarity, Style, Speed) with `quota-axi` preflight and `previousHistoryId` polling (does not read `assets/voice_profiles.json`).
    - **Strict Anti-Voice-Doubling Guard:** Mandatory MD5 checksum verification across all audio and video clips in `engine/compositor.js` halts assembly immediately if any duplicate media is detected.
@@ -386,7 +386,7 @@ npm test
 - `tests/test_facebook_uploader.js` — Caption building, storyboard metadata extraction, and Meta Business Suite CDP helpers.
 - `tests/test_tiktok_uploader.js` — TikTok Studio exports, option validation, and modal clearance.
 - `tests/test_pipeline_loop.js` — Storyboard discovery/resolution, end-to-end FFmpeg assembly, and Anti-Video-Doubling MD5 assertions.
-- `tests/test_security_and_pacing_fixes.js` — CDP proxy ACLs, Zero-Leak hook/doctor checks, command injection hygiene, multi-image clause pacing, single-pass FFmpeg composition, and CDP connection pooling.
+- `tests/test_security_and_pacing_fixes.js` — CDP proxy ACLs, Zero-Leak hook/doctor checks, command injection hygiene, multi-image clause pacing, single-pass FFmpeg composition, CDP connection pooling, VieNeu watermark defaults, and YouTube prechecks handling.
 - `tests/test_clip_motion_and_flow_helpers.js` — Generic HyperFrames overlay components, 9:16 framing/subtitles, Flow error/credit helpers, and upload path staging.
 - `tests/test_ingredients_and_cinema_mode.js` — Exact `@Character` ingredient matching, Flow `/character` route config, `ffprobe` validation, and silent-cinema assembly.
 - `tests/test_title_card_logo.js` — RGBA PNG logo probing, translucent scrim overlays, and fallback handling in silent-cinema title cards.
@@ -404,6 +404,7 @@ VideoGenEngine is designed around a **provider-agnostic architecture** that prio
 
 - **Recommended Primary Adapters:** Use the official OpenAI-compatible HTTP API adapter (`gateway` via LiteLLM, Vercel AI Gateway, OpenRouter, or self-hosted/local endpoints), custom `registerProvider()` integrations, and 100% local open-weight tools (**VieNeu-TTS**, **F5-TTS**, **Blender**, **Forma**, and **FFmpeg**) for reliable, reproducible, and compliant production pipelines.
 - **Optional Browser-Automation Adapters:** Optional Chrome DevTools Protocol (CDP) adapters (such as `google-flow`, `elevenlabs`, and studio uploaders) are provided strictly for user-owned local workflows. Users who enable them are responsible for ensuring their usage complies with each third-party service's Terms of Service, rate limits, and platform policies.
+- **Synthetic Media Disclosure:** Creators publishing generated outputs are recommended to enable platform AI and synthetic-media disclosures (e.g., YouTube altered or synthetic content labels) in accordance with each platform's policies.
 
 ---
 

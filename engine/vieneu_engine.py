@@ -112,7 +112,7 @@ def main():
     parser.add_argument("--region", default=None, help="Target dialect region for voice cloning (Nam/Bắc/Trung)")
     parser.add_argument("--gender", default=None, help="Speaker gender for dialect subspace projection (female/male)")
     parser.add_argument("--temperature", type=float, default=None, help="Sampling temperature (default 0.4 for crisp diction)")
-    parser.add_argument("--apply-watermark", action="store_true", default=None, help="Apply watermark (default False)")
+    parser.add_argument("--apply-watermark", action="store_true", default=None, help="Apply watermark (default True)")
     
     args = parser.parse_args()
 
@@ -179,7 +179,7 @@ def main():
     if temperature is None:
         temperature = 0.4
     if apply_watermark is None:
-        apply_watermark = False
+        apply_watermark = True
 
     if args.ref_audio and not os.path.exists(args.ref_audio):
         candidate_ref = project_dir / args.ref_audio

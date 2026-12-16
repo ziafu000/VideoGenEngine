@@ -22,7 +22,7 @@
     "target_density_wps": "${TARGET_WORDS_PER_SECOND}",
     "settings": {
       "temperature": 0.4,
-      "watermark": false,
+      "watermark": true,
       "speed": 0.90,
       "de_nasal_eq": true
     }

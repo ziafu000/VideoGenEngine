@@ -4,7 +4,7 @@
     "mode": "preset",
     "voice": "YOUR_VOICE_PRESET",
     "temperature": 0.4,
-    "apply_watermark": false,
+    "apply_watermark": true,
     "sample_rate": 48000,
     "description": "Default VieNeu-TTS v3 Turbo preset template (48 kHz)"
   },
@@ -13,7 +13,7 @@
     "mode": "preset",
     "voice": "YOUR_VOICE_PRESET",
     "temperature": 0.4,
-    "apply_watermark": false,
+    "apply_watermark": true,
     "sample_rate": 48000,
     "description": "Local neural TTS preset template (VieNeu-TTS v3 Turbo, 48 kHz)"
   },
@@ -22,7 +22,7 @@
     "mode": "clone",
     "ref_audio": null,
     "temperature": 0.4,
-    "apply_watermark": false,
+    "apply_watermark": true,
     "sample_rate": 48000,
     "description": "VieNeu-TTS zero-shot voice cloning template (set ref_audio to your private WAV path; optional region/gender)"
   }

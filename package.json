@@ -1,7 +1,7 @@
 {
   "name": "videogen-engine",
   "version": "2.0.0",
-  "description": "Autonomous AI Video Generation & Animation Engine orchestrating Google Flow, ElevenLabs, and TypeSafe Jev via Chrome DevTools Protocol.",
+  "description": "Modular headless video orchestration backend with a pluggable provider registry, local neural TTS, and deterministic FFmpeg compositing.",
   "main": "videogen",
   "bin": {
     "videogen": "./videogen"

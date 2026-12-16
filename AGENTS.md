@@ -107,7 +107,7 @@ node videogen bridge [status]
 ### 3.3. Multi-Engine TTS Technical Protocols
 Configured via `voice.provider` (`vieneu`, `f5-tts`, `elevenlabs`), each reading its own configuration source:
 1. **Local VieNeu-TTS (`vieneu` — `engine/vieneu_engine.py`):**
-   - 48 kHz local neural synthesis. Recommended tuning: `temperature: 0.4`–`0.5` for crisp articulation, `apply_watermark: false` to avoid sibilant artifacts.
+   - 48 kHz local neural synthesis. Recommended tuning: `temperature: 0.4`–`0.5` for crisp articulation; `apply_watermark` defaults to `true` and may only be tuned in private local voice profiles if acoustic artifacts occur.
    - Profile resolution priority (only `vieneu` reads `assets/voice_profiles.json`): `assets/voice_profiles.json` → `engine/voice_profiles.json` → `engine/voice_profiles.example.json` (keep `engine/voice_profiles.example.json` valid JSON with runtime-safe stock fallback defaults; keep placeholder-only templates in `examples/voice_profiles.example.json`).
 2. **Local F5-TTS (`f5-tts` — `engine/f5_engine.py`):**
    - Zero-shot voice cloning from private reference audio configured via storyboard `voice.ref_audio` / `voice.ref_text` / `voice.speed` (via `engine/tts.js`) or `F5_REF_AUDIO` / `F5_REF_TEXT` / `F5_SPEED` env vars when invoking `engine/f5_engine.py` directly (does not read `assets/voice_profiles.json`).
@@ -140,7 +140,7 @@ Configured via `voice.provider` (`vieneu`, `f5-tts`, `elevenlabs`), each reading
 ### 3.6. Multi-Platform CDP Uploaders (`youtube_uploader.js`, `facebook_uploader.js`, `tiktok_uploader.js`)
 - **Fail-Closed Channel Lock & Visibility Defaults:** `engine/youtube_uploader.js` navigates explicitly to `https://studio.youtube.com/channel/${targetCid}` and aborts if `curUrl` does not match `targetCid`. Direct `./videogen upload`, `engine/youtube.js`, and `engine/youtube_uploader.js` default visibility to `unlisted` unless `youtube.visibility` or `--schedule` is set, whereas `./videogen run` and `./videogen loop` (`engine/pipeline_loop.js`) default to `private`.
 - **Positive Confirmation:** Uploaders must verify positive completion signals (`finalUrl` + `videoId` on YouTube; `confirmed: true` on Facebook) before reporting success; `engine/pipeline_loop.js` propagates upload failures into batch results (`success: false`).
-- **Navigation & Dialog Hygiene:** Listen for `Page.javascriptDialogOpening` to accept `beforeunload` prompts, auto-bypass `ytcp-prechecks-warning-dialog` (`#secondary-action-button`) after clicking `#done-button`, and capture diagnostic screenshots via `captureDiagnosticScreenshot` on unexpected UI states.
+- **Navigation & Dialog Hygiene:** Listen for `Page.javascriptDialogOpening` to accept `beforeunload` prompts, never bypass `ytcp-prechecks-warning-dialog` (leaving uploads in a safe waiting/draft state if preliminary checks have not completed), and capture diagnostic screenshots via `captureDiagnosticScreenshot` on unexpected UI states.
 
 ---
 

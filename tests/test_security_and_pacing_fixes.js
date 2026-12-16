@@ -1,6 +1,7 @@
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
+const vm = require('vm');
 const { execFileSync } = require('child_process');
 const config = require('../engine/config');
 const cdp = require('../engine/cdp');
@@ -9,6 +10,7 @@ const doctor = require('../engine/doctor');
 const explainer = require('../engine/explainer');
 const tts = require('../engine/tts');
 const compositor = require('../engine/compositor');
+const youtubeUploader = require('../engine/youtube_uploader');
 
 console.log('=== RUNNING SECURITY (SEC-01..04) & PERFORMANCE (PERF-01..03) TEST SUITE ===\n');
 
@@ -303,12 +305,245 @@ function testCdpPoolingAndFlowMemory() {
   console.log('  [PASS] PERF-03 CDP connection reuse and memory hygiene verified.\n');
 }
 
+// 6. VieNeu-TTS Watermark Default & Profile/CLI Override Behavior
+console.log('Test 6: VieNeu-TTS default watermark preservation & override behavior...');
+function testVieNeuWatermarkDefault() {
+  const enginePath = path.join(config.PROJECT_DIR, 'engine', 'vieneu_engine.py');
+  const stockProfilesPath = path.join(config.PROJECT_DIR, 'engine', 'voice_profiles.example.json');
+  const exampleProfilesPath = path.join(config.PROJECT_DIR, 'examples', 'voice_profiles.example.json');
+  const universalTemplatePath = path.join(config.PROJECT_DIR, 'examples', 'storyboards', 'universal_template.json');
+  const pythonBin = process.platform === 'win32' ? 'python' : 'python3';
+  const pyScript = [
+    'import importlib.util, json, shutil, sys, tempfile, types',
+    'from pathlib import Path',
+    'engine_path, stock_profiles_path, example_profiles_path = sys.argv[1:4]',
+    'sys.modules["numpy"] = types.ModuleType("numpy")',
+    'torch_mod = types.ModuleType("torch")',
+    'torch_mod.cuda = types.SimpleNamespace(is_available=lambda: False)',
+    'sys.modules["torch"] = torch_mod',
+    'spec = importlib.util.spec_from_file_location("vieneu_engine", engine_path)',
+    'mod = importlib.util.module_from_spec(spec)',
+    'spec.loader.exec_module(mod)',
+    'recorded = []',
+    'class FakeEngine:',
+    '    def infer(self, **kwargs):',
+    '        recorded.append(kwargs)',
+    '        return [0.0] * 480',
+    '    def save(self, audio, out_path):',
+    '        Path(out_path).write_bytes(b"RIFF")',
+    'mod.get_engine = lambda: FakeEngine()',
+    'with tempfile.TemporaryDirectory() as tmp:',
+    '    tmp_path = Path(tmp)',
+    '    stock_root = tmp_path / "stock_checkout"',
+    '    (stock_root / "engine").mkdir(parents=True)',
+    '    shutil.copy2(stock_profiles_path, stock_root / "engine" / "voice_profiles.example.json")',
+    '    mod.__file__ = str(stock_root / "engine" / "vieneu_engine.py")',
+    '    out_wav = str(tmp_path / "out.wav")',
+    '    for argv in [',
+    '        ["vieneu_engine.py", "--text", "hello", "--output", out_wav],',
+    '        ["vieneu_engine.py", "--text", "hello", "--output", out_wav, "--profile", "documentary"],',
+    '        ["vieneu_engine.py", "--text", "hello", "--output", out_wav, "--profile", "custom_clone"],',
+    '    ]:',
+    '        sys.argv = argv',
+    '        mod.main()',
+    '    quickstart_root = tmp_path / "quickstart_checkout"',
+    '    (quickstart_root / "assets").mkdir(parents=True)',
+    '    (quickstart_root / "engine").mkdir(parents=True)',
+    '    shutil.copy2(example_profiles_path, quickstart_root / "assets" / "voice_profiles.json")',
+    '    mod.__file__ = str(quickstart_root / "engine" / "vieneu_engine.py")',
+    '    for argv in [',
+    '        ["vieneu_engine.py", "--text", "hello", "--output", out_wav],',
+    '        ["vieneu_engine.py", "--text", "hello", "--output", out_wav, "--profile", "local_preset_example"],',
+    '        ["vieneu_engine.py", "--text", "hello", "--output", out_wav, "--profile", "zero_shot_clone_example"],',
+    '    ]:',
+    '        sys.argv = argv',
+    '        mod.main()',
+    '    override_root = tmp_path / "override_checkout"',
+    '    (override_root / "assets").mkdir(parents=True)',
+    '    (override_root / "engine").mkdir(parents=True)',
+    '    (override_root / "assets" / "voice_profiles.json").write_text(json.dumps({',
+    '        "unset_profile": {"mode": "preset", "voice": "TestVoice"},',
+    '        "explicit_false": {"mode": "preset", "voice": "TestVoice", "apply_watermark": False}',
+    '    }), encoding="utf-8")',
+    '    mod.__file__ = str(override_root / "engine" / "vieneu_engine.py")',
+    '    for argv in [',
+    '        ["vieneu_engine.py", "--text", "hello", "--output", out_wav, "--profile", "unset_profile"],',
+    '        ["vieneu_engine.py", "--text", "hello", "--output", out_wav, "--profile", "explicit_false"],',
+    '        ["vieneu_engine.py", "--text", "hello", "--output", out_wav, "--profile", "explicit_false", "--apply-watermark"],',
+    '    ]:',
+    '        sys.argv = argv',
+    '        mod.main()',
+    'print(json.dumps([r["apply_watermark"] for r in recorded]))',
+  ].join('\n');
+
+  const raw = execFileSync(
+    pythonBin,
+    ['-c', pyScript, enginePath, stockProfilesPath, exampleProfilesPath],
+    { encoding: 'utf8' }
+  ).trim();
+  const lastLine = raw.split(/\r?\n/).pop();
+  const results = JSON.parse(lastLine);
+  assert.deepStrictEqual(
+    results,
+    [true, true, true, true, true, true, true, false, true],
+    `Expected apply_watermark resolution [stock default/documentary/custom_clone: true, quickstart profiles: true, unset: true, explicit_false: false, CLI override: true], got ${JSON.stringify(results)}`
+  );
+
+  const universalTemplate = JSON.parse(fs.readFileSync(universalTemplatePath, 'utf8'));
+  assert.strictEqual(
+    universalTemplate.voice.settings.watermark,
+    true,
+    'examples/storyboards/universal_template.json must default voice.settings.watermark to true'
+  );
+  console.log('  [PASS] VieNeu-TTS defaults apply_watermark to True across stock fallback, templates, and overrides.\n');
+}
+
+// 7. YouTube Studio Prechecks Warning Safe Handling (Never Bypass Checks)
+console.log('Test 7: YouTube Studio prechecks warning dialog safe handling (no auto-bypass)...');
+function testYouTubePrechecksSafeHandling() {
+  function makeMockDocument({ hasPreDialog, hasPrimary, hasSecondary }) {
+    let secClicks = 0;
+    let priClicks = 0;
+    const secBtn = hasSecondary
+      ? { offsetParent: {}, innerText: 'Publish anyway', textContent: 'Vẫn xuất bản', click: () => { secClicks++; } }
+      : null;
+    const priBtn = hasPrimary
+      ? { offsetParent: {}, innerText: 'Back', textContent: 'Quay lại', click: () => { priClicks++; } }
+      : null;
+    const preDialog = hasPreDialog
+      ? {
+          offsetParent: {},
+          querySelector(sel) {
+            if (sel.includes('#secondary-action-button')) return secBtn;
+            if (sel.includes('#primary-action-button')) return priBtn;
+            return null;
+          },
+        }
+      : null;
+    const upDialog = { offsetParent: {}, innerText: '', hasAttribute: () => true };
+    const doc = {
+      querySelector(sel) {
+        if (sel === 'ytcp-prechecks-warning-dialog') return preDialog;
+        if (sel === 'ytcp-uploads-dialog') return upDialog;
+        return null;
+      },
+      querySelectorAll(sel) {
+        if (sel.includes('ytcp-prechecks-warning-dialog')) {
+          return [secBtn, priBtn].filter(Boolean);
+        }
+        return [];
+      },
+    };
+    return { doc, getCounts: () => ({ secClicks, priClicks }) };
+  }
+
+  // Case 1: Both primary (Back) and secondary (Publish anyway) visible -> click Back only, never Publish anyway
+  {
+    const { doc, getCounts } = makeMockDocument({ hasPreDialog: true, hasPrimary: true, hasSecondary: true });
+    const res = vm.runInNewContext(youtubeUploader.buildPrechecksWarningEval(), { document: doc });
+    assert.deepStrictEqual({ ...res }, { detected: true, dismissed: true });
+    assert.deepStrictEqual(getCounts(), { secClicks: 0, priClicks: 1 }, 'Must never click #secondary-action-button (Publish anyway)');
+  }
+
+  // Case 2: Only secondary (Publish anyway) visible -> never fall back to clicking Publish anyway
+  {
+    const { doc, getCounts } = makeMockDocument({ hasPreDialog: true, hasPrimary: false, hasSecondary: true });
+    const res = vm.runInNewContext(youtubeUploader.buildPrechecksWarningEval(), { document: doc });
+    assert.deepStrictEqual({ ...res }, { detected: true, dismissed: false });
+    assert.deepStrictEqual(getCounts(), { secClicks: 0, priClicks: 0 }, 'Must not click Publish anyway even if primary button is absent');
+  }
+
+  // Case 3: Late ytcp-prechecks-warning-dialog during publish confirmation loop -> returns PRECHECKS_PENDING, never clicks Publish anyway
+  {
+    const { doc, getCounts } = makeMockDocument({ hasPreDialog: true, hasPrimary: true, hasSecondary: true });
+    const res = vm.runInNewContext(youtubeUploader.buildPublishConfirmEval(), { document: doc });
+    assert.strictEqual(res.state, 'PRECHECKS_PENDING', 'Late prechecks dialog must report PRECHECKS_PENDING');
+    assert.strictEqual(res.dismissed, true);
+    assert.deepStrictEqual(getCounts(), { secClicks: 0, priClicks: 1 }, 'Late prechecks dialog must never click #secondary-action-button');
+  }
+
+  // Case 4: No prechecks dialog present -> detected: false
+  {
+    const { doc, getCounts } = makeMockDocument({ hasPreDialog: false, hasPrimary: false, hasSecondary: false });
+    const res = vm.runInNewContext(youtubeUploader.buildPrechecksWarningEval(), { document: doc });
+    assert.deepStrictEqual({ ...res }, { detected: false, dismissed: false });
+    assert.deepStrictEqual(getCounts(), { secClicks: 0, priClicks: 0 });
+  }
+
+  // Case 5: Fixed-position visible modal (offsetParent === null in Chromium) must still be detected and never bypass
+  {
+    let secClicks = 0;
+    let priClicks = 0;
+    const secBtn = {
+      offsetParent: {},
+      getBoundingClientRect: () => ({ width: 120, height: 36 }),
+      click: () => { secClicks++; },
+    };
+    const priBtn = {
+      offsetParent: {},
+      getBoundingClientRect: () => ({ width: 80, height: 36 }),
+      click: () => { priClicks++; },
+    };
+    const fixedPreDialog = {
+      offsetParent: null,
+      getBoundingClientRect: () => ({ width: 520, height: 180 }),
+      hasAttribute: () => false,
+      querySelector(sel) {
+        if (sel.includes('#secondary-action-button')) return secBtn;
+        if (sel.includes('#primary-action-button')) return priBtn;
+        return null;
+      },
+    };
+    const doc = {
+      querySelector(sel) {
+        if (sel === 'ytcp-prechecks-warning-dialog') return fixedPreDialog;
+        return null;
+      },
+    };
+    const res = vm.runInNewContext(youtubeUploader.buildPrechecksWarningEval(), {
+      document: doc,
+      getComputedStyle: () => ({ display: 'block', visibility: 'visible' }),
+    });
+    assert.deepStrictEqual({ ...res }, { detected: true, dismissed: true });
+    assert.deepStrictEqual({ secClicks, priClicks }, { secClicks: 0, priClicks: 1 }, 'Fixed-position prechecks dialog must click Back only, never Publish anyway');
+  }
+
+  // Case 6: Hidden display:none dialog (offsetParent === null, 0x0 rect) must NOT false-trigger
+  {
+    const hiddenDialog = {
+      offsetParent: null,
+      getBoundingClientRect: () => ({ width: 0, height: 0 }),
+      hasAttribute: () => false,
+      querySelector: () => null,
+    };
+    const doc = {
+      querySelector(sel) {
+        if (sel === 'ytcp-prechecks-warning-dialog') return hiddenDialog;
+        return null;
+      },
+    };
+    const res = vm.runInNewContext(youtubeUploader.buildPrechecksWarningEval(), {
+      document: doc,
+      getComputedStyle: () => ({ display: 'none', visibility: 'visible' }),
+    });
+    assert.deepStrictEqual({ ...res }, { detected: false, dismissed: false });
+  }
+
+  assert.strictEqual(
+    youtubeUploader.PRECHECKS_WARNING_LOG,
+    '[YouTube] Prechecks still running — waiting/preserving draft rather than bypassing checks'
+  );
+  console.log('  [PASS] YouTube Studio uploader never bypasses ytcp-prechecks-warning-dialog.\n');
+}
+
 (async () => {
   const secOk = await doctor.runSecurityChecks(config.PROJECT_DIR);
   assert.strictEqual(secOk, true, 'doctor.runSecurityChecks must pass on repository');
   await testExplainerPacingAndAssembly();
   await testSinglePassCompositeVideo();
   testCdpPoolingAndFlowMemory();
+  testVieNeuWatermarkDefault();
+  testYouTubePrechecksSafeHandling();
   console.log('=== ALL SECURITY & PERFORMANCE TESTS PASSED ===');
 })().catch(err => {
   console.error('\n[FAIL] Test failed:', err);

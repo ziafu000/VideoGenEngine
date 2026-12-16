@@ -22,7 +22,7 @@ VideoGenEngine supports three interchangeable TTS engines configured via `voice.
 - **Mode A — Local Neural TTS (`vieneu`, `engine/vieneu_engine.py`):**
   - Synthesizes **48 kHz** audio locally on GPU/CPU with zero API cost.
   - **Sampling Temperature:** Lowering `temperature` to `0.4`–`0.5` (from the higher default) sharpens consonant articulation and steadies cadence.
-  - **Watermark Toggle:** Setting `apply_watermark: false` removes high-frequency sibilant artifacts.
+  - **Synthesis Watermarking:** `apply_watermark` defaults to `true` (preserving synthesis watermarking by default) and may only be tuned in private local voice profiles if acoustic artifacts occur.
   - **Pronunciation & Phonetics:** Custom phonetic overrides for loanwords, abbreviations, or technical terms can be supplied in your private script or pronunciation dictionary.
   - **Profile Resolution Order (VieNeu only):** `assets/voice_profiles.json` (private, gitignored) → `engine/voice_profiles.json` (private, gitignored) → `engine/voice_profiles.example.json` (runtime stock fallback).
 
@@ -294,10 +294,10 @@ Extracts vertical highlight clips from a 16:9 master video (`engine/shorts.js`):
   3. **Fail-Closed:** If the browser URL does not match `targetCid` after navigation, the uploader aborts with an error rather than uploading to the wrong channel.
   4. **Positive Completion Verification:** Both YouTube and Facebook uploaders require positive post-publish confirmation (`finalUrl` + `videoId` on YouTube; `confirmed: true` on Facebook) before reporting success.
 
-### 9.3. CDP Navigation, Dialog Hygiene & Prechecks Bypass
+### 9.3. CDP Navigation, Dialog Hygiene & Prechecks Handling
 - **Dirty-State Dialogs:** Uploaders listen for `Page.javascriptDialogOpening` and accept `beforeunload` confirmation prompts when navigating away from dirty upload forms.
 - **Diagnostic Screenshots:** Unexpected modals trigger `captureDiagnosticScreenshot` (CDP `Page.captureScreenshot` with `chrome-devtools-axi` fallback, respecting `CHROME_DEVTOOLS_AXI_SESSION`).
-- **YouTube Prechecks Warning Auto-Bypass:** After clicking `#done-button`, `engine/youtube_uploader.js` waits for `ytcp-prechecks-warning-dialog` (shown when preliminary checks are still running) and clicks `#secondary-action-button` ("Publish anyway") so uploads do not stall in Draft state.
+- **YouTube Prechecks Handling:** After clicking `#done-button`, if `ytcp-prechecks-warning-dialog` appears (preliminary checks still running), `engine/youtube_uploader.js` does NOT bypass the dialog or click `#secondary-action-button` ("Publish anyway"); it logs a warning, safely dismisses via `#primary-action-button` if visible, and leaves the upload in a safe waiting/draft state until preliminary checks complete.
 - **Daily Upload Quota:** New YouTube channels may hit daily upload limits; when encountered, schedule remaining uploads after the 24-hour quota reset or enable Advanced Features verification in YouTube Studio.
 
 ### 9.4. Continuous Batch Production Loop (`./videogen loop`)
