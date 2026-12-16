@@ -307,15 +307,19 @@ function testCdpPoolingAndFlowMemory() {
 console.log('Test 6: VieNeu-TTS default watermark preservation & override behavior...');
 function testVieNeuWatermarkDefault() {
   const enginePath = path.join(config.PROJECT_DIR, 'engine', 'vieneu_engine.py');
+  const stockProfilesPath = path.join(config.PROJECT_DIR, 'engine', 'voice_profiles.example.json');
+  const exampleProfilesPath = path.join(config.PROJECT_DIR, 'examples', 'voice_profiles.example.json');
+  const universalTemplatePath = path.join(config.PROJECT_DIR, 'examples', 'storyboards', 'universal_template.json');
   const pythonBin = process.platform === 'win32' ? 'python' : 'python3';
   const pyScript = [
-    'import importlib.util, json, os, sys, tempfile, types',
+    'import importlib.util, json, shutil, sys, tempfile, types',
     'from pathlib import Path',
+    'engine_path, stock_profiles_path, example_profiles_path = sys.argv[1:4]',
     'sys.modules["numpy"] = types.ModuleType("numpy")',
     'torch_mod = types.ModuleType("torch")',
     'torch_mod.cuda = types.SimpleNamespace(is_available=lambda: False)',
     'sys.modules["torch"] = torch_mod',
-    'spec = importlib.util.spec_from_file_location("vieneu_engine", sys.argv[1])',
+    'spec = importlib.util.spec_from_file_location("vieneu_engine", engine_path)',
     'mod = importlib.util.module_from_spec(spec)',
     'spec.loader.exec_module(mod)',
     'recorded = []',
@@ -328,14 +332,38 @@ function testVieNeuWatermarkDefault() {
     'mod.get_engine = lambda: FakeEngine()',
     'with tempfile.TemporaryDirectory() as tmp:',
     '    tmp_path = Path(tmp)',
-    '    (tmp_path / "assets").mkdir()',
-    '    (tmp_path / "engine").mkdir()',
-    '    (tmp_path / "assets" / "voice_profiles.json").write_text(json.dumps({',
+    '    stock_root = tmp_path / "stock_checkout"',
+    '    (stock_root / "engine").mkdir(parents=True)',
+    '    shutil.copy2(stock_profiles_path, stock_root / "engine" / "voice_profiles.example.json")',
+    '    mod.__file__ = str(stock_root / "engine" / "vieneu_engine.py")',
+    '    out_wav = str(tmp_path / "out.wav")',
+    '    for argv in [',
+    '        ["vieneu_engine.py", "--text", "hello", "--output", out_wav],',
+    '        ["vieneu_engine.py", "--text", "hello", "--output", out_wav, "--profile", "documentary"],',
+    '        ["vieneu_engine.py", "--text", "hello", "--output", out_wav, "--profile", "custom_clone"],',
+    '    ]:',
+    '        sys.argv = argv',
+    '        mod.main()',
+    '    quickstart_root = tmp_path / "quickstart_checkout"',
+    '    (quickstart_root / "assets").mkdir(parents=True)',
+    '    (quickstart_root / "engine").mkdir(parents=True)',
+    '    shutil.copy2(example_profiles_path, quickstart_root / "assets" / "voice_profiles.json")',
+    '    mod.__file__ = str(quickstart_root / "engine" / "vieneu_engine.py")',
+    '    for argv in [',
+    '        ["vieneu_engine.py", "--text", "hello", "--output", out_wav],',
+    '        ["vieneu_engine.py", "--text", "hello", "--output", out_wav, "--profile", "local_preset_example"],',
+    '        ["vieneu_engine.py", "--text", "hello", "--output", out_wav, "--profile", "zero_shot_clone_example"],',
+    '    ]:',
+    '        sys.argv = argv',
+    '        mod.main()',
+    '    override_root = tmp_path / "override_checkout"',
+    '    (override_root / "assets").mkdir(parents=True)',
+    '    (override_root / "engine").mkdir(parents=True)',
+    '    (override_root / "assets" / "voice_profiles.json").write_text(json.dumps({',
     '        "unset_profile": {"mode": "preset", "voice": "TestVoice"},',
     '        "explicit_false": {"mode": "preset", "voice": "TestVoice", "apply_watermark": False}',
     '    }), encoding="utf-8")',
-    '    mod.__file__ = str(tmp_path / "engine" / "vieneu_engine.py")',
-    '    out_wav = str(tmp_path / "out.wav")',
+    '    mod.__file__ = str(override_root / "engine" / "vieneu_engine.py")',
     '    for argv in [',
     '        ["vieneu_engine.py", "--text", "hello", "--output", out_wav, "--profile", "unset_profile"],',
     '        ["vieneu_engine.py", "--text", "hello", "--output", out_wav, "--profile", "explicit_false"],',
@@ -346,15 +374,26 @@ function testVieNeuWatermarkDefault() {
     'print(json.dumps([r["apply_watermark"] for r in recorded]))',
   ].join('\n');
 
-  const raw = execFileSync(pythonBin, ['-c', pyScript, enginePath], { encoding: 'utf8' }).trim();
+  const raw = execFileSync(
+    pythonBin,
+    ['-c', pyScript, enginePath, stockProfilesPath, exampleProfilesPath],
+    { encoding: 'utf8' }
+  ).trim();
   const lastLine = raw.split(/\r?\n/).pop();
   const results = JSON.parse(lastLine);
   assert.deepStrictEqual(
     results,
-    [true, false, true],
-    `Expected apply_watermark resolution [true (default), false (profile override), true (CLI override)], got ${JSON.stringify(results)}`
+    [true, true, true, true, true, true, true, false, true],
+    `Expected apply_watermark resolution [stock default/documentary/custom_clone: true, quickstart profiles: true, unset: true, explicit_false: false, CLI override: true], got ${JSON.stringify(results)}`
   );
-  console.log('  [PASS] VieNeu-TTS defaults apply_watermark to True while respecting profile and CLI overrides.\n');
+
+  const universalTemplate = JSON.parse(fs.readFileSync(universalTemplatePath, 'utf8'));
+  assert.strictEqual(
+    universalTemplate.voice.settings.watermark,
+    true,
+    'examples/storyboards/universal_template.json must default voice.settings.watermark to true'
+  );
+  console.log('  [PASS] VieNeu-TTS defaults apply_watermark to True across stock fallback, templates, and overrides.\n');
 }
 
 (async () => {

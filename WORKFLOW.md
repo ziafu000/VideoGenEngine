@@ -22,7 +22,7 @@ VideoGenEngine supports three interchangeable TTS engines configured via `voice.
 - **Mode A — Local Neural TTS (`vieneu`, `engine/vieneu_engine.py`):**
   - Synthesizes **48 kHz** audio locally on GPU/CPU with zero API cost.
   - **Sampling Temperature:** Lowering `temperature` to `0.4`–`0.5` (from the higher default) sharpens consonant articulation and steadies cadence.
-  - **Watermark Toggle:** Setting `apply_watermark: false` removes high-frequency sibilant artifacts.
+  - **Synthesis Watermarking:** `apply_watermark` defaults to `true` (preserving synthesis watermarking by default) and may only be tuned in private local voice profiles if acoustic artifacts occur.
   - **Pronunciation & Phonetics:** Custom phonetic overrides for loanwords, abbreviations, or technical terms can be supplied in your private script or pronunciation dictionary.
   - **Profile Resolution Order (VieNeu only):** `assets/voice_profiles.json` (private, gitignored) → `engine/voice_profiles.json` (private, gitignored) → `engine/voice_profiles.example.json` (runtime stock fallback).
 
