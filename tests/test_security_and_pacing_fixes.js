@@ -1,6 +1,7 @@
 const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
+const vm = require('vm');
 const { execFileSync } = require('child_process');
 const config = require('../engine/config');
 const cdp = require('../engine/cdp');
@@ -9,6 +10,7 @@ const doctor = require('../engine/doctor');
 const explainer = require('../engine/explainer');
 const tts = require('../engine/tts');
 const compositor = require('../engine/compositor');
+const youtubeUploader = require('../engine/youtube_uploader');
 
 console.log('=== RUNNING SECURITY (SEC-01..04) & PERFORMANCE (PERF-01..03) TEST SUITE ===\n');
 
@@ -396,6 +398,85 @@ function testVieNeuWatermarkDefault() {
   console.log('  [PASS] VieNeu-TTS defaults apply_watermark to True across stock fallback, templates, and overrides.\n');
 }
 
+// 7. YouTube Studio Prechecks Warning Safe Handling (Never Bypass Checks)
+console.log('Test 7: YouTube Studio prechecks warning dialog safe handling (no auto-bypass)...');
+function testYouTubePrechecksSafeHandling() {
+  function makeMockDocument({ hasPreDialog, hasPrimary, hasSecondary }) {
+    let secClicks = 0;
+    let priClicks = 0;
+    const secBtn = hasSecondary
+      ? { offsetParent: {}, innerText: 'Publish anyway', textContent: 'Vẫn xuất bản', click: () => { secClicks++; } }
+      : null;
+    const priBtn = hasPrimary
+      ? { offsetParent: {}, innerText: 'Back', textContent: 'Quay lại', click: () => { priClicks++; } }
+      : null;
+    const preDialog = hasPreDialog
+      ? {
+          offsetParent: {},
+          querySelector(sel) {
+            if (sel.includes('#secondary-action-button')) return secBtn;
+            if (sel.includes('#primary-action-button')) return priBtn;
+            return null;
+          },
+        }
+      : null;
+    const upDialog = { offsetParent: {}, innerText: '', hasAttribute: () => true };
+    const doc = {
+      querySelector(sel) {
+        if (sel === 'ytcp-prechecks-warning-dialog') return preDialog;
+        if (sel === 'ytcp-uploads-dialog') return upDialog;
+        return null;
+      },
+      querySelectorAll(sel) {
+        if (sel.includes('ytcp-prechecks-warning-dialog')) {
+          return [secBtn, priBtn].filter(Boolean);
+        }
+        return [];
+      },
+    };
+    return { doc, getCounts: () => ({ secClicks, priClicks }) };
+  }
+
+  // Case 1: Both primary (Back) and secondary (Publish anyway) visible -> click Back only, never Publish anyway
+  {
+    const { doc, getCounts } = makeMockDocument({ hasPreDialog: true, hasPrimary: true, hasSecondary: true });
+    const res = vm.runInNewContext(youtubeUploader.buildPrechecksWarningEval(), { document: doc });
+    assert.deepStrictEqual({ ...res }, { detected: true, dismissed: true });
+    assert.deepStrictEqual(getCounts(), { secClicks: 0, priClicks: 1 }, 'Must never click #secondary-action-button (Publish anyway)');
+  }
+
+  // Case 2: Only secondary (Publish anyway) visible -> never fall back to clicking Publish anyway
+  {
+    const { doc, getCounts } = makeMockDocument({ hasPreDialog: true, hasPrimary: false, hasSecondary: true });
+    const res = vm.runInNewContext(youtubeUploader.buildPrechecksWarningEval(), { document: doc });
+    assert.deepStrictEqual({ ...res }, { detected: true, dismissed: false });
+    assert.deepStrictEqual(getCounts(), { secClicks: 0, priClicks: 0 }, 'Must not click Publish anyway even if primary button is absent');
+  }
+
+  // Case 3: Late ytcp-prechecks-warning-dialog during publish confirmation loop -> returns PRECHECKS_PENDING, never clicks Publish anyway
+  {
+    const { doc, getCounts } = makeMockDocument({ hasPreDialog: true, hasPrimary: true, hasSecondary: true });
+    const res = vm.runInNewContext(youtubeUploader.buildPublishConfirmEval(), { document: doc });
+    assert.strictEqual(res.state, 'PRECHECKS_PENDING', 'Late prechecks dialog must report PRECHECKS_PENDING');
+    assert.strictEqual(res.dismissed, true);
+    assert.deepStrictEqual(getCounts(), { secClicks: 0, priClicks: 1 }, 'Late prechecks dialog must never click #secondary-action-button');
+  }
+
+  // Case 4: No prechecks dialog present -> detected: false
+  {
+    const { doc, getCounts } = makeMockDocument({ hasPreDialog: false, hasPrimary: false, hasSecondary: false });
+    const res = vm.runInNewContext(youtubeUploader.buildPrechecksWarningEval(), { document: doc });
+    assert.deepStrictEqual({ ...res }, { detected: false, dismissed: false });
+    assert.deepStrictEqual(getCounts(), { secClicks: 0, priClicks: 0 });
+  }
+
+  assert.strictEqual(
+    youtubeUploader.PRECHECKS_WARNING_LOG,
+    '[YouTube] Prechecks still running — waiting/preserving draft rather than bypassing checks'
+  );
+  console.log('  [PASS] YouTube Studio uploader never bypasses ytcp-prechecks-warning-dialog.\n');
+}
+
 (async () => {
   const secOk = await doctor.runSecurityChecks(config.PROJECT_DIR);
   assert.strictEqual(secOk, true, 'doctor.runSecurityChecks must pass on repository');
@@ -403,6 +484,7 @@ function testVieNeuWatermarkDefault() {
   await testSinglePassCompositeVideo();
   testCdpPoolingAndFlowMemory();
   testVieNeuWatermarkDefault();
+  testYouTubePrechecksSafeHandling();
   console.log('=== ALL SECURITY & PERFORMANCE TESTS PASSED ===');
 })().catch(err => {
   console.error('\n[FAIL] Test failed:', err);

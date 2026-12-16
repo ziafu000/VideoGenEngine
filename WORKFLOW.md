@@ -294,10 +294,10 @@ Extracts vertical highlight clips from a 16:9 master video (`engine/shorts.js`):
   3. **Fail-Closed:** If the browser URL does not match `targetCid` after navigation, the uploader aborts with an error rather than uploading to the wrong channel.
   4. **Positive Completion Verification:** Both YouTube and Facebook uploaders require positive post-publish confirmation (`finalUrl` + `videoId` on YouTube; `confirmed: true` on Facebook) before reporting success.
 
-### 9.3. CDP Navigation, Dialog Hygiene & Prechecks Bypass
+### 9.3. CDP Navigation, Dialog Hygiene & Prechecks Handling
 - **Dirty-State Dialogs:** Uploaders listen for `Page.javascriptDialogOpening` and accept `beforeunload` confirmation prompts when navigating away from dirty upload forms.
 - **Diagnostic Screenshots:** Unexpected modals trigger `captureDiagnosticScreenshot` (CDP `Page.captureScreenshot` with `chrome-devtools-axi` fallback, respecting `CHROME_DEVTOOLS_AXI_SESSION`).
-- **YouTube Prechecks Warning Auto-Bypass:** After clicking `#done-button`, `engine/youtube_uploader.js` waits for `ytcp-prechecks-warning-dialog` (shown when preliminary checks are still running) and clicks `#secondary-action-button` ("Publish anyway") so uploads do not stall in Draft state.
+- **YouTube Prechecks Handling:** After clicking `#done-button`, if `ytcp-prechecks-warning-dialog` appears (preliminary checks still running), `engine/youtube_uploader.js` does NOT bypass the dialog or click `#secondary-action-button` ("Publish anyway"); it logs a warning and leaves the upload in a safe waiting/draft state until preliminary checks complete.
 - **Daily Upload Quota:** New YouTube channels may hit daily upload limits; when encountered, schedule remaining uploads after the 24-hour quota reset or enable Advanced Features verification in YouTube Studio.
 
 ### 9.4. Continuous Batch Production Loop (`./videogen loop`)
