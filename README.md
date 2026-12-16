@@ -86,7 +86,7 @@ VideoGenEngine is architected with a **100% hard boundary** between the open-sou
 
 **VideoGenEngine v2.0** operates as a modular, parameter-driven backend orchestrating pluggable media providers, local neural/3D runtimes, and deterministic FFmpeg compositing from declarative JSON storyboards:
 
-1. 🔌 **Unified Provider Registry & Pluggable Adapters:** Routes image, video, and LLM calls through `engine/providers/` with a 5-level override chain (`CLI > Shot > Storyboard > .env > Default`), supporting official OpenAI-compatible HTTP API gateways (`gateway`), custom `registerProvider()` adapters, local offline neural TTS (`vieneu`, `f5-tts`) & headless Blender/Forma 3D runtimes, and optional pluggable browser adapters (`google-flow`, `elevenlabs`).
+1. 🔌 **Unified Provider Registry & Pluggable Adapters:** Routes image, video, character-sheet, and LLM calls through `engine/providers/` with a 5-level override chain (`CLI > Shot > Storyboard > .env > Default`), supporting official OpenAI-compatible HTTP API gateways (`gateway`), custom `registerProvider()` adapters, and the optional `google-flow` browser adapter — alongside separate local offline neural TTS (`vieneu`, `f5-tts`) and optional `elevenlabs` CDP TTS (`engine/tts.js`), plus headless Blender/Forma 3D runtimes (`engine/previz.js`, `engine/forma.js`).
 2. 🧠 **TypeSafe Jev System One AI Decider:** Sub-second semantic decision engine (`jev-latest`) evaluating pre-flight prompt safety, detecting Google Flow policy refusals in 5–10s (instead of hanging for 240s), monitoring cloud 1080p upscale errors (~70ms fallback), and verifying upload metadata.
 3. 🎛️ **Universal Declarative Architecture (The 6-Dimensional Parameter Matrix):**
    Zero format lock-in. Any production format is declared through 6 orthogonal parameter dimensions in storyboard JSON (`geometry`, `timeline`, `voice`, `visuals`, `subtitles`, `audio_mix`):
@@ -109,7 +109,7 @@ VideoGenEngine is architected with a **100% hard boundary** between the open-sou
    - Structures multi-beat 10s video prompts (`[0.0s - 3.0s]`, `[3.0s - 6.5s]`, `[6.5s - 10.0s]`) for dynamic camera choreography.
    - Enforces single-pass **FFmpeg Concat Filter** (never `-c copy` demuxer on heterogeneous MP4 clips) to re-index divergent timebases and prevent frozen frames at shot boundaries.
 7. 💾 **Archival & Multi-Platform Publishing Automation:**
-   - Automates deterministic metadata entry and scheduling to YouTube Studio (with fail-closed channel ID verification and pre-flight metadata/visibility checks), Meta Business Suite (Facebook Reels), and TikTok Studio, plus `./videogen archive` to migrate assets to external storage and keep the working tree clean.
+   - Automates deterministic metadata entry and scheduling to YouTube Studio (with fail-closed channel ID verification, pre-flight metadata screening, and configurable visibility/scheduling), Meta Business Suite (Facebook Reels), and TikTok Studio, plus `./videogen archive` to migrate assets to external storage and keep the working tree clean.
 
 ---
 
@@ -227,7 +227,7 @@ Or launch Chrome manually with `--remote-debugging-port=9222 --user-data-dir="<A
 | `./videogen shorts <sb> [video]` | **Shorts Extraction** | Extracts 9:16 vertical highlight clips from a 16:9 master using cinematic blur framing and ASS hook/CTA overlays. |
 | `./videogen thumb <sb> [prompt] [--vertical] [--count=<N>] [--provider=<name>] [--model=<id>] [--image-model=<id>]` | **Thumbnails** | Generates 16:9 or 9:16 thumbnails via `engine/providers/` (default `google-flow` / `Nano Banana 3`) and upscales to 1080p. |
 | `./videogen archive <sb>` | **Archival** | Migrates raw clips, audio, and final video to external paths (`DEST_ORIGINAL`, `DEST_FINAL`) and purges temp folders. |
-| `./videogen upload <sb> [--channel <id_or_alias>] [--schedule "DD/MM/YYYY HH:mm"]` | **YouTube Studio** | Uploads and schedules master video with deterministic metadata handling, fail-closed channel ID verification, and pre-flight visibility checks (defaults to `unlisted`; `run`/`loop` default to `private`). |
+| `./videogen upload <sb> [--channel <id_or_alias>] [--schedule "DD/MM/YYYY HH:mm"]` | **YouTube Studio** | Uploads and schedules master video with deterministic metadata handling, pre-flight metadata screening, fail-closed channel ID verification, and configurable visibility/scheduling (defaults to `unlisted`; `run`/`loop` default to `private`). |
 | `./videogen facebook <sb> [video] [--draft] [--schedule "DD/MM/YYYY HH:mm"]` | **Facebook Reels** | Uploads/schedules 9:16 video to Meta Business Suite via CDP (`--draft` saves for review). |
 | `./videogen tiktok <sb \| video.mp4> [thumb.jpg] ["caption"] [--schedule "DD/MM/YYYY HH:mm"]` | **TikTok Studio** | Uploads/schedules 9:16 video to TikTok Studio via CDP. |
 | `./videogen podcast-short <clip_spec.json> [--style=both\|clean\|motion] [--voice=original\|dub] [--out-dir=dir]` | **9:16 Clip & Motion Overlay** | Cuts a 1080×1920 clip using framing crops and renders a clean ASS variant and/or a HyperFrames motion-overlay variant driven purely by `spec.scenes`. |
