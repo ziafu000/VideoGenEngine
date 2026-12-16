@@ -386,7 +386,7 @@ npm test
 - `tests/test_facebook_uploader.js` — Caption building, storyboard metadata extraction, and Meta Business Suite CDP helpers.
 - `tests/test_tiktok_uploader.js` — TikTok Studio exports, option validation, and modal clearance.
 - `tests/test_pipeline_loop.js` — Storyboard discovery/resolution, end-to-end FFmpeg assembly, and Anti-Video-Doubling MD5 assertions.
-- `tests/test_security_and_pacing_fixes.js` — CDP proxy ACLs, Zero-Leak hook/doctor checks, command injection hygiene, multi-image clause pacing, single-pass FFmpeg composition, and CDP connection pooling.
+- `tests/test_security_and_pacing_fixes.js` — CDP proxy ACLs, Zero-Leak hook/doctor checks, command injection hygiene, multi-image clause pacing, single-pass FFmpeg composition, CDP connection pooling, VieNeu watermark defaults, and YouTube prechecks handling.
 - `tests/test_clip_motion_and_flow_helpers.js` — Generic HyperFrames overlay components, 9:16 framing/subtitles, Flow error/credit helpers, and upload path staging.
 - `tests/test_ingredients_and_cinema_mode.js` — Exact `@Character` ingredient matching, Flow `/character` route config, `ffprobe` validation, and silent-cinema assembly.
 - `tests/test_title_card_logo.js` — RGBA PNG logo probing, translucent scrim overlays, and fallback handling in silent-cinema title cards.

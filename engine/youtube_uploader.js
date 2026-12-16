@@ -782,14 +782,32 @@ async function main() {
 const PRECHECKS_WARNING_LOG = '[YouTube] Prechecks still running — waiting/preserving draft rather than bypassing checks';
 
 function inspectPrechecksWarningInDom(doc) {
+  function isVisible(el) {
+    if (!el) return false;
+    if (typeof getComputedStyle === 'function') {
+      try {
+        const style = getComputedStyle(el);
+        if (style && (style.display === 'none' || style.visibility === 'hidden')) {
+          return false;
+        }
+      } catch {}
+    }
+    if (el.offsetParent != null) return true;
+    if (typeof el.getBoundingClientRect === 'function') {
+      const rect = el.getBoundingClientRect();
+      if (rect && (rect.width > 0 || rect.height > 0)) return true;
+    }
+    return typeof el.hasAttribute === 'function' && el.hasAttribute('opened');
+  }
+
   const preDialog = doc.querySelector('ytcp-prechecks-warning-dialog');
-  if (!preDialog || preDialog.offsetParent === null) {
+  if (!isVisible(preDialog)) {
     return { detected: false, dismissed: false };
   }
   // Never click #secondary-action-button ("Publish anyway" / "xuất bản") to bypass preliminary checks.
   // Safely return to the upload dialog via #primary-action-button (Back/Close) when visible.
   const priBtn = preDialog.querySelector('#primary-action-button button, #primary-action-button');
-  if (priBtn && priBtn.offsetParent !== null) {
+  if (isVisible(priBtn)) {
     priBtn.click();
     return { detected: true, dismissed: true };
   }

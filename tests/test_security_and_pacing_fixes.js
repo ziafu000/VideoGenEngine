@@ -470,6 +470,65 @@ function testYouTubePrechecksSafeHandling() {
     assert.deepStrictEqual(getCounts(), { secClicks: 0, priClicks: 0 });
   }
 
+  // Case 5: Fixed-position visible modal (offsetParent === null in Chromium) must still be detected and never bypass
+  {
+    let secClicks = 0;
+    let priClicks = 0;
+    const secBtn = {
+      offsetParent: {},
+      getBoundingClientRect: () => ({ width: 120, height: 36 }),
+      click: () => { secClicks++; },
+    };
+    const priBtn = {
+      offsetParent: {},
+      getBoundingClientRect: () => ({ width: 80, height: 36 }),
+      click: () => { priClicks++; },
+    };
+    const fixedPreDialog = {
+      offsetParent: null,
+      getBoundingClientRect: () => ({ width: 520, height: 180 }),
+      hasAttribute: () => false,
+      querySelector(sel) {
+        if (sel.includes('#secondary-action-button')) return secBtn;
+        if (sel.includes('#primary-action-button')) return priBtn;
+        return null;
+      },
+    };
+    const doc = {
+      querySelector(sel) {
+        if (sel === 'ytcp-prechecks-warning-dialog') return fixedPreDialog;
+        return null;
+      },
+    };
+    const res = vm.runInNewContext(youtubeUploader.buildPrechecksWarningEval(), {
+      document: doc,
+      getComputedStyle: () => ({ display: 'block', visibility: 'visible' }),
+    });
+    assert.deepStrictEqual({ ...res }, { detected: true, dismissed: true });
+    assert.deepStrictEqual({ secClicks, priClicks }, { secClicks: 0, priClicks: 1 }, 'Fixed-position prechecks dialog must click Back only, never Publish anyway');
+  }
+
+  // Case 6: Hidden display:none dialog (offsetParent === null, 0x0 rect) must NOT false-trigger
+  {
+    const hiddenDialog = {
+      offsetParent: null,
+      getBoundingClientRect: () => ({ width: 0, height: 0 }),
+      hasAttribute: () => false,
+      querySelector: () => null,
+    };
+    const doc = {
+      querySelector(sel) {
+        if (sel === 'ytcp-prechecks-warning-dialog') return hiddenDialog;
+        return null;
+      },
+    };
+    const res = vm.runInNewContext(youtubeUploader.buildPrechecksWarningEval(), {
+      document: doc,
+      getComputedStyle: () => ({ display: 'none', visibility: 'visible' }),
+    });
+    assert.deepStrictEqual({ ...res }, { detected: false, dismissed: false });
+  }
+
   assert.strictEqual(
     youtubeUploader.PRECHECKS_WARNING_LOG,
     '[YouTube] Prechecks still running — waiting/preserving draft rather than bypassing checks'
