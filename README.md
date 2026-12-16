@@ -84,15 +84,15 @@ VideoGenEngine is architected with a **100% hard boundary** between the open-sou
 
 ## 🛠️ Key Architectural Capabilities
 
-**VideoGenEngine v2.0** operates as a modular, parameter-driven backend communicating with authentic logged-in browser workspaces via the **Chrome DevTools Protocol (CDP)**:
+**VideoGenEngine v2.0** operates as a modular, parameter-driven backend orchestrating pluggable media providers, local neural/3D runtimes, and deterministic FFmpeg compositing from declarative JSON storyboards:
 
-1. 💰 **Zero Paid API Overhead:** Drives your existing Google Flow and ElevenLabs browser sessions via CDP, alongside 100% local offline neural TTS (`vieneu`, `f5-tts`).
+1. 🔌 **Unified Provider Registry & Pluggable Adapters:** Routes image, video, and LLM calls through `engine/providers/` with a 5-level override chain (`CLI > Shot > Storyboard > .env > Default`), supporting official OpenAI-compatible HTTP API gateways (`gateway`), custom `registerProvider()` adapters, local offline neural TTS (`vieneu`, `f5-tts`) & headless Blender/Forma 3D runtimes, and optional pluggable browser adapters (`google-flow`, `elevenlabs`).
 2. 🧠 **TypeSafe Jev System One AI Decider:** Sub-second semantic decision engine (`jev-latest`) evaluating pre-flight prompt safety, detecting Google Flow policy refusals in 5–10s (instead of hanging for 240s), monitoring cloud 1080p upscale errors (~70ms fallback), and verifying upload metadata.
 3. 🎛️ **Universal Declarative Architecture (The 6-Dimensional Parameter Matrix):**
    Zero format lock-in. Any production format is declared through 6 orthogonal parameter dimensions in storyboard JSON (`geometry`, `timeline`, `voice`, `visuals`, `subtitles`, `audio_mix`):
    - **Clean Vertical Shorts (`9:16`):** Multi-shot 10s clips via Google Flow (`hardsub: false`), configurable narration density, and 3-bus audio mixing (Voice + SFX + BGM).
    - **Subtitled Kinetic Shorts (`9:16`):** Word-chunked animated ASS subtitles (`bouncy_neon`) synchronized to narration cadence, or 9:16 source-video clipping with HyperFrames data-driven motion overlays (`./videogen podcast-short`).
-   - **Static Image-Cut Explainers (`16:9` / `9:16`):** Zero-credit Google Flow Image Mode (**Nano Banana 3** default; backward-compatible with `Nano Banana Pro`) or HTTP `gateway` images via `engine/providers/`, with automated settings lock (`ensureFlowSettings`), in-browser Base64 download, MD5 deduplication, automated semantic clause segmentation (`./videogen explainer`), multi-cut pacing (`applyMultiImagePacing`), and 1-pass static hard-cut assembly via FFmpeg `ffconcat`.
+   - **Static Image-Cut Explainers (`16:9` / `9:16`):** Image-mode generation via HTTP `gateway` or the `google-flow` adapter (**Nano Banana 3** default; backward-compatible with `Nano Banana Pro`) through `engine/providers/`, with automated settings lock (`ensureFlowSettings`), MD5 deduplication, automated semantic clause segmentation (`./videogen explainer`), multi-cut pacing (`applyMultiImagePacing`), and 1-pass static hard-cut assembly via FFmpeg `ffconcat`.
    - **Widescreen Multi-Shot & Silent-Cinema Series (`16:9`):** Character consistency via `@Character` ingredient chips (`./videogen character`, `flow_mode: "ingredients"`), Dual-Zone ASS subtitles (bottom dialogue + top HUD), or `cinema_silent` mode (`tts: false`) with `xfade` transitions and Unicode/logo title & closing cards.
    - **Custom Formats:** Copy `examples/storyboards/universal_template.json` or `examples/storyboards/template_short_9x16.json` into `storyboards/` and fill in your own workspace parameters and visual style.
 4. 🎙️ **Multi-Engine Audio Architecture (`vieneu`, `f5-tts`, `elevenlabs`):**
@@ -108,8 +108,8 @@ VideoGenEngine is architected with a **100% hard boundary** between the open-sou
 6. ⏱️ **Timeline Prompting & Anti-Freeze FFmpeg Compositor:**
    - Structures multi-beat 10s video prompts (`[0.0s - 3.0s]`, `[3.0s - 6.5s]`, `[6.5s - 10.0s]`) for dynamic camera choreography.
    - Enforces single-pass **FFmpeg Concat Filter** (never `-c copy` demuxer on heterogeneous MP4 clips) to re-index divergent timebases and prevent frozen frames at shot boundaries.
-7. 💾 **Archival & Multi-Platform CDP Uploaders:**
-   - Automates publishing/scheduling to YouTube Studio (with fail-closed channel ID lock and `ytcp-prechecks-warning-dialog` bypass), Meta Business Suite (Facebook Reels), and TikTok Studio via CDP, plus `./videogen archive` to migrate assets to external storage and keep the working tree clean.
+7. 💾 **Archival & Multi-Platform Publishing Automation:**
+   - Automates deterministic metadata entry and scheduling to YouTube Studio (with fail-closed channel ID verification and pre-flight metadata/visibility checks), Meta Business Suite (Facebook Reels), and TikTok Studio, plus `./videogen archive` to migrate assets to external storage and keep the working tree clean.
 
 ---
 
@@ -164,7 +164,7 @@ VideoGenEngine is architected with a **100% hard boundary** between the open-sou
   - **Windows Native:** `winget install Gyan.FFmpeg` (ensure `ffmpeg` and `ffprobe` are on `PATH`); run `node videogen <command>` (or `videogen <command>` after `npm link`).
   - **Linux Native / WSL2:** `sudo apt-get update && sudo apt-get install -y ffmpeg`; run `./videogen <command>`.
   - **macOS (`darwin`):** `brew install ffmpeg`; run `./videogen <command>` or `node videogen <command>`.
-- **Google Chrome:** Logged into Google Flow (and ElevenLabs if using CDP TTS) with remote debugging enabled on port `9222`.
+- **Optional Google Chrome (only for browser-adapter workflows):** Required only if using optional CDP browser adapters (`google-flow`, `elevenlabs`, or studio uploaders) with remote debugging enabled on port `9222`; not required for HTTP `gateway` + local TTS/Blender pipelines.
 - **Optional Local Neural TTS (Python 3.10+):** Install `vieneu` and/or `f5-tts` in your Python environment (`requirements.txt`).
 - **Optional 3D Previz & Parametric Assets:** Install Blender 4.2+ LTS and/or `forma-3d` (`npm install -g forma-3d`) to enable `./videogen previz` and `./videogen asset3d` (checked non-blockingly by `./videogen doctor`).
 - **Optional Axi Tooling (`quota-axi`):**
@@ -227,7 +227,7 @@ Or launch Chrome manually with `--remote-debugging-port=9222 --user-data-dir="<A
 | `./videogen shorts <sb> [video]` | **Shorts Extraction** | Extracts 9:16 vertical highlight clips from a 16:9 master using cinematic blur framing and ASS hook/CTA overlays. |
 | `./videogen thumb <sb> [prompt] [--vertical] [--count=<N>] [--provider=<name>] [--model=<id>] [--image-model=<id>]` | **Thumbnails** | Generates 16:9 or 9:16 thumbnails via `engine/providers/` (default `google-flow` / `Nano Banana 3`) and upscales to 1080p. |
 | `./videogen archive <sb>` | **Archival** | Migrates raw clips, audio, and final video to external paths (`DEST_ORIGINAL`, `DEST_FINAL`) and purges temp folders. |
-| `./videogen upload <sb> [--channel <id_or_alias>] [--schedule "DD/MM/YYYY HH:mm"]` | **YouTube Studio** | Uploads/schedules master video via CDP with fail-closed channel ID verification and prechecks warning bypass (defaults to `unlisted`; `run`/`loop` default to `private`). |
+| `./videogen upload <sb> [--channel <id_or_alias>] [--schedule "DD/MM/YYYY HH:mm"]` | **YouTube Studio** | Uploads and schedules master video with deterministic metadata handling, fail-closed channel ID verification, and pre-flight visibility checks (defaults to `unlisted`; `run`/`loop` default to `private`). |
 | `./videogen facebook <sb> [video] [--draft] [--schedule "DD/MM/YYYY HH:mm"]` | **Facebook Reels** | Uploads/schedules 9:16 video to Meta Business Suite via CDP (`--draft` saves for review). |
 | `./videogen tiktok <sb \| video.mp4> [thumb.jpg] ["caption"] [--schedule "DD/MM/YYYY HH:mm"]` | **TikTok Studio** | Uploads/schedules 9:16 video to TikTok Studio via CDP. |
 | `./videogen podcast-short <clip_spec.json> [--style=both\|clean\|motion] [--voice=original\|dub] [--out-dir=dir]` | **9:16 Clip & Motion Overlay** | Cuts a 1080×1920 clip using framing crops and renders a clean ASS variant and/or a HyperFrames motion-overlay variant driven purely by `spec.scenes`. |
@@ -395,6 +395,15 @@ npm test
 - `tests/test_previz_and_forma.js` — Forma 3D parametric `.glb`/`.png` compilation & MD5 caching, Blender previz/lookdev config, GPU/OIDN, eased camera tracks, still/slice/resume, RGB backdrop & color-grade validation, and `doctor.js` optional 3D capability checks.
 - `tests/test_audio_loudness.js` — Opt-in 2-pass FFmpeg `loudnorm` config clamping, stderr JSON parsing, filter argument builders, and synthetic E2E loudness normalization verification.
 - `tests/test_provider_registry_and_models.js` — Unified Provider Registry 5-level override chain, `<provider>/<model>` & alias catalog resolution, cache-hash invalidation, capability fail-fast guards, generic Flow DOM selector tests, and local HTTP mock tests for `gateway` (`image`, `video`, `llm` text+vision, SSRF rejection, API key redaction).
+
+---
+
+## 🛡️ Responsible Use & Provider Architecture
+
+VideoGenEngine is designed around a **provider-agnostic architecture** that prioritizes official APIs and local open-weight runtimes for production workloads:
+
+- **Recommended Primary Adapters:** Use the official OpenAI-compatible HTTP API adapter (`gateway` via LiteLLM, Vercel AI Gateway, OpenRouter, or self-hosted/local endpoints), custom `registerProvider()` integrations, and 100% local open-weight tools (**VieNeu-TTS**, **F5-TTS**, **Blender**, **Forma**, and **FFmpeg**) for reliable, reproducible, and compliant production pipelines.
+- **Optional Browser-Automation Adapters:** Optional Chrome DevTools Protocol (CDP) adapters (such as `google-flow`, `elevenlabs`, and studio uploaders) are provided strictly for user-owned local workflows. Users who enable them are responsible for ensuring their usage complies with each third-party service's Terms of Service, rate limits, and platform policies.
 
 ---
 
