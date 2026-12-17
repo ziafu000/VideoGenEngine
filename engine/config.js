@@ -395,7 +395,58 @@ function toWinUploadPath(p, options = {}) {
   return toWinPath(p);
 }
 
+const STAGING_DIR_PREFIX = 'videogen-upload-';
+
+// Like toWinUploadPath, but a staged copy goes into a fresh directory of its own: it can never
+// overwrite an existing file, and the returned stagedPath (null when nothing was copied) is
+// safe to delete with removeStagedUpload once Chrome has finished reading it.
+function stageUploadFile(p, options = {}) {
+  const platform = options.platform || process.platform;
+  const abs = path.resolve(p);
+  const isWsl = options.isWsl !== undefined
+    ? Boolean(options.isWsl)
+    : (fs.existsSync('/mnt/c/Windows') || Boolean(process.env.WSL_DISTRO_NAME));
+  if (platform !== 'win32' && platform !== 'darwin' && isWsl && !mntToWinDrivePath(abs)) {
+    const resolveStaging = options.resolveStaging || resolveUploadStaging;
+    const downloadsDir = options.downloadsDir || WIN_DOWNLOADS_DIR;
+    if (resolveStaging(abs, downloadsDir)) {
+      let copyTo = null;
+      try {
+        fs.mkdirSync(downloadsDir, { recursive: true });
+        const dir = fs.mkdtempSync(path.join(downloadsDir, STAGING_DIR_PREFIX));
+        const staging = resolveStaging(abs, dir);
+        copyTo = staging.copyTo;
+        fs.copyFileSync(abs, copyTo);
+        return { winPath: staging.winPath, stagedPath: copyTo };
+      } catch {
+        removeStagedUpload(copyTo, abs);
+      }
+    }
+  }
+  return { winPath: toWinUploadPath(p, options), stagedPath: null };
+}
+
+// Delete one staged copy made by stageUploadFile, and its then-empty staging directory.
+// Refuses anything outside such a directory and anything that resolves to the source file.
+function removeStagedUpload(stagedPath, sourcePath) {
+  if (!stagedPath) return false;
+  const dir = path.dirname(stagedPath);
+  if (!path.basename(dir).startsWith(STAGING_DIR_PREFIX)) return false;
+  let removed = false;
+  try {
+    if (fs.realpathSync(stagedPath) === fs.realpathSync(sourcePath)) return false;
+    fs.unlinkSync(stagedPath);
+    removed = true;
+  } catch (err) {
+    if (err.code !== 'ENOENT') console.warn(`[!] Could not remove staged copy ${stagedPath}: ${err.message}`);
+  }
+  try { fs.rmdirSync(dir); } catch {} // non-recursive: only succeeds when empty
+  return removed;
+}
+
 module.exports = {
+  stageUploadFile,
+  removeStagedUpload,
   WIN_USER,
   WIN_HOST,
   CDP_PORT,

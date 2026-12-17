@@ -43,7 +43,7 @@ async function uploadVideo({
     let stdoutData = '';
     const child = fork(uploaderScript, args, {
       stdio: ['ignore', 'pipe', 'inherit', 'ipc'],
-      timeout: 300000 // 5 minute subprocess timeout (A12)
+      timeout: 40 * 60 * 1000 // Subprocess timeout (A12): covers the upload and checks waits
     });
 
     if (child.stdout) {
