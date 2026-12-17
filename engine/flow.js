@@ -2284,6 +2284,24 @@ async function downloadLatest(targetFile, options = {}) {
   return await downloadLatestDirect(targetFile, options);
 }
 
+async function dismissCdkDialog(cdp, dialogSelector, pauseMs = 200) {
+  await cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27, text: '' }).catch(() => {});
+  await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27, text: '' }).catch(() => {});
+  await sleep(pauseMs);
+  const stillOpen = await cdp.evaluate(`((sel) => {
+    const dialog = document.querySelector(sel);
+    if (!dialog) return false;
+    const closeBtn = dialog.querySelector('button.close-btn, button[aria-label*="Đóng"], button[aria-label*="Close"], button.close-button')
+      || document.querySelector('.cdk-overlay-backdrop');
+    if (closeBtn) closeBtn.click();
+    return true;
+  })(${JSON.stringify(dialogSelector)})`).catch(() => false);
+  if (stillOpen) {
+    await sleep(pauseMs);
+  }
+  return stillOpen;
+}
+
 /**
  * Read current Google Flow credit balance, daily refresh label, and account badge
  * by opening `<flow-account-panel>` from the header user button, parsing values,
@@ -2339,20 +2357,7 @@ async function getFlowCredits(cdpOrOptions = null) {
     return parseFlowCredits(raw || {});
   } finally {
     if (openedPanel) {
-      await cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27, text: '' }).catch(() => {});
-      await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27, text: '' }).catch(() => {});
-      await sleep(200);
-      const stillOpen = await cdp.evaluate(`(() => {
-        const panel = document.querySelector('flow-account-panel');
-        if (!panel) return false;
-        const closeBtn = panel.querySelector('button.close-btn, button[aria-label*="Đóng"], button[aria-label*="Close"], button.close-button')
-          || document.querySelector('.cdk-overlay-backdrop');
-        if (closeBtn) closeBtn.click();
-        return true;
-      })()`).catch(() => false);
-      if (stillOpen) {
-        await sleep(200);
-      }
+      await dismissCdkDialog(cdp, 'flow-account-panel', 200);
     }
     cdp.close();
   }
@@ -2409,16 +2414,24 @@ async function disableNewAgentExperience(cdp, { timeoutMs = 15000, stepMs = 500 
     await sleep(stepMs);
   }
 
-  await cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', windowsVirtualKeyCode: 27, text: '' }).catch(() => {});
-  await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', windowsVirtualKeyCode: 27, text: '' }).catch(() => {});
+  await dismissCdkDialog(cdp, 'flow-settings-dialog', Math.min(stepMs, 200));
 
   while (step === 'toggled_off') {
-    await sleep(stepMs);
-    if (!(await isNewAgentUi(cdp))) {
+    const ready = await cdp.evaluate(`(() => {
+      ${FIND_VISIBLE_SETTINGS_TRIGGER_FN}
+      if (document.querySelector(${JSON.stringify(NEW_AGENT_UI_SELECTOR)})) return false;
+      if (document.querySelector('flow-settings-dialog')) return false;
+      return Boolean(
+        findVisibleSettingsTrigger()
+        || document.querySelector('.ProseMirror, button.add-menu-trigger, flow-home-page, button.projects-grid-new-project-button')
+      );
+    })()`).catch(() => false);
+    if (ready) {
       cdp._verifiedFlowSettings = null;
       return true;
     }
     if (Date.now() >= deadline) break;
+    await sleep(stepMs);
   }
   throw new Error('[Flow Preflight Error] Không tắt được giao diện "Flow Agent mới". Hãy tắt "Use new Flow Agent" / "Sử dụng Tác nhân Flow mới" trong Settings > General của Google Flow rồi chạy lại.');
 }
@@ -2703,6 +2716,8 @@ async function ensureVideoSettings({
   const wantsFrames = effectiveFlowMode === 'frames' || effectiveFlowMode === 'khung hình';
   const settingsKey = `video:${effectiveFlowMode || 'default'}:${ratio}:${targetResLabel || 'any'}:${effectiveDuration}:${effectiveSpec.id}`;
   try {
+    await ensureFlowProjectEditorReady(cdp);
+
     // Ensure media library view ('Thư viện' / 'Library' / legacy 'Tất cả nội dung' / 'All media') is selected so flow-video-tile elements render in viewport
     const clickedLibrary = await cdp.evaluate(`(() => {
       const libraryNav = document.querySelector('a.library-nav-item')
@@ -2727,8 +2742,6 @@ async function ensureVideoSettings({
     if (clickedLibrary) {
       await sleep(300);
     }
-
-    await ensureFlowProjectEditorReady(cdp);
 
     const curSettings = await cdp.evaluate(`(() => {
       ${FIND_VISIBLE_SETTINGS_TRIGGER_FN}
@@ -3045,28 +3058,37 @@ async function generateImage({
       }
 
       // Fetch base64 directly inside Chrome session without split() array duplication
-      let b64 = await cdp.evaluate(`(async (url) => {
-        try {
-          const resp = await fetch(url);
-          const blob = await resp.blob();
-          return await new Promise((resolve) => {
-            const r = new FileReader();
-            r.onloadend = () => {
-              const res = typeof r.result === 'string' ? r.result : '';
-              const commaIdx = res.indexOf(',');
-              r.onloadend = null;
-              r.onerror = null;
-              resolve(commaIdx >= 0 ? res.slice(commaIdx + 1) : res);
-            };
-            r.onerror = () => {
-              r.onloadend = null;
-              r.onerror = null;
-              resolve(null);
-            };
-            r.readAsDataURL(blob);
-          });
-        } catch { return null; }
-      })(${JSON.stringify(toOriginalFlowImageUrl(freshUrl))})`);
+      const originalUrl = toOriginalFlowImageUrl(freshUrl);
+      const candidateUrls = originalUrl !== freshUrl ? [originalUrl, freshUrl] : [freshUrl];
+      let b64 = await cdp.evaluate(`(async (urls) => {
+        for (const url of urls) {
+          try {
+            const resp = await fetch(url);
+            if (!resp || !resp.ok) continue;
+            const blob = await resp.blob();
+            const contentType = (blob && blob.type) || (resp.headers && typeof resp.headers.get === 'function' ? resp.headers.get('content-type') : '') || '';
+            if (!/^image\\//i.test(contentType)) continue;
+            const data = await new Promise((resolve) => {
+              const r = new FileReader();
+              r.onloadend = () => {
+                const res = typeof r.result === 'string' ? r.result : '';
+                const commaIdx = res.indexOf(',');
+                r.onloadend = null;
+                r.onerror = null;
+                resolve(commaIdx >= 0 ? res.slice(commaIdx + 1) : res);
+              };
+              r.onerror = () => {
+                r.onloadend = null;
+                r.onerror = null;
+                resolve(null);
+              };
+              r.readAsDataURL(blob);
+            });
+            if (data && data.length >= 5000) return data;
+          } catch {}
+        }
+        return null;
+      })(${JSON.stringify(candidateUrls)})`);
 
       if (!b64 || b64.length < 5000) {
         b64 = null;

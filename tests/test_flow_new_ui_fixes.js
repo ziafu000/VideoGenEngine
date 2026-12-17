@@ -562,6 +562,15 @@ class FakeAgentUiCdp extends FakeNewFlowDomCdp {
       settingsDialog: false,
       settingsTab: state.settingsTab || 'general',
       hasAgentToggle: state.hasAgentToggle !== false,
+      settingsDialogIgnoreEscape: Boolean(state.settingsDialogIgnoreEscape),
+      settingsDialogCloseKind: state.settingsDialogCloseKind || 'button',
+      settingsDialogCloseClicks: 0,
+      settingsDialogBackdropClicks: 0,
+      lastEscapeParams: null,
+      postToggleEmptyPolls: state.postToggleEmptyPolls || 0,
+      remainingEmptyPolls: 0,
+      emptyPollsSeen: 0,
+      postToggleSurface: state.postToggleSurface || 'default',
       agentToggleClicks: 0,
       agentModePressed: Boolean(state.agentModePressed)
     });
@@ -569,11 +578,59 @@ class FakeAgentUiCdp extends FakeNewFlowDomCdp {
 
   async send(method, params = {}) {
     const escape = method === 'Input.dispatchKeyEvent' && params.type === 'rawKeyDown' && params.windowsVirtualKeyCode === 27;
+    if (escape) {
+      this.state.lastEscapeParams = { ...params };
+    }
     if (escape && this.state.settingsDialog) {
-      this.state.settingsDialog = false;
+      this.state.escapePresses++;
+      if (!this.state.settingsDialogIgnoreEscape) {
+        this.state.settingsDialog = false;
+      }
       return {};
     }
     return super.send(method, params);
+  }
+
+  appendSettingsDialog(root) {
+    const st = this.state;
+    if (!st.settingsDialog) return;
+    root.appendChild(new FakeElement('DIV', {
+      classes: ['cdk-overlay-backdrop'],
+      onClick: () => {
+        st.settingsDialogBackdropClicks++;
+        st.settingsDialog = false;
+      }
+    }));
+    const pane = new FakeElement('DIV', { classes: ['cdk-overlay-pane'] });
+    const dialog = new FakeElement('FLOW-SETTINGS-DIALOG');
+    dialog.appendChild(new FakeElement('BUTTON', {
+      classes: ['settings-nav-item'],
+      innerText: 'design_services Chung',
+      onClick: () => { st.settingsTab = 'general'; }
+    }));
+    if (st.settingsDialogCloseKind === 'button') {
+      dialog.appendChild(new FakeElement('BUTTON', {
+        classes: ['close-btn'],
+        attrs: { 'aria-label': 'Close' },
+        innerText: 'close',
+        onClick: () => {
+          st.settingsDialogCloseClicks++;
+          st.settingsDialog = false;
+        }
+      }));
+    }
+    if (st.settingsTab === 'general' && st.hasAgentToggle) {
+      dialog.appendChild(new FakeElement('BUTTON', {
+        attrs: { role: 'switch', name: 'new-agent-experience', 'aria-checked': 'true' },
+        onClick: () => {
+          st.agentToggleClicks++;
+          st.agentUi = false;
+          st.remainingEmptyPolls = st.postToggleEmptyPolls;
+        }
+      }));
+    }
+    pane.appendChild(dialog);
+    root.appendChild(pane);
   }
 
   buildDocument() {
@@ -583,6 +640,17 @@ class FakeAgentUiCdp extends FakeNewFlowDomCdp {
       st.agentUi = true;
     }
     if (!st.agentUi) {
+      if (!st.settingsDialog && st.remainingEmptyPolls > 0) {
+        st.remainingEmptyPolls--;
+        st.emptyPollsSeen++;
+        return new FakeElement('BODY');
+      }
+      if (st.postToggleSurface === 'add_menu_only') {
+        const root = new FakeElement('BODY');
+        root.appendChild(new FakeElement('BUTTON', { classes: ['add-menu-trigger'] }));
+        this.appendSettingsDialog(root);
+        return root;
+      }
       const root = super.buildDocument();
       const host = new FakeElement('FLOW-AGENT-MODE-SWITCH');
       host.appendChild(new FakeElement('BUTTON', {
@@ -591,6 +659,7 @@ class FakeAgentUiCdp extends FakeNewFlowDomCdp {
         onClick: () => { st.agentModePressed = !st.agentModePressed; }
       }));
       root.appendChild(host);
+      this.appendSettingsDialog(root);
       return root;
     }
 
@@ -615,25 +684,117 @@ class FakeAgentUiCdp extends FakeNewFlowDomCdp {
     }));
     root.appendChild(footer);
 
-    if (st.settingsDialog) {
-      const dialog = new FakeElement('FLOW-SETTINGS-DIALOG');
-      dialog.appendChild(new FakeElement('BUTTON', {
-        classes: ['settings-nav-item'],
-        innerText: 'design_services Chung',
-        onClick: () => { st.settingsTab = 'general'; }
-      }));
-      if (st.settingsTab === 'general' && st.hasAgentToggle) {
-        dialog.appendChild(new FakeElement('BUTTON', {
-          attrs: { role: 'switch', name: 'new-agent-experience', 'aria-checked': 'true' },
-          onClick: () => {
-            st.agentToggleClicks++;
-            st.agentUi = false;
-          }
-        }));
-      }
-      root.appendChild(dialog);
+    this.appendSettingsDialog(root);
+    return root;
+  }
+}
+
+class FakeImageFetchCdp extends FakeNewFlowDomCdp {
+  constructor(state = {}) {
+    super({
+      mode: 'image',
+      ratio: '16:9',
+      outputCount: 'x1',
+      activeModelDisplay: 'Nano Banana 3',
+      ...state
+    });
+    this.tileImgSrc = state.tileImgSrc || 'https://flow.google.com/asb/AbC-123_x=s1600-rw';
+    this.fetchResponses = state.fetchResponses || {};
+    this.fetchedUrls = [];
+    this.submitClicks = 0;
+    this.pendingTicks = 0;
+    this.hasGeneratedTile = false;
+  }
+
+  async clickMouse(x, y) {
+    if (x >= 400) {
+      this.submitClicks++;
+      this.pendingTicks = 1;
+      this.hasGeneratedTile = true;
+    }
+  }
+
+  buildDocument() {
+    const root = super.buildDocument();
+    root.execCommand = () => true;
+    const pm = new FakeElement('DIV', {
+      classes: ['ProseMirror'],
+      rect: { x: 100, y: 700, width: 300, height: 60 }
+    });
+    pm.focus = () => {};
+    root.appendChild(pm);
+
+    root.appendChild(new FakeElement('BUTTON', {
+      classes: ['generate-icon-button'],
+      attrs: { 'aria-label': 'Start generation' },
+      rect: { x: 450, y: 700, width: 40, height: 40 }
+    }));
+
+    if (this.pendingTicks > 0) {
+      this.pendingTicks--;
+      root.appendChild(new FakeElement('FLOW-PENDING-TILE'));
+    } else if (this.hasGeneratedTile) {
+      const tile = new FakeElement('FLOW-IMAGE-TILE');
+      const img = new FakeElement('IMG');
+      img.src = this.tileImgSrc;
+      tile.appendChild(img);
+      root.appendChild(tile);
     }
     return root;
+  }
+
+  async evaluate(expr) {
+    const doc = this.buildDocument();
+    const self = this;
+    class FakeFileReader {
+      readAsDataURL(blob) {
+        const mime = (blob && blob.type) || 'application/octet-stream';
+        const b64 = Buffer.from(blob.data || '').toString('base64');
+        this.result = `data:${mime};base64,${b64}`;
+        if (typeof this.onloadend === 'function') this.onloadend();
+      }
+    }
+    const sandbox = {
+      document: doc,
+      window: {},
+      location: {
+        pathname: this.state.pathname,
+        href: `https://flow.google.com${this.state.pathname}`
+      },
+      getComputedStyle: (el) => ({
+        display: (el && el.style && el.style.display) || 'block',
+        visibility: (el && el.style && el.style.visibility) || 'visible'
+      }),
+      fetch: async (url) => {
+        self.fetchedUrls.push(url);
+        const cfg = self.fetchResponses[url];
+        if (!cfg) throw new Error('network error');
+        return {
+          ok: Boolean(cfg.ok),
+          headers: {
+            get: (name) => (String(name).toLowerCase() === 'content-type' ? (cfg.headerContentType || '') : null)
+          },
+          blob: async () => ({
+            type: cfg.blobType !== undefined ? cfg.blobType : (cfg.headerContentType || ''),
+            data: cfg.body
+          })
+        };
+      },
+      FileReader: FakeFileReader,
+      Event: FakeEvent,
+      KeyboardEvent: FakeEvent,
+      setTimeout,
+      Promise,
+      Array,
+      Object,
+      String,
+      Number,
+      Math,
+      Boolean,
+      RegExp,
+      JSON
+    };
+    return await vm.runInNewContext(String(expr), sandbox);
   }
 }
 
@@ -675,7 +836,60 @@ async function runAgentUiTests() {
   const pressed = new FakeAgentUiCdp({ agentUi: false, agentModePressed: true });
   await flow.ensureVideoSettings({ model: 'veo-3.1-lite', ratio: '16:9', clipDuration: 8, cdp: pressed });
   assert.strictEqual(pressed.state.agentModePressed, false, 'In-editor agent switch must be turned off');
-  console.log('  [PASS] agent UI disable, new-project recovery & agent switch verified.\n');
+
+  // Agent UI transition waits until replacement manual editor or home page mounts
+  const delayedEditor = new FakeAgentUiCdp({
+    agentUi: true,
+    postToggleEmptyPolls: 2,
+    libraryActive: false,
+    mode: 'video',
+    ratio: '9:16',
+    durationLabel: '8 giây'
+  });
+  await flow.ensureVideoSettings({ model: 'veo-3.1-lite', ratio: '9:16', clipDuration: 8, cdp: delayedEditor });
+  assert.strictEqual(delayedEditor.state.emptyPollsSeen, 2, 'disableNewAgentExperience must wait for manual editor mount');
+  assert.strictEqual(delayedEditor.state.libraryClicks, 1, 'ensureVideoSettings must click library nav after exiting agent UI');
+  assert.strictEqual(delayedEditor.state.libraryActive, true);
+
+  const delayedHome = new FakeAgentUiCdp({
+    agentUi: true,
+    onHomePage: true,
+    pathname: '/',
+    postToggleEmptyPolls: 2
+  });
+  assert.strictEqual(await flow.disableNewAgentExperience(delayedHome, { stepMs: 1 }), true);
+  assert.strictEqual(delayedHome.state.emptyPollsSeen, 2, 'disableNewAgentExperience must wait for home page mount');
+
+  const delayedCharSurface = new FakeAgentUiCdp({
+    agentUi: true,
+    postToggleEmptyPolls: 2,
+    postToggleSurface: 'add_menu_only'
+  });
+  assert.strictEqual(await flow.disableNewAgentExperience(delayedCharSurface, { stepMs: 1 }), true);
+  assert.strictEqual(delayedCharSurface.state.emptyPollsSeen, 2, 'disableNewAgentExperience must wait for button.add-menu-trigger mount');
+
+  // Unfocused tab ignores Escape on flow-settings-dialog -> falls back to close button or backdrop
+  const fallbackCloseBtn = new FakeAgentUiCdp({
+    agentUi: true,
+    settingsDialogIgnoreEscape: true,
+    settingsDialogCloseKind: 'button'
+  });
+  assert.strictEqual(await flow.disableNewAgentExperience(fallbackCloseBtn, { stepMs: 1 }), true);
+  assert.strictEqual(fallbackCloseBtn.state.lastEscapeParams.key, 'Escape');
+  assert.strictEqual(fallbackCloseBtn.state.lastEscapeParams.code, 'Escape');
+  assert.strictEqual(fallbackCloseBtn.state.lastEscapeParams.nativeVirtualKeyCode, 27);
+  assert.strictEqual(fallbackCloseBtn.state.settingsDialogCloseClicks, 1);
+  assert.strictEqual(fallbackCloseBtn.state.settingsDialog, false);
+
+  const fallbackBackdrop = new FakeAgentUiCdp({
+    agentUi: true,
+    settingsDialogIgnoreEscape: true,
+    settingsDialogCloseKind: 'backdrop'
+  });
+  assert.strictEqual(await flow.disableNewAgentExperience(fallbackBackdrop, { stepMs: 1 }), true);
+  assert.strictEqual(fallbackBackdrop.state.settingsDialogBackdropClicks, 1);
+  assert.strictEqual(fallbackBackdrop.state.settingsDialog, false);
+  console.log('  [PASS] agent UI disable, mount readiness, dialog fallback, new-project recovery & agent switch verified.\n');
 
   console.log('Test 7: upload consent, original image URL & ratio tokens...');
   let cancelClicks = 0;
@@ -716,7 +930,71 @@ async function runAgentUiTests() {
     assert.strictEqual(flow.ratioTriggerToken('1:1'), 'crop_square');
     assert.strictEqual(flow.ratioTriggerToken('9:16'), 'crop_9_16');
     assert.strictEqual(flow.ratioTriggerToken('3:4'), 'crop_3_4', 'Ambiguous icons must never short-circuit preflight');
-    console.log('  [PASS] consent guard, image URL rewrite & ratio tokens verified.\n');
+
+    // Original image fetch validates resp.ok and image/* MIME type, falling back to freshUrl
+    const origUrl = 'https://flow.google.com/asb/AbC-123_x=s0';
+    const htmlPayload = Buffer.from(`<!doctype html><html><body>${'error '.repeat(1200)}</body></html>`);
+    const webpPayload = Buffer.concat([Buffer.from('RIFFWEBP'), Buffer.alloc(4200, 0x2a)]);
+    const pngPayload = Buffer.concat([Buffer.from('\x89PNG\r\n\x1a\n'), Buffer.alloc(4200, 0x3b)]);
+    const jpgPayload = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff]), Buffer.alloc(4200, 0x4c)]);
+
+    const httpErrorFallbackCdp = new FakeImageFetchCdp({
+      tileImgSrc: preview,
+      fetchResponses: {
+        [origUrl]: { ok: false, headerContentType: 'text/html', body: htmlPayload },
+        [preview]: { ok: true, headerContentType: 'image/webp', body: webpPayload }
+      }
+    });
+    const nonImageMimeFallbackCdp = new FakeImageFetchCdp({
+      tileImgSrc: preview,
+      fetchResponses: {
+        [origUrl]: { ok: true, headerContentType: 'text/html; charset=utf-8', body: htmlPayload },
+        [preview]: { ok: true, headerContentType: 'image/png', body: pngPayload }
+      }
+    });
+    const headerMimeOkCdp = new FakeImageFetchCdp({
+      tileImgSrc: preview,
+      fetchResponses: {
+        [origUrl]: { ok: true, blobType: '', headerContentType: 'image/jpeg; charset=binary', body: jpgPayload },
+        [preview]: { ok: true, headerContentType: 'image/webp', body: webpPayload }
+      }
+    });
+    const bothBadCdp = new FakeImageFetchCdp({
+      tileImgSrc: preview,
+      fetchResponses: {
+        [origUrl]: { ok: false, headerContentType: 'text/html', body: htmlPayload },
+        [preview]: { ok: true, headerContentType: 'text/html', body: htmlPayload }
+      }
+    });
+
+    const outFallbackHttp = path.join(tmp, 'fallback_http.webp');
+    const outFallbackMime = path.join(tmp, 'fallback_mime.png');
+    const outHeaderMime = path.join(tmp, 'header_mime.jpg');
+    const outBothBad = path.join(tmp, 'both_bad.png');
+
+    await Promise.all([
+      flow.generateImage({ prompt: 'A', outputPath: outFallbackHttp, ratio: '16:9', model: 'Nano Banana 3', retries: 1, timeoutSec: 10, cdp: httpErrorFallbackCdp }),
+      flow.generateImage({ prompt: 'B', outputPath: outFallbackMime, ratio: '16:9', model: 'Nano Banana 3', retries: 1, timeoutSec: 10, cdp: nonImageMimeFallbackCdp }),
+      flow.generateImage({ prompt: 'C', outputPath: outHeaderMime, ratio: '16:9', model: 'Nano Banana 3', retries: 1, timeoutSec: 10, cdp: headerMimeOkCdp }),
+      assert.rejects(
+        () => flow.generateImage({ prompt: 'D', outputPath: outBothBad, ratio: '16:9', model: 'Nano Banana 3', retries: 1, timeoutSec: 10, cdp: bothBadCdp }),
+        /Thất bại khi sinh ảnh/
+      )
+    ]);
+
+    assert.deepStrictEqual(httpErrorFallbackCdp.fetchedUrls, [origUrl, preview]);
+    assert.strictEqual(httpErrorFallbackCdp.submitClicks, 1);
+    assert.deepStrictEqual(fs.readFileSync(outFallbackHttp), webpPayload);
+
+    assert.deepStrictEqual(nonImageMimeFallbackCdp.fetchedUrls, [origUrl, preview]);
+    assert.strictEqual(nonImageMimeFallbackCdp.submitClicks, 1);
+    assert.deepStrictEqual(fs.readFileSync(outFallbackMime), pngPayload);
+
+    assert.deepStrictEqual(headerMimeOkCdp.fetchedUrls, [origUrl]);
+    assert.deepStrictEqual(fs.readFileSync(outHeaderMime), jpgPayload);
+
+    assert.strictEqual(fs.existsSync(outBothBad), false, 'Invalid HTML error payload must never be written to outputPath');
+    console.log('  [PASS] consent guard, image URL rewrite, fetch validation/fallback & ratio tokens verified.\n');
 
     console.log('Test 8: 1080p download ignores the 720p original and uses the more_vert menu...');
     const downloads = path.join(tmp, 'downloads');
@@ -865,6 +1143,8 @@ async function runAgentUiTests() {
   });
   assert.strictEqual(homeVidCdp.state.createdProjectClicks, 1, 'ensureVideoSettings must click projects-grid-new-project-button on "/"');
   assert.strictEqual(homeVidCdp.state.onHomePage, false);
+  assert.strictEqual(homeVidCdp.state.libraryClicks, 1, 'ensureVideoSettings must select library view after leaving "/"');
+  assert.strictEqual(homeVidCdp.state.libraryActive, true);
   assert.strictEqual(homeVidCdp.state.subMode, 'ingredients');
   assert.strictEqual(homeVidCdp.state.ratio, '9:16');
   assert.strictEqual(homeVidCdp.state.outputCount, 'x1');
