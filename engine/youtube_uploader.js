@@ -210,7 +210,7 @@ async function waitForUploadAndChecks(client, options = {}) {
         console.error(`    [✓] Upload complete: ${last}`);
         if (options.onUploadComplete) options.onUploadComplete();
         budget = phase(options.checksTimeoutMs || CHECKS_TIMEOUT_MS);
-        i = 0;
+        i = -1;
       }
       const checks = classifyChecks(state);
       if (checks === 'issue') {
@@ -872,25 +872,26 @@ function flattenText(value) {
   return String(value || '').normalize('NFC').replace(/\s+/g, ' ').trim();
 }
 
-const UPLOAD_PERCENT = /(?:đã tải (?:lên )?được|đã tải lên|đang tải (?:video )?lên|uploading)[^%\d]{0,20}(\d{1,3})\s?%|(\d{1,3})\s?%\s*(?:uploaded|đã tải lên)/i;
-const UPLOAD_DONE = /đã tải (?:video )?lên xong|đã hoàn tất (?:quá trình )?tải (?:video )?lên|upload complete\b|finished uploading\b/i;
+const UPLOAD_PERCENT = /(?:đã tải (?:lên )?được|đã tải lên(?!\s*xong)|đang tải (?:video )?lên|uploading)[^%\d•|.;\n]{0,20}(\d{1,3})\s?%|(\d{1,3})\s?%\s*(?:uploaded|đã tải lên)/i;
+const UPLOAD_DONE = /đã tải (?:video )?lên xong|đã hoàn tất (?:quá trình )?tải (?:video )?lên|(?<!after (?:the )?(?:video )?)(?:upload complete(?!s\b)|finished uploading)/i;
 const UPLOAD_PENDING = /đang tải (?:video )?lên|uploading|sau khi (?:video được )?tải (?:video )?lên|after (?:the )?(?:video )?upload/i;
 // Phases Studio only reports once the bytes are on its servers. A bare "xử lý" / "processing" is not one.
 const POST_UPLOAD_PHASE = /đang xử lý|đang kiểm tra|đã xử lý xong|đã kiểm tra xong|processing (?:up to|hd|sd|4k|\d)|finished processing|checking|checks? complete/i;
 
 function isUploadComplete(state) {
   const footer = flattenText(state && state.footer);
+  if (UPLOAD_DONE.test(footer)) return true;
   const percent = footer.match(UPLOAD_PERCENT);
   if (percent) return Number(percent[1] || percent[2]) === 100;
-  if (UPLOAD_DONE.test(footer)) return true;
   if (UPLOAD_PENDING.test(footer)) return false;
   return POST_UPLOAD_PHASE.test(footer) || ((state && state.panels) || []).some((t) => UPLOAD_DONE.test(flattenText(t)));
 }
 
-const NO_ISSUES = /không (?:phát hiện (?:thấy )?|tìm thấy )(?:bất kỳ )?vấn đề(?: nào)?|no (?:copyright |community guidelines )?issues? (?:were )?(?:found|detected)/gi;
-const ISSUE_FOUND = /đã phát hiện|phát hiện thấy|khiếu nại|issues? (?:were )?(?:found|detected)|claims? (?:was |were )?(?:found|detected)|has (?:an? )?(?:copyright )?claim|(?:copyright|community guidelines|policy) violation/i;
+const NO_ISSUES = /không\s+(?:phát hiện(?:\s+thấy)?|tìm thấy|có)(?:\s+bất kỳ)?\s+(?:vấn đề|khiếu nại|vi phạm|hạn chế)(?:\s+(?:về\s+)?(?:bản quyền|nguyên tắc cộng đồng|chính sách))?(?:\s+nào)?(?:\s+(?:về\s+)?(?:bản quyền|nguyên tắc cộng đồng|chính sách))?|no\s+(?:(?:copyright|community guidelines|policy|ad suitability)\s+)?(?:issues?|claims?|violations?|restrictions?)\s+(?:were\s+)?(?:found|detected)|no\s+(?:copyright|community guidelines|policy)\s+(?:issues?|claims?|violations?|restrictions?)/gi;
+const ISSUE_FOUND = /đã phát hiện|phát hiện thấy|(?<!(?:không|chưa|để|giúp)\s+)phát hiện\s+(?:(?:\d+\s+)?(?:vấn đề|khiếu nại|vi phạm|nội dung|hạn chế|cảnh cáo))|(?:có|bị|nhận(?:\s+được)?)\s+(?:một\s+)?(?:khiếu nại|cảnh cáo|hạn chế)|khiếu nại(?:\s+(?:về\s+)?(?:bản quyền|content id))?\s+(?:đã\s+)?(?:được\s+)?(?:phát hiện|tìm thấy)|(?<!(?:xem\s+có|kiểm\s+tra\s+các|kiểm\s+tra)\s+)vi phạm|cảnh cáo|issues?\s+(?:were\s+)?(?:found|detected)|claims?\s+(?:was\s+|were\s+)?(?:found|detected)|restrictions?\s+(?:were\s+)?(?:found|detected)|violations?\s+(?:were\s+)?(?:found|detected)|copyright-protected content\s+(?:was\s+)?(?:found|detected)|has\s+(?:an?\s+)?(?:copyright\s+|community guidelines\s+|policy\s+)?(?:claim|restriction|violation|strike)|(?<!checking\s+for\s+)(?:possible|copyright|community guidelines|policy)\s+(?:violation|strike|restriction)/i;
 const PANEL_DONE = /đã kiểm tra xong|đã hoàn tất|hoàn tất kiểm tra|check(?:s|ing)? (?:is |are )?complete/i;
 const FOOTER_DONE = /đã kiểm tra xong|checks? complete/i;
+const FOOTER_PENDING = /đang kiểm tra|checking(?!\s+(?:is\s+|are\s+)?complete)/i;
 const COPYRIGHT_PANEL = /bản quyền|copyright/i;
 const COMMUNITY_PANEL = /nguyên tắc cộng đồng|community guidelines/i;
 
@@ -902,18 +903,22 @@ function classifyChecks(state) {
   const footer = flattenText(state && state.footer);
   const panels = ((state && state.panels) || []).map(flattenText);
   const reportsNone = (text) => text.search(NO_ISSUES) !== -1;
+  const isCheckPanel = (text) => COPYRIGHT_PANEL.test(text) || COMMUNITY_PANEL.test(text);
   const footerDone = FOOTER_DONE.test(footer);
 
   if (
     [footer, ...panels].some((text) => ISSUE_FOUND.test(text.replace(NO_ISSUES, ''))) ||
     (footerDone && !reportsNone(footer)) ||
-    panels.some((text) => (COPYRIGHT_PANEL.test(text) || COMMUNITY_PANEL.test(text)) && PANEL_DONE.test(text) && !reportsNone(text))
+    panels.some((text) => isCheckPanel(text) && PANEL_DONE.test(text) && !reportsNone(text))
   ) {
     return 'issue';
   }
 
   const panelClean = (kind) => panels.some((text) => kind.test(text) && PANEL_DONE.test(text) && reportsNone(text));
-  if (footerDone || (panelClean(COPYRIGHT_PANEL) && panelClean(COMMUNITY_PANEL))) return 'clean';
+  const hasUnconfirmedCheckPanel = panels.some((text) => isCheckPanel(text) && !reportsNone(text));
+  if (!hasUnconfirmedCheckPanel && ((footerDone && !FOOTER_PENDING.test(footer)) || (panelClean(COPYRIGHT_PANEL) && panelClean(COMMUNITY_PANEL)))) {
+    return 'clean';
+  }
   return 'pending';
 }
 

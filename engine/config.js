@@ -401,44 +401,75 @@ const STAGING_DIR_PREFIX = 'videogen-upload-';
 // overwrite an existing file, and the returned stagedPath (null when nothing was copied) is
 // safe to delete with removeStagedUpload once Chrome has finished reading it.
 function stageUploadFile(p, options = {}) {
+  if (!p) return { winPath: p, stagedPath: null };
   const platform = options.platform || process.platform;
   const abs = path.resolve(p);
+  if (platform === 'win32') {
+    return { winPath: mntToWinDrivePath(p) || path.win32.normalize(abs), stagedPath: null };
+  }
+  if (platform === 'darwin') {
+    return { winPath: abs, stagedPath: null };
+  }
+  const direct = mntToWinDrivePath(abs);
+  if (direct) return { winPath: direct, stagedPath: null };
+
   const isWsl = options.isWsl !== undefined
     ? Boolean(options.isWsl)
     : (fs.existsSync('/mnt/c/Windows') || Boolean(process.env.WSL_DISTRO_NAME));
-  if (platform !== 'win32' && platform !== 'darwin' && isWsl && !mntToWinDrivePath(abs)) {
-    const resolveStaging = options.resolveStaging || resolveUploadStaging;
-    const downloadsDir = options.downloadsDir || WIN_DOWNLOADS_DIR;
-    if (resolveStaging(abs, downloadsDir)) {
-      let copyTo = null;
-      try {
-        fs.mkdirSync(downloadsDir, { recursive: true });
-        const dir = fs.mkdtempSync(path.join(downloadsDir, STAGING_DIR_PREFIX));
-        const staging = resolveStaging(abs, dir);
-        copyTo = staging.copyTo;
-        fs.copyFileSync(abs, copyTo);
-        return { winPath: staging.winPath, stagedPath: copyTo };
-      } catch {
-        removeStagedUpload(copyTo, abs);
+  if (!isWsl) return { winPath: abs, stagedPath: null };
+
+  const resolveStaging = options.resolveStaging || resolveUploadStaging;
+  const downloadsDir = options.downloadsDir || WIN_DOWNLOADS_DIR;
+  if (resolveStaging(abs, downloadsDir)) {
+    let dir = null;
+    let copyTo = null;
+    try {
+      fs.mkdirSync(downloadsDir, { recursive: true });
+      dir = fs.mkdtempSync(path.join(downloadsDir, STAGING_DIR_PREFIX));
+      const staging = resolveStaging(abs, dir);
+      if (!staging || !staging.copyTo || !staging.winPath) {
+        throw new Error(`Invalid upload staging target for ${abs}`);
       }
+      copyTo = staging.copyTo;
+      fs.copyFileSync(abs, copyTo);
+      return { winPath: staging.winPath, stagedPath: copyTo };
+    } catch (err) {
+      if (copyTo) removeStagedUpload(copyTo, abs);
+      if (dir) { try { fs.rmdirSync(dir); } catch {} }
+      throw err;
     }
   }
-  return { winPath: toWinUploadPath(p, options), stagedPath: null };
+  return { winPath: toWinPath(p), stagedPath: null };
 }
 
 // Delete one staged copy made by stageUploadFile, and its then-empty staging directory.
 // Refuses anything outside such a directory and anything that resolves to the source file.
 function removeStagedUpload(stagedPath, sourcePath) {
   if (!stagedPath) return false;
-  const dir = path.dirname(stagedPath);
+  const resolvedStaged = path.resolve(stagedPath);
+  if (sourcePath && resolvedStaged === path.resolve(sourcePath)) return false;
+  const dir = path.dirname(resolvedStaged);
   if (!path.basename(dir).startsWith(STAGING_DIR_PREFIX)) return false;
+
+  let sourceReal = null;
+  if (sourcePath) {
+    try {
+      sourceReal = fs.realpathSync(path.resolve(sourcePath));
+    } catch (err) {
+      if (err.code !== 'ENOENT') return false;
+    }
+  }
+
   let removed = false;
   try {
-    if (fs.realpathSync(stagedPath) === fs.realpathSync(sourcePath)) return false;
-    fs.unlinkSync(stagedPath);
+    const realDir = fs.realpathSync(dir);
+    const stagedReal = fs.realpathSync(resolvedStaged);
+    if (path.dirname(stagedReal) !== realDir) return false;
+    if (sourceReal && stagedReal === sourceReal) return false;
+    fs.unlinkSync(resolvedStaged);
     removed = true;
   } catch (err) {
-    if (err.code !== 'ENOENT') console.warn(`[!] Could not remove staged copy ${stagedPath}: ${err.message}`);
+    if (err.code !== 'ENOENT') console.warn(`[!] Could not remove staged copy ${resolvedStaged}: ${err.message}`);
   }
   try { fs.rmdirSync(dir); } catch {} // non-recursive: only succeeds when empty
   return removed;

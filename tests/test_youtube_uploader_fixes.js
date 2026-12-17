@@ -33,8 +33,12 @@ function testUploadProgress() {
     'Đã tải lên xong',
     'Video đã tải lên xong',
     'Đã hoàn tất quá trình tải lên',
+    'Đã tải lên xong • Đang xử lý 45%',
+    'Đã tải lên xong Đang xử lý 45%',
     'Upload complete ... Processing will begin shortly',
+    'Upload completeProcessing will begin shortly',
     'Finished uploading',
+    'Finished uploadingProcessing will begin shortly',
     'Uploading 100%',
     'Đang xử lý đến độ phân giải tối đa là HD',
     'Processing up to HD',
@@ -43,6 +47,8 @@ function testUploadProgress() {
     assert.strictEqual(complete(footer), true, `must be complete: "${footer}"`);
   }
   assert.strictEqual(complete('', ['Video đã tải lên xong']), true);
+  assert.strictEqual(complete('', ['Upload completeProcessing will begin shortly']), true);
+  assert.strictEqual(complete('', ['Finished uploadingProcessing will begin shortly']), true);
   console.log('  [PASS]\n');
 }
 
@@ -53,14 +59,26 @@ function testChecksClassification() {
   is('clean', CLEAN_EN);
   is('clean', CLEAN_VI);
   is('clean', CLEAN_VI.normalize('NFD'));
+  is('clean', 'Checks complete. No copyright claims found.');
+  is('clean', 'Đã kiểm tra xong. Không có khiếu nại về bản quyền.');
   is('clean', 'Đang xử lý đến độ phân giải tối đa là HD', [COPYRIGHT_OK_VI, COMMUNITY_OK_VI]);
   is('clean', 'Processing up to HD', ['Copyright check complete. No issues found', 'Community Guidelines check complete. No issues found']);
   is('pending', 'Đang xử lý', [COPYRIGHT_OK_VI]);
-  is('pending', 'Checking 40%', ["Checking for copyright-protected content and copyright claims"]);
+  is('pending', 'Checking 40%', ['Checking for copyright-protected content and copyright claims']);
+  is('pending', 'Đang kiểm tra 40%', ['Đang kiểm tra nội dung được bảo vệ bản quyền và khiếu nại về bản quyền']);
+  is('pending', 'Không có khiếu nại về bản quyền');
+  is('pending', 'No copyright claims found');
+  is('pending', 'Đã kiểm tra xong. Không phát hiện vấn đề nào về bản quyền. Đang kiểm tra Nguyên tắc cộng đồng');
+  is('pending', CLEAN_VI, ['Bản quyền: Đang kiểm tra']);
   is('pending', UPLOADING_VI);
   is('issue', 'Checks complete. Copyright claim found.');
   is('issue', 'Checks complete.');
   is('issue', 'Đã kiểm tra xong. Đã phát hiện vấn đề.');
+  is('issue', CLEAN_VI, ['Nguyên tắc cộng đồng: Có thể vi phạm']);
+  is('issue', 'Đã kiểm tra xong. Không phát hiện vấn đề nào về bản quyền. Phát hiện vi phạm Nguyên tắc cộng đồng');
+  is('issue', CLEAN_VI, ['Bản quyền: Cảnh cáo bản quyền']);
+  is('issue', 'Đang xử lý', ['Bản quyền: Có khiếu nại về bản quyền']);
+  is('issue', CLEAN_EN, ['Community Guidelines: Possible violation']);
   is('issue', 'Đang xử lý', [COMMUNITY_OK_VI, 'Đã kiểm tra xong vấn đề về bản quyềnĐã phát hiện nội dung được bảo vệ bản quyền']);
   is('issue', 'Đang xử lý', [COPYRIGHT_OK_VI, 'Quá trình kiểm tra liên quan đến Nguyên tắc cộng đồng đã hoàn tấtCó thể vi phạm']);
   is('issue', CLEAN_EN, ['Ad suitability: issues found']);
@@ -186,6 +204,13 @@ async function testUploadFlow() {
   assert.match(unconfirmed.error.message, /chưa xác nhận/);
   assert.ok(unconfirmed.log.screenshots > 0, 'frames must be nudged while waiting for confirmation');
   assert.strictEqual(unconfirmed.stagedExists, false, 'finished upload: staged copy removed even on failure');
+
+  const tightBudget = fakeStudio([{ footer: CLEAN_EN, panels: [] }]);
+  await uploader.waitForUploadAndChecks(tightBudget.client, {
+    uploadTimeoutMs: 2000,
+    checksTimeoutMs: 2000,
+    sleepFn: noSleep
+  });
   console.log('  [PASS]\n');
 }
 
@@ -236,7 +261,44 @@ function testStagingCleanupGuards() {
   fs.writeFileSync(inside, 'x');
   assert.strictEqual(config.removeStagedUpload(inside, inside), false, 'never delete the source itself');
   assert.ok(fs.existsSync(inside) && fs.existsSync(source));
+
+  const missingSource = path.join(root, 'deleted-source.mp4');
+  const orphanDir = fs.mkdtempSync(path.join(root, 'videogen-upload-'));
+  const orphanCopy = path.join(orphanDir, 'deleted-source.mp4');
+  fs.writeFileSync(orphanCopy, 'staged');
+  assert.strictEqual(config.removeStagedUpload(orphanCopy, missingSource), true, 'missing source must not block removing staged copy');
+  assert.strictEqual(fs.existsSync(orphanCopy), false);
+  assert.strictEqual(fs.existsSync(orphanDir), false);
+
+  const traversalDir = fs.mkdtempSync(path.join(root, 'videogen-upload-'));
+  assert.strictEqual(config.removeStagedUpload(path.join(traversalDir, '..', 'master.mp4'), missingSource), false, 'path traversal refused');
+  assert.ok(fs.existsSync(source));
+
+  const linkDir = fs.mkdtempSync(path.join(root, 'videogen-upload-'));
+  const linkPath = path.join(linkDir, 'master.mp4');
+  fs.symlinkSync(source, linkPath);
+  assert.strictEqual(config.removeStagedUpload(linkPath, missingSource), false, 'symlink escaping staging dir refused');
+  assert.ok(fs.existsSync(source));
+
+  const downloads = path.join(root, 'Downloads');
+  fs.mkdirSync(downloads);
+  const bystander = path.join(downloads, 'master.mp4');
+  fs.writeFileSync(bystander, 'unrelated');
+  assert.throws(() => config.stageUploadFile(source, {
+    platform: 'linux',
+    isWsl: true,
+    downloadsDir: downloads,
+    resolveStaging: (abs, targetDir) => {
+      if (targetDir !== downloads) throw new Error('staging failed');
+      return { copyTo: path.join(targetDir, path.basename(abs)), winPath: `X:\\${path.basename(abs)}` };
+    }
+  }), /staging failed/);
+  assert.strictEqual(fs.readFileSync(bystander, 'utf8'), 'unrelated', 'failed staging must never overwrite bystander');
+  assert.deepStrictEqual(fs.readdirSync(downloads), ['master.mp4'], 'failed staging must not leak empty staging dir');
+
   assert.strictEqual(config.stageUploadFile(source, { platform: 'linux', isWsl: false }).stagedPath, null);
+  assert.strictEqual(config.stageUploadFile(source, { platform: 'darwin', isWsl: true }).stagedPath, null);
+  assert.strictEqual(config.stageUploadFile('/mnt/c/Users/demo/master.mp4', { platform: 'win32', isWsl: true }).winPath, 'C:\\Users\\demo\\master.mp4');
   fs.rmSync(root, { recursive: true, force: true });
   console.log('  [PASS]\n');
 }
