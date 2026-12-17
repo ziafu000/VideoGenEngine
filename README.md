@@ -4,6 +4,8 @@
 >
 > 💡 *A modular, cross-platform core backend for autonomous video production — keeping 100% of channel identities, storyboards, voice assets, and art styles strictly isolated in your private workspace.*
 
+🧭 **[Product Vision](VISION.md)** — compass, invariants, and non-goals; read it before proposing features or scope changes.
+
 [![Node.js](https://img.shields.io/badge/Node.js-v20%2B-green?logo=node.js)](https://nodejs.org/)
 [![Blender](https://img.shields.io/badge/Blender-4.2%2B%20Headless%20Previz-E87D0D?logo=blender)](https://www.blender.org/)
 [![Google Flow](https://img.shields.io/badge/Google%20Flow-Omni%201.2%20Flash%20%7C%20Nano%20Banana%203%20%7C%20Veo%203.1-4285F4?logo=google)](https://flow.google.com/)
