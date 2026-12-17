@@ -887,11 +887,12 @@ function isUploadComplete(state) {
   return POST_UPLOAD_PHASE.test(footer) || ((state && state.panels) || []).some((t) => UPLOAD_DONE.test(flattenText(t)));
 }
 
-const NO_ISSUES = /không\s+(?:phát hiện(?:\s+thấy)?|tìm thấy|có)(?:\s+bất kỳ)?\s+(?:vấn đề|khiếu nại|vi phạm|hạn chế)(?:\s+(?:về\s+)?(?:bản quyền|nguyên tắc cộng đồng|chính sách))?(?:\s+nào)?(?:\s+(?:về\s+)?(?:bản quyền|nguyên tắc cộng đồng|chính sách))?|no\s+(?:(?:copyright|community guidelines|policy|ad suitability)\s+)?(?:issues?|claims?|violations?|restrictions?)\s+(?:were\s+)?(?:found|detected)|no\s+(?:copyright|community guidelines|policy)\s+(?:issues?|claims?|violations?|restrictions?)/gi;
-const ISSUE_FOUND = /đã phát hiện|phát hiện thấy|(?<!(?:không|chưa|để|giúp)\s+)phát hiện\s+(?:(?:\d+\s+)?(?:vấn đề|khiếu nại|vi phạm|nội dung|hạn chế|cảnh cáo))|(?:có|bị|nhận(?:\s+được)?)\s+(?:một\s+)?(?:khiếu nại|cảnh cáo|hạn chế)|khiếu nại(?:\s+(?:về\s+)?(?:bản quyền|content id))?\s+(?:đã\s+)?(?:được\s+)?(?:phát hiện|tìm thấy)|(?<!(?:xem\s+có|kiểm\s+tra\s+các|kiểm\s+tra)\s+)vi phạm|cảnh cáo|issues?\s+(?:were\s+)?(?:found|detected)|claims?\s+(?:was\s+|were\s+)?(?:found|detected)|restrictions?\s+(?:were\s+)?(?:found|detected)|violations?\s+(?:were\s+)?(?:found|detected)|copyright-protected content\s+(?:was\s+)?(?:found|detected)|has\s+(?:an?\s+)?(?:copyright\s+|community guidelines\s+|policy\s+)?(?:claim|restriction|violation|strike)|(?<!checking\s+for\s+)(?:possible|copyright|community guidelines|policy)\s+(?:violation|strike|restriction)/i;
+const NO_ISSUES = /không\s+(?:phát hiện(?:\s+thấy)?|tìm thấy|có)(?:\s+bất kỳ)?\s+(?:vấn đề|khiếu nại|vi phạm|hạn chế|cảnh cáo)(?:\s+(?:về\s+)?(?:bản quyền|nguyên tắc cộng đồng|chính sách))?(?:\s+nào)?(?:\s+(?:về\s+)?(?:bản quyền|nguyên tắc cộng đồng|chính sách))?|no\s+(?:(?:copyright|community guidelines|policy|ad suitability)\s+)?(?:issues?|claims?|violations?|restrictions?|strikes?)\s+(?:were\s+)?(?:found|detected)|no\s+(?:copyright|community guidelines|policy)\s+(?:issues?|claims?|violations?|restrictions?|strikes?)/gi;
+const EXPLICIT_FINDING = /đã phát hiện|phát hiện thấy|(?:issues?|claims?|restrictions?|violations?|strikes?|copyright-protected content)\s+(?:was\s+|were\s+)?(?:found|detected)/i;
+const ISSUE_CUE = /(?<!chưa\s+)phát hiện\s+(?:(?:\d+\s+)?(?:vấn đề|khiếu nại|vi phạm|nội dung|hạn chế|cảnh cáo))|(?:có|bị|nhận(?:\s+được)?)\s+(?:(?:\d+|một)\s+)?(?:vấn đề|khiếu nại|cảnh cáo|hạn chế)|vi phạm|cảnh cáo|\b[1-9]\d*\s+(?:(?:copyright|community guidelines|policy)\s+)?(?:issues?|claims?|violations?|restrictions?|strikes?|vấn đề|khiếu nại|vi phạm|hạn chế|cảnh cáo)|issues?\s+with\b|has\s+(?:an?\s+)?(?:copyright\s+|community guidelines\s+|policy\s+)?(?:claim|restriction|violation|strike)|(?:possible|copyright|community guidelines|policy)\s+(?:violation|strike|restriction)/i;
 const PANEL_DONE = /đã kiểm tra xong|đã hoàn tất|hoàn tất kiểm tra|check(?:s|ing)? (?:is |are )?complete/i;
 const FOOTER_DONE = /đã kiểm tra xong|checks? complete/i;
-const FOOTER_PENDING = /đang kiểm tra|checking(?!\s+(?:is\s+|are\s+)?complete)/i;
+const CHECKING_IN_PROGRESS = /đang kiểm tra|checking(?!\s+(?:is\s+|are\s+)?complete)/i;
 const COPYRIGHT_PANEL = /bản quyền|copyright/i;
 const COMMUNITY_PANEL = /nguyên tắc cộng đồng|community guidelines/i;
 
@@ -904,19 +905,24 @@ function classifyChecks(state) {
   const panels = ((state && state.panels) || []).map(flattenText);
   const reportsNone = (text) => text.search(NO_ISSUES) !== -1;
   const isCheckPanel = (text) => COPYRIGHT_PANEL.test(text) || COMMUNITY_PANEL.test(text);
+  const hasIssue = (text) => {
+    const stripped = text.replace(NO_ISSUES, '');
+    return EXPLICIT_FINDING.test(stripped) || (!CHECKING_IN_PROGRESS.test(text) && ISSUE_CUE.test(stripped));
+  };
   const footerDone = FOOTER_DONE.test(footer);
 
   if (
-    [footer, ...panels].some((text) => ISSUE_FOUND.test(text.replace(NO_ISSUES, ''))) ||
-    (footerDone && !reportsNone(footer)) ||
-    panels.some((text) => isCheckPanel(text) && PANEL_DONE.test(text) && !reportsNone(text))
+    [footer, ...panels].some(hasIssue) ||
+    (footerDone && !CHECKING_IN_PROGRESS.test(footer) && !reportsNone(footer)) ||
+    panels.some((text) => isCheckPanel(text) && PANEL_DONE.test(text) && !CHECKING_IN_PROGRESS.test(text) && !reportsNone(text))
   ) {
     return 'issue';
   }
 
-  const panelClean = (kind) => panels.some((text) => kind.test(text) && PANEL_DONE.test(text) && reportsNone(text));
-  const hasUnconfirmedCheckPanel = panels.some((text) => isCheckPanel(text) && !reportsNone(text));
-  if (!hasUnconfirmedCheckPanel && ((footerDone && !FOOTER_PENDING.test(footer)) || (panelClean(COPYRIGHT_PANEL) && panelClean(COMMUNITY_PANEL)))) {
+  const panelClean = (kind) => panels.some((text) => kind.test(text) && PANEL_DONE.test(text) && !CHECKING_IN_PROGRESS.test(text) && reportsNone(text));
+  const hasPendingOrUnconfirmedPanel = panels.some((text) => CHECKING_IN_PROGRESS.test(text) || (isCheckPanel(text) && !reportsNone(text)));
+  const footerClean = footerDone && !CHECKING_IN_PROGRESS.test(footer) && reportsNone(footer) && !isCheckPanel(footer.replace(NO_ISSUES, ''));
+  if (!hasPendingOrUnconfirmedPanel && (footerClean || (panelClean(COPYRIGHT_PANEL) && panelClean(COMMUNITY_PANEL)))) {
     return 'clean';
   }
   return 'pending';
