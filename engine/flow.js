@@ -1972,8 +1972,10 @@ async function selectFlowModel(cdp, targetModel, options = {}) {
   await sleep(options.dropdownWaitMs !== undefined ? options.dropdownWaitMs : 550);
 
   const discoveredOptions = await cdp.evaluate(`(() => {
-    const panes = Array.from(document.querySelectorAll('.cdk-overlay-pane'));
-    const targetPane = panes[panes.length - 1];
+    const panes = Array.from(document.querySelectorAll('.cdk-overlay-pane'))
+      .filter(p => !String(p.className || '').includes('mat-mdc-tooltip-panel'));
+    const targetPane = [...panes].reverse().find(p => p.querySelector('button[role="menuitem"], [role="menuitem"], [role="option"], mat-option'))
+      || panes[panes.length - 1];
     if (!targetPane) return [];
     const items = Array.from(targetPane.querySelectorAll('button[role="menuitem"], [role="menuitem"], [role="option"], mat-option'));
     return items.map((el, index) => ({
@@ -2000,8 +2002,10 @@ async function selectFlowModel(cdp, targetModel, options = {}) {
   }
 
   await cdp.evaluate(`((idx) => {
-    const panes = Array.from(document.querySelectorAll('.cdk-overlay-pane'));
-    const targetPane = panes[panes.length - 1];
+    const panes = Array.from(document.querySelectorAll('.cdk-overlay-pane'))
+      .filter(p => !String(p.className || '').includes('mat-mdc-tooltip-panel'));
+    const targetPane = [...panes].reverse().find(p => p.querySelector('button[role="menuitem"], [role="menuitem"], [role="option"], mat-option'))
+      || panes[panes.length - 1];
     if (!targetPane) return false;
     const items = Array.from(targetPane.querySelectorAll('button[role="menuitem"], [role="menuitem"], [role="option"], mat-option'));
     const hit = items[idx];
@@ -2598,9 +2602,11 @@ async function ensureFlowSettings({
 
     // 2. Select Aspect Ratio (supports both new ratio dropdown menu and legacy ratio radio buttons)
     const ratioHandled = await cdp.evaluate(`((targetRatio) => {
-      const pane = document.querySelector('.cdk-overlay-pane');
-      if (!pane) return { mode: 'none' };
-      const ratioMenuBtn = Array.from(pane.querySelectorAll('button')).find(b => {
+      const panes = Array.from(document.querySelectorAll('.cdk-overlay-pane'))
+        .filter(p => !String(p.className || '').includes('mat-mdc-tooltip-panel'));
+      if (!panes.length) return { mode: 'none' };
+      const allButtons = panes.flatMap(p => Array.from(p.querySelectorAll('button')));
+      const ratioMenuBtn = allButtons.find(b => {
         const aria = (b.getAttribute('aria-label') || '').toLowerCase();
         return aria.includes('tỷ lệ khung hình') || aria.includes('aspect ratio');
       });
@@ -2609,7 +2615,7 @@ async function ensureFlowSettings({
         ratioMenuBtn.click();
         return { mode: 'dropdown_opened' };
       }
-      const radios = Array.from(pane.querySelectorAll('button[role="radio"], mat-button-toggle, button'));
+      const radios = panes.flatMap(p => Array.from(p.querySelectorAll('button[role="radio"], mat-button-toggle, button')));
       const ratioBtn = radios.find(b => (b.innerText || '').includes(targetRatio));
       if (ratioBtn) {
         if (ratioBtn.getAttribute('aria-checked') !== 'true') ratioBtn.click();
@@ -2621,10 +2627,12 @@ async function ensureFlowSettings({
     if (ratioHandled && ratioHandled.mode === 'dropdown_opened') {
       await sleep(450);
       await cdp.evaluate(`((targetRatio) => {
-        const panes = Array.from(document.querySelectorAll('.cdk-overlay-pane'));
-        const last = panes[panes.length - 1];
-        if (!last || panes.length < 2) return false;
-        const items = Array.from(last.querySelectorAll('button[role="menuitemradio"], button[role="menuitem"], [role="option"], button'));
+        const panes = Array.from(document.querySelectorAll('.cdk-overlay-pane'))
+          .filter(p => !String(p.className || '').includes('mat-mdc-tooltip-panel'));
+        const menuPane = [...panes].reverse().find(p => p.querySelector('button[role="menuitemradio"], button[role="menuitem"], [role="option"]'))
+          || (panes.length >= 2 ? panes[panes.length - 1] : null);
+        if (!menuPane) return false;
+        const items = Array.from(menuPane.querySelectorAll('button[role="menuitemradio"], button[role="menuitem"], [role="option"], button'));
         const hit = items.find(el => {
           const txt = (el.innerText || '').replace(/\\s+/g, ' ').trim();
           return txt.startsWith(targetRatio + ' ') || txt === targetRatio || txt.includes(targetRatio);
@@ -2773,7 +2781,7 @@ async function ensureVideoSettings({
       return { opened: false, x: Math.round(r.x + r.width/2), y: Math.round(r.y + r.height/2) };
     })()`);
     await sleep(600);
-    const hasPane = await cdp.evaluate(`Boolean(document.querySelector('.cdk-overlay-pane'))`);
+    const hasPane = await cdp.evaluate(`Boolean(document.querySelector('.cdk-overlay-pane button[aria-label="Chọn nhóm mô hình"], .cdk-overlay-pane button[role="radio"]'))`);
     if (!hasPane && openOk && openOk.x !== undefined && typeof cdp.clickMouse === 'function') {
       await cdp.clickMouse(openOk.x, openOk.y);
       await sleep(600);

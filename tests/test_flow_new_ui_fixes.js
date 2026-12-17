@@ -238,6 +238,10 @@ class FakeNewFlowDomCdp {
       libraryActive: Boolean(state.libraryActive),
       libraryClicks: 0,
       popoverOpen: Boolean(state.popoverOpen),
+      useRatioDropdown: Boolean(state.useRatioDropdown),
+      ratioDropdownOpen: false,
+      tooltipBeforePopover: Boolean(state.tooltipBeforePopover),
+      tooltipAfterMenus: Boolean(state.tooltipAfterMenus),
       modelDropdownOpen: false,
       accountPanelOpen: false,
       accountPanelIgnoreEscape: Boolean(state.accountPanelIgnoreEscape),
@@ -281,7 +285,7 @@ class FakeNewFlowDomCdp {
   }
 
   getTriggerText() {
-    const ratioTok = `crop_${this.state.ratio.replace(':', '_')}`;
+    const ratioTok = flow.ratioTriggerToken(this.state.ratio);
     if (this.state.mode === 'video') {
       return `Video · ${this.state.resolution} · ${this.state.durationLabel} ${ratioTok} ${this.state.outputCount}`;
     }
@@ -412,6 +416,13 @@ class FakeNewFlowDomCdp {
       }
     }));
 
+    if (st.tooltipBeforePopover) {
+      root.appendChild(new FakeElement('DIV', {
+        classes: ['cdk-overlay-pane', 'mat-mdc-tooltip-panel-above', 'mat-mdc-tooltip-panel'],
+        innerText: 'Bạn phải cung cấp câu lệnh'
+      }));
+    }
+
     if (st.popoverOpen) {
       const pane = new FakeElement('DIV', { classes: ['cdk-overlay-pane'] });
       pane.appendChild(new FakeElement('BUTTON', {
@@ -435,12 +446,20 @@ class FakeNewFlowDomCdp {
         onClick: () => { st.subMode = 'frames'; }
       }));
 
-      for (const r of ['16:9', '9:16']) {
+      if (st.useRatioDropdown) {
         pane.appendChild(new FakeElement('BUTTON', {
-          attrs: { role: 'radio', 'aria-checked': st.ratio === r ? 'true' : 'false' },
-          innerText: `crop_${r.replace(':', '_')} ${r}`,
-          onClick: () => { st.ratio = r; }
+          attrs: { 'aria-label': `Tỷ lệ khung hình: ${st.ratio}` },
+          innerText: `${st.ratio} arrow_drop_down`,
+          onClick: () => { st.ratioDropdownOpen = true; }
         }));
+      } else {
+        for (const r of ['16:9', '9:16']) {
+          pane.appendChild(new FakeElement('BUTTON', {
+            attrs: { role: 'radio', 'aria-checked': st.ratio === r ? 'true' : 'false' },
+            innerText: `crop_${r.replace(':', '_')} ${r}`,
+            onClick: () => { st.ratio = r; }
+          }));
+        }
       }
 
       pane.appendChild(new FakeElement('BUTTON', {
@@ -479,6 +498,21 @@ class FakeNewFlowDomCdp {
       root.appendChild(pane);
     }
 
+    if (st.ratioDropdownOpen) {
+      const ratioPane = new FakeElement('DIV', { classes: ['cdk-overlay-pane'] });
+      for (const [r, label] of [['16:9', '16:9 Màn hình rộng'], ['9:16', '9:16 Tin bài'], ['1:1', '1:1 Ảnh đại diện']]) {
+        ratioPane.appendChild(new FakeElement('BUTTON', {
+          attrs: { role: 'menuitemradio' },
+          innerText: label,
+          onClick: () => {
+            st.ratio = r;
+            st.ratioDropdownOpen = false;
+          }
+        }));
+      }
+      root.appendChild(ratioPane);
+    }
+
     if (st.modelDropdownOpen) {
       const menuPane = new FakeElement('DIV', { classes: ['cdk-overlay-pane'] });
       const opts = st.mode === 'image' ? st.imageDropdownOptions : st.videoDropdownOptions;
@@ -493,6 +527,13 @@ class FakeNewFlowDomCdp {
         }));
       });
       root.appendChild(menuPane);
+    }
+
+    if (st.tooltipAfterMenus) {
+      root.appendChild(new FakeElement('DIV', {
+        classes: ['cdk-overlay-pane', 'mat-mdc-tooltip-panel-above', 'mat-mdc-tooltip-panel'],
+        innerText: 'Cài đặt tác nhân'
+      }));
     }
 
     if (st.ingredientOverlayOpen) {
@@ -930,6 +971,21 @@ async function runAgentUiTests() {
     assert.strictEqual(flow.ratioTriggerToken('1:1'), 'crop_square');
     assert.strictEqual(flow.ratioTriggerToken('9:16'), 'crop_9_16');
     assert.strictEqual(flow.ratioTriggerToken('3:4'), 'crop_3_4', 'Ambiguous icons must never short-circuit preflight');
+
+    // Tooltip .cdk-overlay-pane mounted before settings popover or after menus must not hijack ratio/model selection
+    const tooltipCollisionCdp = new FakeNewFlowDomCdp({
+      mode: 'image',
+      ratio: '16:9',
+      outputCount: 'x2',
+      activeModelDisplay: 'Nano Banana Pro',
+      useRatioDropdown: true,
+      tooltipBeforePopover: true,
+      tooltipAfterMenus: true
+    });
+    await flow.ensureFlowSettings({ mode: 'image', ratio: '1:1', model: 'Nano Banana 3', cdp: tooltipCollisionCdp });
+    assert.strictEqual(tooltipCollisionCdp.state.ratio, '1:1', 'Ratio dropdown must ignore mat-mdc-tooltip-panel overlays');
+    assert.strictEqual(tooltipCollisionCdp.state.activeModelDisplay, 'Nano Banana 3', 'Model dropdown must ignore trailing mat-mdc-tooltip-panel overlays');
+    assert.strictEqual(tooltipCollisionCdp.state.outputCount, 'x1');
 
     // Original image fetch validates resp.ok and image/* MIME type, falling back to freshUrl
     const origUrl = 'https://flow.google.com/asb/AbC-123_x=s0';
