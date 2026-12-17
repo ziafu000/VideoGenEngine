@@ -21,6 +21,9 @@ function testUploadProgress() {
     UPLOADING_VI.normalize('NFD'),
     'Quy trình xử lý sẽ bắt đầu sau khi video được tải lên',
     'Uploading 67% ... Processing will begin shortly',
+    'Uploading 67% ... Checks will begin after the video has finished uploading',
+    'Processing will begin after your video has finished uploading',
+    'Processing will begin once the video has finished uploading',
     'Processing will begin shortly',
     'Processing will begin after upload completes',
     'Đang tải lên 99%',
@@ -29,6 +32,7 @@ function testUploadProgress() {
   ]) {
     assert.strictEqual(complete(footer), false, `must not be complete: "${footer}"`);
   }
+  assert.strictEqual(complete('', ['Processing will begin after your video has finished uploading']), false);
   for (const footer of [
     'Đã tải lên xong',
     'Video đã tải lên xong',
@@ -59,9 +63,7 @@ function testChecksClassification() {
   is('clean', CLEAN_EN);
   is('clean', CLEAN_VI);
   is('clean', CLEAN_VI.normalize('NFD'));
-  is('clean', 'Checks complete. No copyright claims found.');
-  is('clean', 'Đã kiểm tra xong. Không có khiếu nại về bản quyền.');
-  is('clean', 'Đã kiểm tra xong. Không có cảnh cáo nào.');
+  is('clean', 'Upload complete • Checks complete. No issues found.');
   is('clean', 'Đang xử lý đến độ phân giải tối đa là HD', [COPYRIGHT_OK_VI, COMMUNITY_OK_VI]);
   is('clean', 'Processing up to HD', ['Copyright check complete. No issues found', 'Community Guidelines check complete. No issues found']);
   is('pending', 'Đang xử lý', [COPYRIGHT_OK_VI]);
@@ -69,35 +71,36 @@ function testChecksClassification() {
   is('pending', 'Checking 40%', ['Checking your video for copyright violations']);
   is('pending', 'Checking 40%', ['Checking for possible policy violations']);
   is('pending', 'Checking 40%', ['Checking if your video has a copyright claim']);
+  is('pending', 'Checking 40%', ["We'll check your video for policy violations"]);
+  is('pending', 'Checking 40%', ['Waiting to check for copyright violations']);
   is('pending', 'Đang kiểm tra 40%', ['Đang kiểm tra nội dung được bảo vệ bản quyền và khiếu nại về bản quyền']);
   is('pending', 'Đang kiểm tra 40%', ['Đang kiểm tra xem video của bạn có vi phạm Nguyên tắc cộng đồng hay không']);
-  is('pending', 'Đang kiểm tra 40%', ['Đang kiểm tra xem video có vi phạm bản quyền hay không']);
+  is('pending', 'Đang kiểm tra 40%', ['Nguyên tắc cộng đồng: Chúng tôi sẽ kiểm tra xem video của bạn có vi phạm Nguyên tắc cộng đồng hay không']);
+  is('pending', 'Checks complete.');
+  is('pending', 'Checks complete. No copyright claims or strikes found.');
+  is('pending', 'Đã kiểm tra xong. Không có vi phạm bản quyền hoặc cảnh cáo nào.');
   is('pending', 'Không có khiếu nại về bản quyền');
   is('pending', 'No copyright claims found');
   is('pending', 'Đã kiểm tra xong. Không phát hiện vấn đề nào về bản quyền. Đang kiểm tra Nguyên tắc cộng đồng');
-  is('pending', 'Đã kiểm tra xong. Không phát hiện vấn đề nào về bản quyền. Nguyên tắc cộng đồng: Đang xem xét.');
-  is('pending', 'Checks complete. No copyright issues found. Community Guidelines: Under review.');
+  is('pending', 'Đã kiểm tra xong. Không phát hiện vấn đề nào về bản quyền. Có vấn đề về Nguyên tắc cộng đồng.');
+  is('pending', 'Đã kiểm tra xong. Không phát hiện vấn đề nào về bản quyền. Phát hiện vi phạm Nguyên tắc cộng đồng');
+  is('pending', 'Checks complete. No copyright issues found. 1 issue with Community Guidelines.');
+  is('pending', 'Processing up to HD', ['Copyright check complete. No copyright issues found. Community Guidelines: Under review.']);
   is('pending', CLEAN_VI, ['Bản quyền: Đang kiểm tra']);
+  is('pending', CLEAN_VI, ['Nguyên tắc cộng đồng: Có thể vi phạm']);
+  is('pending', CLEAN_EN, ['Community Guidelines: Possible violation']);
+  is('pending', 'Đang xử lý', [COPYRIGHT_OK_VI, 'Quá trình kiểm tra liên quan đến Nguyên tắc cộng đồng đã hoàn tấtCó thể vi phạm']);
   is('pending', UPLOADING_VI);
   is('issue', 'Checks complete. Copyright claim found.');
-  is('issue', 'Checks complete.');
   is('issue', 'Đã kiểm tra xong. Đã phát hiện vấn đề.');
-  is('issue', CLEAN_VI, ['Nguyên tắc cộng đồng: Có thể vi phạm']);
-  is('issue', 'Đã kiểm tra xong. Không phát hiện vấn đề nào về bản quyền. Phát hiện vi phạm Nguyên tắc cộng đồng');
-  is('issue', 'Đã kiểm tra xong. Không phát hiện vấn đề nào về bản quyền. Có vấn đề về Nguyên tắc cộng đồng.');
-  is('issue', 'Checks complete. No copyright issues found. 1 issue with Community Guidelines.');
-  is('issue', CLEAN_VI, ['Bản quyền: Cảnh cáo bản quyền']);
-  is('issue', 'Đang xử lý', ['Bản quyền: Có khiếu nại về bản quyền']);
-  is('issue', CLEAN_EN, ['Community Guidelines: Possible violation']);
   is('issue', 'Đang xử lý', [COMMUNITY_OK_VI, 'Đã kiểm tra xong vấn đề về bản quyềnĐã phát hiện nội dung được bảo vệ bản quyền']);
-  is('issue', 'Đang xử lý', [COPYRIGHT_OK_VI, 'Quá trình kiểm tra liên quan đến Nguyên tắc cộng đồng đã hoàn tấtCó thể vi phạm']);
   is('issue', CLEAN_EN, ['Ad suitability: issues found']);
   console.log('  [PASS]\n');
 }
 
 // Fake CDP client: answers each in-page evaluation of the upload flow.
 function fakeStudio(states, { confirm = { state: 'CONFIRMED', url: 'https://youtu.be/abc123' } } = {}) {
-  const log = { doneClicks: 0, publishAnyway: 0, screenshots: 0, files: [] };
+  const log = { doneClicks: 0, screenshots: 0, files: [] };
   let title = '';
   let read = 0;
   const client = {
@@ -118,7 +121,6 @@ function fakeStudio(states, { confirm = { state: 'CONFIRMED', url: 'https://yout
       if (expr.includes('readUploadStateInDom')) return states[Math.min(read++, states.length - 1)];
       if (expr.includes('const shareDialog')) return confirm;
       if (expr.startsWith('(function inspectPrechecksWarningInDom')) return { detected: false };
-      if (expr.includes('#secondary-action-button button')) log.publishAnyway++;
       if (expr.includes('doneBtn.click()')) { log.doneClicks++; return undefined; }
       if (expr.includes('accounts.google.com')) return true;
       if (expr.includes('boxes.length >= 2')) return true;
@@ -205,7 +207,6 @@ async function testUploadFlow() {
     const failed = await runFlow([state]);
     assert.match(failed.error.message, message, name);
     assert.strictEqual(failed.log.doneClicks, 0, `${name}: Save/Schedule must not be clicked`);
-    assert.strictEqual(failed.log.publishAnyway, 0, name);
     // An unfinished upload is still reading the staged file.
     assert.strictEqual(failed.stagedExists, keepsStaged, `${name}: staged copy retention`);
   }
@@ -214,6 +215,17 @@ async function testUploadFlow() {
   assert.match(unconfirmed.error.message, /chưa xác nhận/);
   assert.ok(unconfirmed.log.screenshots > 0, 'frames must be nudged while waiting for confirmation');
   assert.strictEqual(unconfirmed.stagedExists, false, 'finished upload: staged copy removed even on failure');
+
+  const midUploadNoise = fakeStudio([
+    { footer: UPLOADING_VI, panels: ['Copyright claim found'] },
+    { footer: CLEAN_EN, panels: [] },
+    { footer: CLEAN_EN, panels: [] }
+  ]);
+  await uploader.waitForUploadAndChecks(midUploadNoise.client, {
+    uploadTimeoutMs: 6000,
+    checksTimeoutMs: 6000,
+    sleepFn: noSleep
+  });
 
   const tightBudget = fakeStudio([{ footer: CLEAN_EN, panels: [] }]);
   await uploader.waitForUploadAndChecks(tightBudget.client, {
@@ -254,6 +266,58 @@ function testDialogVisibility() {
     { style: { display: 'none' }, inner: node() }
   ]) {
     assert.strictEqual(confirmState(node({ text: 'Scheduled', ...hidden })), 'WAITING', JSON.stringify(hidden));
+  }
+
+  const makeBtn = (text) => {
+    const btn = {
+      innerText: text,
+      offsetParent: {},
+      style: { display: 'block', visibility: 'visible', opacity: '1' },
+      clicks: 0,
+      click() { this.clicks++; },
+      contains: () => false
+    };
+    return btn;
+  };
+  const backBtn = makeBtn('Back');
+  const publishAnywayBtn = makeBtn('Publish anyway');
+  const warningDialog = {
+    ...node({ text: 'Checks are still running. Publish anyway?' }),
+    querySelectorAll: () => [backBtn, publishAnywayBtn],
+    querySelector: (sel) => (sel.includes('#primary-action-button') ? backBtn : null)
+  };
+  const warnRes = vm.runInNewContext(uploader.buildPublishConfirmEval(), {
+    getComputedStyle: (el) => el.style,
+    document: {
+      querySelector: (sel) => (sel === 'ytcp-prechecks-warning-dialog' ? warningDialog : node()),
+      querySelectorAll: () => []
+    }
+  });
+  assert.strictEqual(warnRes.state, 'PRECHECKS_PENDING');
+  assert.strictEqual(publishAnywayBtn.clicks, 0, 'Publish anyway must never be clicked');
+  assert.strictEqual(backBtn.clicks, 1);
+
+  for (const [label, body] of [
+    ['Got it', 'Your video is saved. We are still checking it in the background.'],
+    ['Đã hiểu', 'Video đã được lưu. Chúng tôi vẫn đang kiểm tra trong nền.']
+  ]) {
+    const okBtn = makeBtn(label);
+    const infoDialog = {
+      ...node({ text: body }),
+      querySelectorAll: () => [okBtn],
+      querySelector: () => null
+    };
+    const infoRes = vm.runInNewContext(uploader.buildPublishConfirmEval(), {
+      getComputedStyle: (el) => el.style,
+      document: {
+        querySelector: (sel) => (sel === 'ytcp-prechecks-warning-dialog' ? infoDialog : node()),
+        querySelectorAll: () => []
+      }
+    });
+    assert.strictEqual(infoRes.state, 'CONFIRMED', label);
+    assert.strictEqual(infoRes.informational, true, label);
+    assert.strictEqual(infoRes.url, null, label);
+    assert.strictEqual(okBtn.clicks, 1, label);
   }
   console.log('  [PASS]\n');
 }
