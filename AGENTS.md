@@ -2,6 +2,8 @@
 
 Self-contained engineering and operational instructions for coding agents working on the open-source **VideoGenEngine** core backend repository.
 
+Read `VISION.md` for product compass, invariants, and non-goals before proposing features or architectural changes.
+
 ---
 
 ## 1. Project Mission & Core Principles
