@@ -829,7 +829,7 @@ function inspectPrechecksWarningInDom(doc) {
   const body = textOf(preDialog);
   if (
     buttons.length === 1 &&
-    /^(got it|đã hiểu|close|đóng|ok)$/.test(textOf(buttons[0])) &&
+    /^(got it|đã hiểu)$/.test(textOf(buttons[0])) &&
     /still checking|vẫn đang kiểm tra/.test(body) &&
     !/copyright|claim|violat|bản quyền|khiếu nại|vi phạm/.test(body)
   ) {

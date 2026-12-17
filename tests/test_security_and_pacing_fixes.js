@@ -557,7 +557,7 @@ function testYouTubePrechecksSafeHandling() {
       return { res: { ...vm.runInNewContext(build(), { document }) }, clicked };
     };
 
-    for (const [body, label] of [[EN, 'Got it'], [VI, 'Đã hiểu'], [VI.normalize('NFD'), 'Đã hiểu'.normalize('NFD')], [EN, 'Close'], [VI, 'Đóng'], [EN, 'OK']]) {
+    for (const [body, label] of [[EN, 'Got it'], [VI, 'Đã hiểu'], [VI.normalize('NFD'), 'Đã hiểu'.normalize('NFD')]]) {
       for (const id of [undefined, 'primary-action-button']) {
         const { res, clicked } = run(body, [[label, id]]);
         assert.deepStrictEqual(res, { detected: true, dismissed: true, informational: true }, `informational: ${label}`);
@@ -574,6 +574,10 @@ function testYouTubePrechecksSafeHandling() {
       ['VI warning pair', VI, [['Quay lại', 'primary-action-button'], ['Vẫn xuất bản', 'secondary-action-button']], ['Quay lại']],
       ['lone Publish anyway', EN, [['Publish anyway', 'primary-action-button']], []],
       ['lone Vẫn xuất bản', VI, [['Vẫn xuất bản', 'secondary-action-button']], []],
+      ['lone Close', EN, [['Close']], []],
+      ['lone primary Close', EN, [['Close', 'primary-action-button']], ['Close']],
+      ['lone Đóng', VI, [['Đóng']], []],
+      ['lone OK', EN, [['OK']], []],
       ['unknown button', EN, [['Continue']], []],
       ['two dismiss buttons', EN, [['Got it'], ['Close']], []],
       ['no buttons', EN, [], []],
