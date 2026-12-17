@@ -140,7 +140,7 @@ Configured via `voice.provider` (`vieneu`, `f5-tts`, `elevenlabs`), each reading
 ### 3.6. Multi-Platform CDP Uploaders (`youtube_uploader.js`, `facebook_uploader.js`, `tiktok_uploader.js`)
 - **Fail-Closed Channel Lock & Visibility Defaults:** `engine/youtube_uploader.js` navigates explicitly to `https://studio.youtube.com/channel/${targetCid}` and aborts if `curUrl` does not match `targetCid`. Direct `./videogen upload`, `engine/youtube.js`, and `engine/youtube_uploader.js` default visibility to `unlisted` unless `youtube.visibility` or `--schedule` is set, whereas `./videogen run` and `./videogen loop` (`engine/pipeline_loop.js`) default to `private`.
 - **Positive Confirmation:** Uploaders must verify positive completion signals (`finalUrl` + `videoId` on YouTube; `confirmed: true` on Facebook) before reporting success; `engine/pipeline_loop.js` propagates upload failures into batch results (`success: false`).
-- **Navigation & Dialog Hygiene:** Listen for `Page.javascriptDialogOpening` to accept `beforeunload` prompts, never bypass `ytcp-prechecks-warning-dialog` (leaving uploads in a safe waiting/draft state if preliminary checks have not completed), and capture diagnostic screenshots via `captureDiagnosticScreenshot` on unexpected UI states.
+- **Navigation & Dialog Hygiene:** Listen for `Page.javascriptDialogOpening` to accept `beforeunload` prompts, never bypass `ytcp-prechecks-warning-dialog` (only the recognized single-button post-save informational notice is dismissed and counted as confirmed; any other shape fails closed), and capture diagnostic screenshots via `captureDiagnosticScreenshot` on unexpected UI states.
 
 ---
 

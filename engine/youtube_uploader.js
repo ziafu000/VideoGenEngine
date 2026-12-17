@@ -610,15 +610,21 @@ async function cmdUpload(args) {
     }
 
     // 10b. Wait briefly for ytcp-prechecks-warning-dialog if preliminary checks are still running.
-    // Never bypass preliminary checks: log a warning and preserve draft state instead of clicking "Publish anyway".
+    // A post-save informational notice is dismissed and counts as confirmed. Anything else fails closed:
+    // never bypass preliminary checks by clicking "Publish anyway".
     await sleep(3500);
     let prechecksPending = false;
+    let finalUrl = videoUrl;
+    let publishConfirmed = false;
     try {
       const precheckRes = await Promise.race([
         client.eval(buildPrechecksWarningEval()),
         new Promise((_, rej) => setTimeout(() => rej(new Error('EVAL_TIMEOUT')), 4000))
       ]);
-      if (precheckRes && precheckRes.detected) {
+      if (precheckRes && precheckRes.informational) {
+        console.warn(PRECHECKS_NOTICE_LOG);
+        publishConfirmed = true;
+      } else if (precheckRes && precheckRes.detected) {
         console.warn(PRECHECKS_WARNING_LOG);
         prechecksPending = true;
       }
@@ -631,9 +637,7 @@ async function cmdUpload(args) {
     }
 
     // 11. Chờ xác nhận rằng hộp thoại ytcp-uploads-dialog đã lưu xong hoặc hiện dialog xác nhận xuất bản/lên lịch
-    let finalUrl = videoUrl;
-    let publishConfirmed = false;
-    if (!prechecksPending) {
+    if (!prechecksPending && !publishConfirmed) {
       for (let w = 0; w < 20; w++) {
         await sleep(1000);
         let checkState = { state: 'WAITING' };
@@ -657,6 +661,9 @@ async function cmdUpload(args) {
           console.warn(PRECHECKS_WARNING_LOG);
           prechecksPending = true;
           break;
+        }
+        if (checkState.informational) {
+          console.warn(PRECHECKS_NOTICE_LOG);
         }
         if (checkState.state === 'QUOTA_LIMIT') {
           throw new Error(checkState.error);
@@ -781,6 +788,9 @@ async function main() {
 
 const PRECHECKS_WARNING_LOG = '[YouTube] Prechecks still running — waiting/preserving draft rather than bypassing checks';
 
+const PRECHECKS_NOTICE_LOG = '[YouTube] Video saved/scheduled; YouTube is still running background checks. Review them in Studio before it goes public.';
+
+// Self-contained: serialized with toString() and evaluated inside the Studio page.
 function inspectPrechecksWarningInDom(doc) {
   function isVisible(el) {
     if (!el) return false;
@@ -800,18 +810,41 @@ function inspectPrechecksWarningInDom(doc) {
     return typeof el.hasAttribute === 'function' && el.hasAttribute('opened');
   }
 
+  function textOf(el) {
+    return String((el && (el.innerText || el.textContent)) || '').normalize('NFC').replace(/\s+/g, ' ').trim().toLowerCase();
+  }
+
   const preDialog = doc.querySelector('ytcp-prechecks-warning-dialog');
   if (!isVisible(preDialog)) {
-    return { detected: false, dismissed: false };
+    return { detected: false, dismissed: false, informational: false };
   }
+
+  // Informational post-save notice: recognized only when every signal matches, otherwise fail closed.
+  // Its body mentions possible strikes/restrictions, so only wording for an actual finding disqualifies it.
+  const candidates = typeof preDialog.querySelectorAll === 'function'
+    ? Array.from(preDialog.querySelectorAll('button, ytcp-button, tp-yt-paper-button, [role="button"]')).filter(isVisible)
+    : [];
+  // ytcp-button wraps a native <button>: keep only the innermost element of each control.
+  const buttons = candidates.filter((el) => !candidates.some((other) => other !== el && typeof el.contains === 'function' && el.contains(other)));
+  const body = textOf(preDialog);
+  if (
+    buttons.length === 1 &&
+    /^(got it|đã hiểu|close|đóng|ok)$/.test(textOf(buttons[0])) &&
+    /still checking|vẫn đang kiểm tra/.test(body) &&
+    !/copyright|claim|violat|bản quyền|khiếu nại|vi phạm/.test(body)
+  ) {
+    buttons[0].click();
+    return { detected: true, dismissed: true, informational: true };
+  }
+
   // Never click #secondary-action-button ("Publish anyway" / "xuất bản") to bypass preliminary checks.
   // Safely return to the upload dialog via #primary-action-button (Back/Close) when visible.
   const priBtn = preDialog.querySelector('#primary-action-button button, #primary-action-button');
-  if (isVisible(priBtn)) {
+  if (isVisible(priBtn) && !/publish|xuất bản/.test(textOf(priBtn))) {
     priBtn.click();
-    return { detected: true, dismissed: true };
+    return { detected: true, dismissed: true, informational: false };
   }
-  return { detected: true, dismissed: false };
+  return { detected: true, dismissed: false, informational: false };
 }
 
 function buildPrechecksWarningEval() {
@@ -821,6 +854,9 @@ function buildPrechecksWarningEval() {
 function buildPublishConfirmEval() {
   return `(() => {
     const pre = (${inspectPrechecksWarningInDom.toString()})(document);
+    if (pre.informational) {
+      return { state: 'CONFIRMED', informational: true, url: null };
+    }
     if (pre.detected) {
       return { state: 'PRECHECKS_PENDING', dismissed: pre.dismissed, url: null };
     }
@@ -847,6 +883,7 @@ function buildPublishConfirmEval() {
 
 module.exports = {
   PRECHECKS_WARNING_LOG,
+  PRECHECKS_NOTICE_LOG,
   inspectPrechecksWarningInDom,
   buildPrechecksWarningEval,
   buildPublishConfirmEval,
