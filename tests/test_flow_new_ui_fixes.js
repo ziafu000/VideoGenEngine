@@ -1,4 +1,8 @@
 const assert = require('assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { execFileSync } = require('child_process');
 const vm = require('vm');
 const flow = require('../engine/flow');
 
@@ -234,6 +238,10 @@ class FakeNewFlowDomCdp {
       libraryActive: Boolean(state.libraryActive),
       libraryClicks: 0,
       popoverOpen: Boolean(state.popoverOpen),
+      useRatioDropdown: Boolean(state.useRatioDropdown),
+      ratioDropdownOpen: false,
+      tooltipBeforePopover: Boolean(state.tooltipBeforePopover),
+      tooltipAfterMenus: Boolean(state.tooltipAfterMenus),
       modelDropdownOpen: false,
       accountPanelOpen: false,
       accountPanelIgnoreEscape: Boolean(state.accountPanelIgnoreEscape),
@@ -277,7 +285,7 @@ class FakeNewFlowDomCdp {
   }
 
   getTriggerText() {
-    const ratioTok = `crop_${this.state.ratio.replace(':', '_')}`;
+    const ratioTok = flow.ratioTriggerToken(this.state.ratio);
     if (this.state.mode === 'video') {
       return `Video · ${this.state.resolution} · ${this.state.durationLabel} ${ratioTok} ${this.state.outputCount}`;
     }
@@ -408,6 +416,13 @@ class FakeNewFlowDomCdp {
       }
     }));
 
+    if (st.tooltipBeforePopover) {
+      root.appendChild(new FakeElement('DIV', {
+        classes: ['cdk-overlay-pane', 'mat-mdc-tooltip-panel-above', 'mat-mdc-tooltip-panel'],
+        innerText: 'Bạn phải cung cấp câu lệnh'
+      }));
+    }
+
     if (st.popoverOpen) {
       const pane = new FakeElement('DIV', { classes: ['cdk-overlay-pane'] });
       pane.appendChild(new FakeElement('BUTTON', {
@@ -431,12 +446,20 @@ class FakeNewFlowDomCdp {
         onClick: () => { st.subMode = 'frames'; }
       }));
 
-      for (const r of ['16:9', '9:16']) {
+      if (st.useRatioDropdown) {
         pane.appendChild(new FakeElement('BUTTON', {
-          attrs: { role: 'radio', 'aria-checked': st.ratio === r ? 'true' : 'false' },
-          innerText: `crop_${r.replace(':', '_')} ${r}`,
-          onClick: () => { st.ratio = r; }
+          attrs: { 'aria-label': `Tỷ lệ khung hình: ${st.ratio}` },
+          innerText: `${st.ratio} arrow_drop_down`,
+          onClick: () => { st.ratioDropdownOpen = true; }
         }));
+      } else {
+        for (const r of ['16:9', '9:16']) {
+          pane.appendChild(new FakeElement('BUTTON', {
+            attrs: { role: 'radio', 'aria-checked': st.ratio === r ? 'true' : 'false' },
+            innerText: `crop_${r.replace(':', '_')} ${r}`,
+            onClick: () => { st.ratio = r; }
+          }));
+        }
       }
 
       pane.appendChild(new FakeElement('BUTTON', {
@@ -475,6 +498,21 @@ class FakeNewFlowDomCdp {
       root.appendChild(pane);
     }
 
+    if (st.ratioDropdownOpen) {
+      const ratioPane = new FakeElement('DIV', { classes: ['cdk-overlay-pane'] });
+      for (const [r, label] of [['16:9', '16:9 Màn hình rộng'], ['9:16', '9:16 Tin bài'], ['1:1', '1:1 Ảnh đại diện']]) {
+        ratioPane.appendChild(new FakeElement('BUTTON', {
+          attrs: { role: 'menuitemradio' },
+          innerText: label,
+          onClick: () => {
+            st.ratio = r;
+            st.ratioDropdownOpen = false;
+          }
+        }));
+      }
+      root.appendChild(ratioPane);
+    }
+
     if (st.modelDropdownOpen) {
       const menuPane = new FakeElement('DIV', { classes: ['cdk-overlay-pane'] });
       const opts = st.mode === 'image' ? st.imageDropdownOptions : st.videoDropdownOptions;
@@ -489,6 +527,13 @@ class FakeNewFlowDomCdp {
         }));
       });
       root.appendChild(menuPane);
+    }
+
+    if (st.tooltipAfterMenus) {
+      root.appendChild(new FakeElement('DIV', {
+        classes: ['cdk-overlay-pane', 'mat-mdc-tooltip-panel-above', 'mat-mdc-tooltip-panel'],
+        innerText: 'Cài đặt tác nhân'
+      }));
     }
 
     if (st.ingredientOverlayOpen) {
@@ -544,6 +589,520 @@ class FakeNewFlowDomCdp {
       JSON
     };
     return await vm.runInNewContext(String(expr), sandbox);
+  }
+}
+
+// Agent-first Flow UI (full-screen chat) layered over the manual editor fake
+class FakeAgentUiCdp extends FakeNewFlowDomCdp {
+  constructor(state = {}) {
+    super(state);
+    Object.assign(this.state, {
+      agentUi: state.agentUi !== false,
+      agentUiAfterCreate: Boolean(state.agentUiAfterCreate),
+      walkthrough: Boolean(state.walkthrough),
+      settingsDialog: false,
+      settingsTab: state.settingsTab || 'general',
+      hasAgentToggle: state.hasAgentToggle !== false,
+      settingsDialogIgnoreEscape: Boolean(state.settingsDialogIgnoreEscape),
+      settingsDialogCloseKind: state.settingsDialogCloseKind || 'button',
+      settingsDialogCloseClicks: 0,
+      settingsDialogBackdropClicks: 0,
+      lastEscapeParams: null,
+      postToggleEmptyPolls: state.postToggleEmptyPolls || 0,
+      remainingEmptyPolls: 0,
+      emptyPollsSeen: 0,
+      postToggleSurface: state.postToggleSurface || 'default',
+      agentToggleClicks: 0,
+      agentModePressed: Boolean(state.agentModePressed)
+    });
+  }
+
+  async send(method, params = {}) {
+    const escape = method === 'Input.dispatchKeyEvent' && params.type === 'rawKeyDown' && params.windowsVirtualKeyCode === 27;
+    if (escape) {
+      this.state.lastEscapeParams = { ...params };
+    }
+    if (escape && this.state.settingsDialog) {
+      this.state.escapePresses++;
+      if (!this.state.settingsDialogIgnoreEscape) {
+        this.state.settingsDialog = false;
+      }
+      return {};
+    }
+    return super.send(method, params);
+  }
+
+  appendSettingsDialog(root) {
+    const st = this.state;
+    if (!st.settingsDialog) return;
+    root.appendChild(new FakeElement('DIV', {
+      classes: ['cdk-overlay-backdrop'],
+      onClick: () => {
+        st.settingsDialogBackdropClicks++;
+        st.settingsDialog = false;
+      }
+    }));
+    const pane = new FakeElement('DIV', { classes: ['cdk-overlay-pane'] });
+    const dialog = new FakeElement('FLOW-SETTINGS-DIALOG');
+    dialog.appendChild(new FakeElement('BUTTON', {
+      classes: ['settings-nav-item'],
+      innerText: 'design_services Chung',
+      onClick: () => { st.settingsTab = 'general'; }
+    }));
+    if (st.settingsDialogCloseKind === 'button') {
+      dialog.appendChild(new FakeElement('BUTTON', {
+        classes: ['close-btn'],
+        attrs: { 'aria-label': 'Close' },
+        innerText: 'close',
+        onClick: () => {
+          st.settingsDialogCloseClicks++;
+          st.settingsDialog = false;
+        }
+      }));
+    }
+    if (st.settingsTab === 'general' && st.hasAgentToggle) {
+      dialog.appendChild(new FakeElement('BUTTON', {
+        attrs: { role: 'switch', name: 'new-agent-experience', 'aria-checked': 'true' },
+        onClick: () => {
+          st.agentToggleClicks++;
+          st.agentUi = false;
+          st.remainingEmptyPolls = st.postToggleEmptyPolls;
+        }
+      }));
+    }
+    pane.appendChild(dialog);
+    root.appendChild(pane);
+  }
+
+  buildDocument() {
+    const st = this.state;
+    if (st.agentUiAfterCreate && st.createdProjectClicks > 0) {
+      st.agentUiAfterCreate = false;
+      st.agentUi = true;
+    }
+    if (!st.agentUi) {
+      if (!st.settingsDialog && st.remainingEmptyPolls > 0) {
+        st.remainingEmptyPolls--;
+        st.emptyPollsSeen++;
+        return new FakeElement('BODY');
+      }
+      if (st.postToggleSurface === 'add_menu_only') {
+        const root = new FakeElement('BODY');
+        root.appendChild(new FakeElement('BUTTON', { classes: ['add-menu-trigger'] }));
+        this.appendSettingsDialog(root);
+        return root;
+      }
+      const root = super.buildDocument();
+      const host = new FakeElement('FLOW-AGENT-MODE-SWITCH');
+      host.appendChild(new FakeElement('BUTTON', {
+        classes: ['switch'],
+        attrs: { 'aria-pressed': String(st.agentModePressed) },
+        onClick: () => { st.agentModePressed = !st.agentModePressed; }
+      }));
+      root.appendChild(host);
+      this.appendSettingsDialog(root);
+      return root;
+    }
+
+    const root = new FakeElement('BODY');
+    if (st.walkthrough) {
+      for (const label of ['Tiếp theo', 'Bỏ qua']) {
+        root.appendChild(new FakeElement('BUTTON', {
+          classes: ['walkthrough-action-button'],
+          innerText: label,
+          onClick: () => { if (label === 'Bỏ qua') st.walkthrough = false; }
+        }));
+      }
+    }
+    root.appendChild(new FakeElement('FLOW-CREATIVE-AGENT-PROMPT-BOX'));
+    // The agent UI keeps a hidden settings trigger in the DOM
+    root.appendChild(new FakeElement('BUTTON', { classes: ['settings-trigger-button'], hidden: true }));
+    const footer = new FakeElement('FLOW-AGENT-CENTRIC-RAIL-FOOTER');
+    footer.appendChild(new FakeElement('BUTTON', {
+      attrs: { 'aria-label': 'Cài đặt' },
+      innerText: 'settings_2',
+      onClick: () => { st.settingsDialog = true; }
+    }));
+    root.appendChild(footer);
+
+    this.appendSettingsDialog(root);
+    return root;
+  }
+}
+
+class FakeImageFetchCdp extends FakeNewFlowDomCdp {
+  constructor(state = {}) {
+    super({
+      mode: 'image',
+      ratio: '16:9',
+      outputCount: 'x1',
+      activeModelDisplay: 'Nano Banana 3',
+      ...state
+    });
+    this.tileImgSrc = state.tileImgSrc || 'https://flow.google.com/asb/AbC-123_x=s1600-rw';
+    this.fetchResponses = state.fetchResponses || {};
+    this.fetchedUrls = [];
+    this.submitClicks = 0;
+    this.pendingTicks = 0;
+    this.hasGeneratedTile = false;
+  }
+
+  async clickMouse(x, y) {
+    if (x >= 400) {
+      this.submitClicks++;
+      this.pendingTicks = 1;
+      this.hasGeneratedTile = true;
+    }
+  }
+
+  buildDocument() {
+    const root = super.buildDocument();
+    root.execCommand = () => true;
+    const pm = new FakeElement('DIV', {
+      classes: ['ProseMirror'],
+      rect: { x: 100, y: 700, width: 300, height: 60 }
+    });
+    pm.focus = () => {};
+    root.appendChild(pm);
+
+    root.appendChild(new FakeElement('BUTTON', {
+      classes: ['generate-icon-button'],
+      attrs: { 'aria-label': 'Start generation' },
+      rect: { x: 450, y: 700, width: 40, height: 40 }
+    }));
+
+    if (this.pendingTicks > 0) {
+      this.pendingTicks--;
+      root.appendChild(new FakeElement('FLOW-PENDING-TILE'));
+    } else if (this.hasGeneratedTile) {
+      const tile = new FakeElement('FLOW-IMAGE-TILE');
+      const img = new FakeElement('IMG');
+      img.src = this.tileImgSrc;
+      tile.appendChild(img);
+      root.appendChild(tile);
+    }
+    return root;
+  }
+
+  async evaluate(expr) {
+    const doc = this.buildDocument();
+    const self = this;
+    class FakeFileReader {
+      readAsDataURL(blob) {
+        const mime = (blob && blob.type) || 'application/octet-stream';
+        const b64 = Buffer.from(blob.data || '').toString('base64');
+        this.result = `data:${mime};base64,${b64}`;
+        if (typeof this.onloadend === 'function') this.onloadend();
+      }
+    }
+    const sandbox = {
+      document: doc,
+      window: {},
+      location: {
+        pathname: this.state.pathname,
+        href: `https://flow.google.com${this.state.pathname}`
+      },
+      getComputedStyle: (el) => ({
+        display: (el && el.style && el.style.display) || 'block',
+        visibility: (el && el.style && el.style.visibility) || 'visible'
+      }),
+      fetch: async (url) => {
+        self.fetchedUrls.push(url);
+        const cfg = self.fetchResponses[url];
+        if (!cfg) throw new Error('network error');
+        return {
+          ok: Boolean(cfg.ok),
+          headers: {
+            get: (name) => (String(name).toLowerCase() === 'content-type' ? (cfg.headerContentType || '') : null)
+          },
+          blob: async () => ({
+            type: cfg.blobType !== undefined ? cfg.blobType : (cfg.headerContentType || ''),
+            data: cfg.body
+          })
+        };
+      },
+      FileReader: FakeFileReader,
+      Event: FakeEvent,
+      KeyboardEvent: FakeEvent,
+      setTimeout,
+      Promise,
+      Array,
+      Object,
+      String,
+      Number,
+      Math,
+      Boolean,
+      RegExp,
+      JSON
+    };
+    return await vm.runInNewContext(String(expr), sandbox);
+  }
+}
+
+function makeSizedVideo(file, size) {
+  execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', `testsrc2=s=${size}:r=24:d=1`,
+    '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-b:v', '4M', '-minrate', '4M', '-bufsize', '4M', '-x264-params', 'nal-hrd=cbr', file]);
+}
+
+async function runAgentUiTests() {
+  console.log('Test 6: agent-first UI is switched back to the manual editor...');
+
+  const manual = new FakeAgentUiCdp({ agentUi: false });
+  assert.strictEqual(await flow.disableNewAgentExperience(manual, { stepMs: 1 }), false, 'Manual editor must be left alone');
+  assert.strictEqual(manual.state.agentToggleClicks, 0);
+
+  const agent = new FakeAgentUiCdp({ walkthrough: true, settingsTab: 'agent' });
+  agent._verifiedFlowSettings = 'stale';
+  assert.strictEqual(await flow.disableNewAgentExperience(agent, { stepMs: 1 }), true);
+  assert.strictEqual(agent.state.walkthrough, false, 'Tour must be skipped');
+  assert.strictEqual(agent.state.agentToggleClicks, 1, 'Toggle must be clicked exactly once');
+  assert.strictEqual(agent.state.settingsDialog, false, 'Settings dialog must be closed');
+  assert.strictEqual(agent._verifiedFlowSettings, null);
+
+  await assert.rejects(
+    () => flow.disableNewAgentExperience(new FakeAgentUiCdp({ hasAgentToggle: false }), { timeoutMs: 40, stepMs: 5 }),
+    /\[Flow Preflight Error\].*Use new Flow Agent/
+  );
+
+  // A new project that opens in the agent UI still ends up configured in the manual editor
+  const created = new FakeAgentUiCdp({
+    agentUi: false, agentUiAfterCreate: true, onHomePage: true, pathname: '/',
+    mode: 'video', outputCount: 'x2', activeModelDisplay: 'Veo 3.1 - Lite'
+  });
+  await flow.ensureFlowSettings({ mode: 'image', ratio: '16:9', model: 'Nano Banana 3', cdp: created });
+  assert.strictEqual(created.state.agentToggleClicks, 1);
+  assert.strictEqual(created.state.mode, 'image');
+  assert.strictEqual(created.state.outputCount, 'x1');
+
+  const pressed = new FakeAgentUiCdp({ agentUi: false, agentModePressed: true });
+  await flow.ensureVideoSettings({ model: 'veo-3.1-lite', ratio: '16:9', clipDuration: 8, cdp: pressed });
+  assert.strictEqual(pressed.state.agentModePressed, false, 'In-editor agent switch must be turned off');
+
+  // Agent UI transition waits until replacement manual editor or home page mounts
+  const delayedEditor = new FakeAgentUiCdp({
+    agentUi: true,
+    postToggleEmptyPolls: 2,
+    libraryActive: false,
+    mode: 'video',
+    ratio: '9:16',
+    durationLabel: '8 giây'
+  });
+  await flow.ensureVideoSettings({ model: 'veo-3.1-lite', ratio: '9:16', clipDuration: 8, cdp: delayedEditor });
+  assert.strictEqual(delayedEditor.state.emptyPollsSeen, 2, 'disableNewAgentExperience must wait for manual editor mount');
+  assert.strictEqual(delayedEditor.state.libraryClicks, 1, 'ensureVideoSettings must click library nav after exiting agent UI');
+  assert.strictEqual(delayedEditor.state.libraryActive, true);
+
+  const delayedHome = new FakeAgentUiCdp({
+    agentUi: true,
+    onHomePage: true,
+    pathname: '/',
+    postToggleEmptyPolls: 2
+  });
+  assert.strictEqual(await flow.disableNewAgentExperience(delayedHome, { stepMs: 1 }), true);
+  assert.strictEqual(delayedHome.state.emptyPollsSeen, 2, 'disableNewAgentExperience must wait for home page mount');
+
+  const delayedCharSurface = new FakeAgentUiCdp({
+    agentUi: true,
+    postToggleEmptyPolls: 2,
+    postToggleSurface: 'add_menu_only'
+  });
+  assert.strictEqual(await flow.disableNewAgentExperience(delayedCharSurface, { stepMs: 1 }), true);
+  assert.strictEqual(delayedCharSurface.state.emptyPollsSeen, 2, 'disableNewAgentExperience must wait for button.add-menu-trigger mount');
+
+  // Unfocused tab ignores Escape on flow-settings-dialog -> falls back to close button or backdrop
+  const fallbackCloseBtn = new FakeAgentUiCdp({
+    agentUi: true,
+    settingsDialogIgnoreEscape: true,
+    settingsDialogCloseKind: 'button'
+  });
+  assert.strictEqual(await flow.disableNewAgentExperience(fallbackCloseBtn, { stepMs: 1 }), true);
+  assert.strictEqual(fallbackCloseBtn.state.lastEscapeParams.key, 'Escape');
+  assert.strictEqual(fallbackCloseBtn.state.lastEscapeParams.code, 'Escape');
+  assert.strictEqual(fallbackCloseBtn.state.lastEscapeParams.nativeVirtualKeyCode, 27);
+  assert.strictEqual(fallbackCloseBtn.state.settingsDialogCloseClicks, 1);
+  assert.strictEqual(fallbackCloseBtn.state.settingsDialog, false);
+
+  const fallbackBackdrop = new FakeAgentUiCdp({
+    agentUi: true,
+    settingsDialogIgnoreEscape: true,
+    settingsDialogCloseKind: 'backdrop'
+  });
+  assert.strictEqual(await flow.disableNewAgentExperience(fallbackBackdrop, { stepMs: 1 }), true);
+  assert.strictEqual(fallbackBackdrop.state.settingsDialogBackdropClicks, 1);
+  assert.strictEqual(fallbackBackdrop.state.settingsDialog, false);
+  console.log('  [PASS] agent UI disable, mount readiness, dialog fallback, new-project recovery & agent switch verified.\n');
+
+  console.log('Test 7: upload consent, original image URL & ratio tokens...');
+  let cancelClicks = 0;
+  let agreeClicks = 0;
+  const consentDoc = () => {
+    const root = new FakeElement('BODY');
+    root.appendChild(new FakeElement('BUTTON', { classes: ['add-menu-trigger'] }));
+    const dialog = new FakeElement('FLOW-UPLOAD-CONSENT-DIALOG');
+    dialog.appendChild(new FakeElement('BUTTON', { innerText: 'Huỷ', onClick: () => { cancelClicks++; } }));
+    dialog.appendChild(new FakeElement('BUTTON', { innerText: 'Tôi đồng ý, không hiện lại', onClick: () => { agreeClicks++; } }));
+    dialog.appendChild(new FakeElement('BUTTON', { innerText: 'Tôi đồng ý', onClick: () => { agreeClicks++; } }));
+    root.appendChild(dialog);
+    return root;
+  };
+  const consentCdp = new FakeNewFlowDomCdp();
+  consentCdp.buildDocument = consentDoc;
+  consentCdp.send = async (method) => {
+    if (method === 'DOM.getDocument') return { root: { nodeId: 1 } };
+    if (method === 'DOM.querySelector') return { nodeId: 2 };
+    return {};
+  };
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vg-flow-agent-'));
+  try {
+    const clip = path.join(tmp, 'ref.mp4');
+    makeSizedVideo(clip, '320x240');
+    await assert.rejects(
+      () => flow.uploadMediaIngredient(clip, { type: 'video', cdp: consentCdp, timeoutSec: 2, pollIntervalMs: 10 }),
+      /\[Flow Preflight Error\].*I agree, don't show again/
+    );
+    assert.strictEqual(cancelClicks, 1, 'Consent dialog must be cancelled');
+    assert.strictEqual(agreeClicks, 0, 'The engine must never accept the attestation itself');
+
+    const preview = 'https://flow.google.com/asb/AbC-123_x=s1600-rw';
+    assert.strictEqual(flow.toOriginalFlowImageUrl(preview), 'https://flow.google.com/asb/AbC-123_x=s0');
+    for (const untouched of ['https://flow-content.google/image/a?sig=b=c', 'https://flow.google.com/asb/noSuffix', 'https://evil.example/asb/x=s512']) {
+      assert.strictEqual(flow.toOriginalFlowImageUrl(untouched), untouched);
+    }
+    assert.strictEqual(flow.ratioTriggerToken('1:1'), 'crop_square');
+    assert.strictEqual(flow.ratioTriggerToken('9:16'), 'crop_9_16');
+    assert.strictEqual(flow.ratioTriggerToken('3:4'), 'crop_3_4', 'Ambiguous icons must never short-circuit preflight');
+
+    // Tooltip .cdk-overlay-pane mounted before settings popover or after menus must not hijack ratio/model selection
+    const tooltipCollisionCdp = new FakeNewFlowDomCdp({
+      mode: 'image',
+      ratio: '16:9',
+      outputCount: 'x2',
+      activeModelDisplay: 'Nano Banana Pro',
+      useRatioDropdown: true,
+      tooltipBeforePopover: true,
+      tooltipAfterMenus: true
+    });
+    await flow.ensureFlowSettings({ mode: 'image', ratio: '1:1', model: 'Nano Banana 3', cdp: tooltipCollisionCdp });
+    assert.strictEqual(tooltipCollisionCdp.state.ratio, '1:1', 'Ratio dropdown must ignore mat-mdc-tooltip-panel overlays');
+    assert.strictEqual(tooltipCollisionCdp.state.activeModelDisplay, 'Nano Banana 3', 'Model dropdown must ignore trailing mat-mdc-tooltip-panel overlays');
+    assert.strictEqual(tooltipCollisionCdp.state.outputCount, 'x1');
+
+    // Original image fetch validates resp.ok and image/* MIME type, falling back to freshUrl
+    const origUrl = 'https://flow.google.com/asb/AbC-123_x=s0';
+    const htmlPayload = Buffer.from(`<!doctype html><html><body>${'error '.repeat(1200)}</body></html>`);
+    const webpPayload = Buffer.concat([Buffer.from('RIFFWEBP'), Buffer.alloc(4200, 0x2a)]);
+    const pngPayload = Buffer.concat([Buffer.from('\x89PNG\r\n\x1a\n'), Buffer.alloc(4200, 0x3b)]);
+    const jpgPayload = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff]), Buffer.alloc(4200, 0x4c)]);
+
+    const httpErrorFallbackCdp = new FakeImageFetchCdp({
+      tileImgSrc: preview,
+      fetchResponses: {
+        [origUrl]: { ok: false, headerContentType: 'text/html', body: htmlPayload },
+        [preview]: { ok: true, headerContentType: 'image/webp', body: webpPayload }
+      }
+    });
+    const nonImageMimeFallbackCdp = new FakeImageFetchCdp({
+      tileImgSrc: preview,
+      fetchResponses: {
+        [origUrl]: { ok: true, headerContentType: 'text/html; charset=utf-8', body: htmlPayload },
+        [preview]: { ok: true, headerContentType: 'image/png', body: pngPayload }
+      }
+    });
+    const headerMimeOkCdp = new FakeImageFetchCdp({
+      tileImgSrc: preview,
+      fetchResponses: {
+        [origUrl]: { ok: true, blobType: '', headerContentType: 'image/jpeg; charset=binary', body: jpgPayload },
+        [preview]: { ok: true, headerContentType: 'image/webp', body: webpPayload }
+      }
+    });
+    const bothBadCdp = new FakeImageFetchCdp({
+      tileImgSrc: preview,
+      fetchResponses: {
+        [origUrl]: { ok: false, headerContentType: 'text/html', body: htmlPayload },
+        [preview]: { ok: true, headerContentType: 'text/html', body: htmlPayload }
+      }
+    });
+
+    const outFallbackHttp = path.join(tmp, 'fallback_http.webp');
+    const outFallbackMime = path.join(tmp, 'fallback_mime.png');
+    const outHeaderMime = path.join(tmp, 'header_mime.jpg');
+    const outBothBad = path.join(tmp, 'both_bad.png');
+
+    await Promise.all([
+      flow.generateImage({ prompt: 'A', outputPath: outFallbackHttp, ratio: '16:9', model: 'Nano Banana 3', retries: 1, timeoutSec: 10, cdp: httpErrorFallbackCdp }),
+      flow.generateImage({ prompt: 'B', outputPath: outFallbackMime, ratio: '16:9', model: 'Nano Banana 3', retries: 1, timeoutSec: 10, cdp: nonImageMimeFallbackCdp }),
+      flow.generateImage({ prompt: 'C', outputPath: outHeaderMime, ratio: '16:9', model: 'Nano Banana 3', retries: 1, timeoutSec: 10, cdp: headerMimeOkCdp }),
+      assert.rejects(
+        () => flow.generateImage({ prompt: 'D', outputPath: outBothBad, ratio: '16:9', model: 'Nano Banana 3', retries: 1, timeoutSec: 10, cdp: bothBadCdp }),
+        /Thất bại khi sinh ảnh/
+      )
+    ]);
+
+    assert.deepStrictEqual(httpErrorFallbackCdp.fetchedUrls, [origUrl, preview]);
+    assert.strictEqual(httpErrorFallbackCdp.submitClicks, 1);
+    assert.deepStrictEqual(fs.readFileSync(outFallbackHttp), webpPayload);
+
+    assert.deepStrictEqual(nonImageMimeFallbackCdp.fetchedUrls, [origUrl, preview]);
+    assert.strictEqual(nonImageMimeFallbackCdp.submitClicks, 1);
+    assert.deepStrictEqual(fs.readFileSync(outFallbackMime), pngPayload);
+
+    assert.deepStrictEqual(headerMimeOkCdp.fetchedUrls, [origUrl]);
+    assert.deepStrictEqual(fs.readFileSync(outHeaderMime), jpgPayload);
+
+    assert.strictEqual(fs.existsSync(outBothBad), false, 'Invalid HTML error payload must never be written to outputPath');
+    console.log('  [PASS] consent guard, image URL rewrite, fetch validation/fallback & ratio tokens verified.\n');
+
+    console.log('Test 8: 1080p download ignores the 720p original and uses the more_vert menu...');
+    const downloads = path.join(tmp, 'downloads');
+    fs.mkdirSync(downloads);
+    const small = path.join(tmp, 'small.mp4');
+    const full = path.join(tmp, 'full.mp4');
+    makeSizedVideo(small, '1280x720');
+    makeSizedVideo(full, '1920x1080');
+    assert.strictEqual(flow.isFullHdProbe({ valid: true, width: 1080, height: 1920 }), true);
+    assert.strictEqual(flow.isFullHdProbe({ valid: true, width: 1280, height: 720 }), false);
+
+    let directClicks = 0;
+    const keys = [];
+    const dlCdp = new FakeNewFlowDomCdp();
+    dlCdp.send = async (method, params = {}) => {
+      if (method === 'Input.dispatchKeyEvent' && params.type === 'rawKeyDown') keys.push(params.windowsVirtualKeyCode);
+      return {};
+    };
+    const download1080p = () => {
+      assert.strictEqual(keys[0], 16, 'A Shift press must precede the automatic download');
+      fs.copyFileSync(full, path.join(downloads, 'clip_1080p.mp4'));
+      fs.copyFileSync(small, path.join(downloads, 'clip.mp4'));
+      const later = new Date(Date.now() + 5000);
+      fs.utimesSync(path.join(downloads, 'clip.mp4'), later, later);
+    };
+    // Menus open inside a single page script, so this DOM has to mutate live
+    dlCdp.buildDocument = () => {
+      const root = new FakeElement('BODY');
+      const pane = root.appendChild(new FakeElement('DIV', { classes: ['cdk-overlay-pane'] }));
+      const tile = root.appendChild(new FakeElement('FLOW-VIDEO-TILE'));
+      tile.appendChild(new FakeElement('BUTTON', { attrs: { 'aria-label': 'Tải xuống' }, innerText: 'download', onClick: () => { directClicks++; } }));
+      tile.appendChild(new FakeElement('BUTTON', {
+        attrs: { 'aria-label': 'Tuỳ chọn khác' },
+        innerText: 'more_vert',
+        onClick: () => {
+          pane.appendChild(new FakeElement('BUTTON', {
+            innerText: 'download Tải xuống',
+            onClick: () => {
+              pane.appendChild(new FakeElement('BUTTON', { innerText: '1080p Đã tăng độ phân giải', onClick: download1080p }));
+            }
+          }));
+        }
+      }));
+      return root;
+    };
+    const out = path.join(tmp, 'out.mp4');
+    await flow.downloadCloud1080p(out, 5, { cdp: dlCdp, downloadDirs: [downloads], pollIntervalMs: 10 });
+    assert.strictEqual(flow.verifyVideoFileWithFfprobe(out).height, 1080);
+    assert.strictEqual(directClicks, 0, 'The tile Download button saves 720p and must not be used');
+    console.log('  [PASS] 1080p download path verified.\n');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
   }
 }
 
@@ -640,6 +1199,8 @@ class FakeNewFlowDomCdp {
   });
   assert.strictEqual(homeVidCdp.state.createdProjectClicks, 1, 'ensureVideoSettings must click projects-grid-new-project-button on "/"');
   assert.strictEqual(homeVidCdp.state.onHomePage, false);
+  assert.strictEqual(homeVidCdp.state.libraryClicks, 1, 'ensureVideoSettings must select library view after leaving "/"');
+  assert.strictEqual(homeVidCdp.state.libraryActive, true);
   assert.strictEqual(homeVidCdp.state.subMode, 'ingredients');
   assert.strictEqual(homeVidCdp.state.ratio, '9:16');
   assert.strictEqual(homeVidCdp.state.outputCount, 'x1');
@@ -875,6 +1436,8 @@ class FakeNewFlowDomCdp {
   assert.strictEqual(imgX2Cdp.state.popoverOpenedCount, opensAfterX1, 'Once x1 + model + ratio match, subsequent image preflight must skip popover');
 
   console.log('  [PASS] flow-credit-banner, parseFlowCredits, getFlowCredits(cdp) & image mode x1 verified.\n');
+
+  await runAgentUiTests();
 
   console.log('=== ALL GOOGLE FLOW NEW-UI DOM FIXES TESTS PASSED ===');
 })().catch(err => {
