@@ -441,7 +441,7 @@ function testYouTubePrechecksSafeHandling() {
   {
     const { doc, getCounts } = makeMockDocument({ hasPreDialog: true, hasPrimary: true, hasSecondary: true });
     const res = vm.runInNewContext(youtubeUploader.buildPrechecksWarningEval(), { document: doc });
-    assert.deepStrictEqual({ ...res }, { detected: true, dismissed: true });
+    assert.deepStrictEqual({ ...res }, { detected: true, dismissed: true, informational: false });
     assert.deepStrictEqual(getCounts(), { secClicks: 0, priClicks: 1 }, 'Must never click #secondary-action-button (Publish anyway)');
   }
 
@@ -449,7 +449,7 @@ function testYouTubePrechecksSafeHandling() {
   {
     const { doc, getCounts } = makeMockDocument({ hasPreDialog: true, hasPrimary: false, hasSecondary: true });
     const res = vm.runInNewContext(youtubeUploader.buildPrechecksWarningEval(), { document: doc });
-    assert.deepStrictEqual({ ...res }, { detected: true, dismissed: false });
+    assert.deepStrictEqual({ ...res }, { detected: true, dismissed: false, informational: false });
     assert.deepStrictEqual(getCounts(), { secClicks: 0, priClicks: 0 }, 'Must not click Publish anyway even if primary button is absent');
   }
 
@@ -466,7 +466,7 @@ function testYouTubePrechecksSafeHandling() {
   {
     const { doc, getCounts } = makeMockDocument({ hasPreDialog: false, hasPrimary: false, hasSecondary: false });
     const res = vm.runInNewContext(youtubeUploader.buildPrechecksWarningEval(), { document: doc });
-    assert.deepStrictEqual({ ...res }, { detected: false, dismissed: false });
+    assert.deepStrictEqual({ ...res }, { detected: false, dismissed: false, informational: false });
     assert.deepStrictEqual(getCounts(), { secClicks: 0, priClicks: 0 });
   }
 
@@ -504,7 +504,7 @@ function testYouTubePrechecksSafeHandling() {
       document: doc,
       getComputedStyle: () => ({ display: 'block', visibility: 'visible' }),
     });
-    assert.deepStrictEqual({ ...res }, { detected: true, dismissed: true });
+    assert.deepStrictEqual({ ...res }, { detected: true, dismissed: true, informational: false });
     assert.deepStrictEqual({ secClicks, priClicks }, { secClicks: 0, priClicks: 1 }, 'Fixed-position prechecks dialog must click Back only, never Publish anyway');
   }
 
@@ -526,14 +526,81 @@ function testYouTubePrechecksSafeHandling() {
       document: doc,
       getComputedStyle: () => ({ display: 'none', visibility: 'visible' }),
     });
-    assert.deepStrictEqual({ ...res }, { detected: false, dismissed: false });
+    assert.deepStrictEqual({ ...res }, { detected: false, dismissed: false, informational: false });
+  }
+
+  // Cases 7+: post-save informational notice vs. every shape that must stay fail-closed
+  {
+    const EN = "We're still checking your content. If you don't fix issues before publishing, you may get a strike or restrictions. Come back before your video is published.";
+    const VI = 'Chúng tôi vẫn đang kiểm tra nội dung của bạn. Nếu không khắc phục vấn đề trước khi xuất bản, bạn có thể nhận một cảnh cáo hoặc bị hạn chế hiển thị và kiếm tiền.';
+    const run = (body, labels, build = youtubeUploader.buildPrechecksWarningEval) => {
+      const clicked = [];
+      const buttons = labels.map(([label, id]) => ({
+        id,
+        offsetParent: {},
+        innerText: label,
+        contains: () => false,
+        click: () => { clicked.push(label); },
+      }));
+      // ytcp-button host wrapping the first native button must not count as a second control
+      const host = buttons[0] && { offsetParent: {}, innerText: buttons[0].innerText, contains: (el) => el === buttons[0] };
+      const dialog = {
+        offsetParent: {},
+        innerText: [body, ...labels.map(([label]) => label)].join('\n'),
+        querySelector: (sel) => buttons.find((b) => b.id && sel.includes(`#${b.id}`)) || null,
+        querySelectorAll: () => (host ? [host, ...buttons] : []),
+      };
+      const document = {
+        querySelector: (sel) => (sel === 'ytcp-prechecks-warning-dialog' ? dialog : null),
+        querySelectorAll: () => [],
+      };
+      return { res: { ...vm.runInNewContext(build(), { document }) }, clicked };
+    };
+
+    for (const [body, label] of [[EN, 'Got it'], [VI, 'Đã hiểu'], [VI.normalize('NFD'), 'Đã hiểu'.normalize('NFD')]]) {
+      for (const id of [undefined, 'primary-action-button']) {
+        const { res, clicked } = run(body, [[label, id]]);
+        assert.deepStrictEqual(res, { detected: true, dismissed: true, informational: true }, `informational: ${label}`);
+        assert.deepStrictEqual(clicked, [label]);
+      }
+      const late = run(body, [[label]], youtubeUploader.buildPublishConfirmEval);
+      assert.strictEqual(late.res.state, 'CONFIRMED');
+      assert.strictEqual(late.res.informational, true);
+      assert.deepStrictEqual(late.clicked, [label]);
+    }
+
+    const blocked = [
+      ['EN warning pair', EN, [['Back', 'primary-action-button'], ['Publish anyway', 'secondary-action-button']], ['Back']],
+      ['VI warning pair', VI, [['Quay lại', 'primary-action-button'], ['Vẫn xuất bản', 'secondary-action-button']], ['Quay lại']],
+      ['lone Publish anyway', EN, [['Publish anyway', 'primary-action-button']], []],
+      ['lone Vẫn xuất bản', VI, [['Vẫn xuất bản', 'secondary-action-button']], []],
+      ['lone Close', EN, [['Close']], []],
+      ['lone primary Close', EN, [['Close', 'primary-action-button']], ['Close']],
+      ['lone Đóng', VI, [['Đóng']], []],
+      ['lone OK', EN, [['OK']], []],
+      ['unknown button', EN, [['Continue']], []],
+      ['two dismiss buttons', EN, [['Got it'], ['Close']], []],
+      ['no buttons', EN, [], []],
+      ['unrecognized message', 'Something new happened.', [['Got it']], []],
+      ['EN copyright', `${EN} Copyright claim found.`, [['Got it']], []],
+      ['EN policy', `${EN} Policy violation found.`, [['Got it']], []],
+      ['VI copyright', `${VI} Phát hiện nội dung có bản quyền.`, [['Đã hiểu']], []],
+      ['VI policy', `${VI} Video vi phạm chính sách.`, [['Đã hiểu']], []],
+    ];
+    for (const [name, body, labels, expectedClicks] of blocked) {
+      const { res, clicked } = run(body, labels);
+      assert.strictEqual(res.detected, true, name);
+      assert.strictEqual(res.informational, false, name);
+      assert.deepStrictEqual(clicked, expectedClicks, name);
+      assert.strictEqual(run(body, labels, youtubeUploader.buildPublishConfirmEval).res.state, 'PRECHECKS_PENDING', name);
+    }
   }
 
   assert.strictEqual(
     youtubeUploader.PRECHECKS_WARNING_LOG,
     '[YouTube] Prechecks still running — waiting/preserving draft rather than bypassing checks'
   );
-  console.log('  [PASS] YouTube Studio uploader never bypasses ytcp-prechecks-warning-dialog.\n');
+  console.log('  [PASS] YouTube Studio uploader never bypasses ytcp-prechecks-warning-dialog and confirms only the informational notice.\n');
 }
 
 (async () => {
