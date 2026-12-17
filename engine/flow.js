@@ -725,7 +725,7 @@ async function uploadMediaIngredient(filePath, options = {}) {
         'button[aria-label="Thêm thành phần vào ô nhập câu lệnh"], button[aria-label="Add ingredient to prompt"], button[aria-label="Add ingredients to prompt"], button.add-menu-trigger'
       );
       if (!addBtn) return { opened: false };
-      addBtn.click();
+      if (!String(addBtn.className || '').includes('add-menu-trigger-active')) addBtn.click();
       return { opened: true };
     })()`);
 
@@ -831,6 +831,14 @@ async function uploadMediaIngredient(filePath, options = {}) {
 
     while (Date.now() < deadline) {
       const state = await cdp.evaluate(`(() => {
+        const consent = document.querySelector('flow-upload-consent-dialog');
+        if (consent) {
+          const cancel = Array.from(consent.querySelectorAll('button'))
+            .find(b => /^(huỷ|hủy|cancel)$/i.test((b.innerText || '').trim()));
+          if (cancel) cancel.click();
+          return { consentRequired: true };
+        }
+
         const errorNodes = Array.from(document.querySelectorAll(
           'mat-snack-bar-container, [role="alert"], .mdc-snackbar__label, .cdk-overlay-pane [class*="error"]'
         ));
@@ -863,6 +871,13 @@ async function uploadMediaIngredient(filePath, options = {}) {
 
         return { errorText: null, hasSpinner, insertFound: Boolean(insertBtn), insertEnabled };
       })()`);
+
+      // The rights attestation is the account owner's to accept; never click it on their behalf.
+      if (state && state.consentRequired) {
+        await sleep(600); // let the dialog close so Escape reaches the picker underneath
+        await dismissIngredientsOverlay(cdp);
+        throw new Error(`[Flow Preflight Error] Google Flow yêu cầu chủ tài khoản đồng ý điều khoản quyền tải lên trước khi nhận "${filename}". Hãy tải một file bất kỳ lên trực tiếp trong Google Flow, chọn "Tôi đồng ý, không hiện lại" / "I agree, don't show again", rồi chạy lại.`);
+      }
 
       if (state && state.errorText) {
         await dismissIngredientsOverlay(cdp);
@@ -943,7 +958,7 @@ async function addIngredient(spec, options = {}) {
         'button[aria-label="Thêm thành phần vào ô nhập câu lệnh"], button[aria-label="Add ingredient to prompt"], button[aria-label="Add ingredients to prompt"], button.add-menu-trigger'
       );
       if (!addBtn) return { fallbackToMention: true };
-      addBtn.click();
+      if (!String(addBtn.className || '').includes('add-menu-trigger-active')) addBtn.click();
       return { opened: true };
     })()`);
 
@@ -1364,7 +1379,7 @@ function snapshotMp4sInDirs(dirs = null) {
   return snap;
 }
 
-function findNewMp4SinceSnapshot(beforeSnap, dirs = null, minBytes = 100000) {
+function listNewMp4sSinceSnapshot(beforeSnap, dirs = null, minBytes = 100000) {
   const candidates = getCandidateDownloadDirs(dirs);
   const fresh = [];
   for (const dir of candidates) {
@@ -1385,12 +1400,21 @@ function findNewMp4SinceSnapshot(beforeSnap, dirs = null, minBytes = 100000) {
     } catch {}
   }
   fresh.sort((a, b) => b.mtime - a.mtime);
-  return fresh.length > 0 ? fresh[0] : null;
+  return fresh;
 }
 
-// Helper: get newest .mp4 across Windows/candidate Downloads directories
-function getLatestMp4InDownloads(dirs = null) {
-  return findLatestMp4InDirs(dirs);
+function findNewMp4SinceSnapshot(beforeSnap, dirs = null, minBytes = 100000) {
+  return listNewMp4sSinceSnapshot(beforeSnap, dirs, minBytes)[0] || null;
+}
+
+// Pure helper: true only for a readable video whose short side is at least 1080 pixels
+function isFullHdProbe(probe) {
+  return Boolean(probe && probe.valid && Math.min(probe.width || 0, probe.height || 0) >= 1080);
+}
+
+// Helper: newest fresh download that really is 1080p; lower-resolution originals are never accepted
+function findNewFullHdMp4(beforeSnap, dirs = null) {
+  return listNewMp4sSinceSnapshot(beforeSnap, dirs).find(f => isFullHdProbe(verifyVideoFileWithFfprobe(f.file))) || null;
 }
 
 // Helper: check if any Chrome download is currently in progress across candidate directories
@@ -1405,6 +1429,14 @@ function hasActiveCrdownload(dirs = null) {
   return false;
 }
 
+// Chrome silently drops a page's second automatic download until it sees user input, while Flow
+// still reports success. A bare Shift press is input with no effect on the UI.
+async function grantDownloadGesture(cdp) {
+  for (const type of ['rawKeyDown', 'keyUp']) {
+    await cdp.send('Input.dispatchKeyEvent', { type, key: 'Shift', code: 'ShiftLeft', windowsVirtualKeyCode: 16 }).catch(() => {});
+  }
+}
+
 // 6a. Direct 720p download (prefers Flow native menu more_vert -> Tải xuống -> 720p + ffprobe validation)
 async function downloadLatestDirect(targetFile, options = {}) {
   const dir = path.dirname(targetFile);
@@ -1415,6 +1447,7 @@ async function downloadLatestDirect(targetFile, options = {}) {
   const beforeSnap = snapshotMp4sInDirs(downloadDirs);
 
   try {
+    await grantDownloadGesture(cdp);
     // 1. Prefer Flow's native menu download (more_vert / Tuỳ chọn khác -> hover/click Tải xuống -> click 720p)
     const openMenuRes = await cdp.evaluate(`(async () => {
       const tile = document.querySelector('flow-video-tile');
@@ -1625,41 +1658,51 @@ function classifyUpscaleToast(text) {
   return { choice: 'neutral', confidence: 0.8 };
 }
 
+// Opens the first video tile's more_vert menu and picks Download -> 1080p. The tile also has its own
+// one-click Download button, which saves the 720p original, so it is deliberately not used.
+const CLICK_1080P_DOWNLOAD_JS = `(async () => {
+  const tile = document.querySelector('flow-video-tile');
+  if (!tile) return { error: 'Không tìm thấy thẻ video Flow' };
+  const moreBtn = Array.from(tile.querySelectorAll('button')).find(b => ['Tuỳ chọn khác', 'Tùy chọn khác', 'More options'].includes(b.getAttribute('aria-label')) || (b.innerText || '').includes('more_vert'));
+  if (!moreBtn) return { error: 'Không tìm thấy nút more_vert trên thẻ video' };
+  moreBtn.click();
+  await new Promise(r => setTimeout(r, 600));
+
+  const menuItems = Array.from(document.querySelectorAll('.cdk-overlay-pane button, [role="menuitem"]'));
+  const dlBtn = menuItems.find(i => (i.innerText || '').includes('Tải xuống') || (i.innerText || '').includes('Download'));
+  if (!dlBtn) return { error: 'Không tìm thấy nút Tải xuống trong menu' };
+  dlBtn.click();
+  await new Promise(r => setTimeout(r, 600));
+
+  const subItems = Array.from(document.querySelectorAll('.cdk-overlay-pane button, [role="menuitem"]'));
+  const b1080 = subItems.find(b => (b.innerText || '').includes('1080p'));
+  if (!b1080) return { error: 'Không tìm thấy mục 1080p trong menu tải xuống' };
+
+  b1080.click();
+  return { ok: true, text: b1080.innerText };
+})()`;
+
 // 6b. Cloud AI Super-Resolution (1080p Full HD upscale & download)
 async function downloadCloud1080p(targetFile, timeoutSec = 240, options = {}) {
   const dir = path.dirname(targetFile);
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
 
-  const beforeFile = getLatestMp4InDownloads();
-  const beforeMtime = beforeFile ? beforeFile.mtime : 0;
+  const downloadDirs = getCandidateDownloadDirs(options.downloadDirs);
+  const beforeSnap = snapshotMp4sInDirs(downloadDirs);
+  const retriggerMs = options.retriggerMs !== undefined ? options.retriggerMs : 60000;
+  const pollIntervalMs = options.pollIntervalMs !== undefined ? options.pollIntervalMs : 10000;
 
   console.log('    [-] Kích hoạt Cloud 1080p Super-Resolution trên Google Flow...');
   const cdp = await getFlowClient(options.cdp);
 
   try {
     // 2. Click Tải xuống -> 1080p
-    const triggerRes = await cdp.evaluate(`(async () => {
-      const tile = document.querySelector('flow-video-tile');
-      if (!tile) return { error: 'Không tìm thấy thẻ video Flow' };
-
-      const moreBtn = Array.from(tile.querySelectorAll('button')).find(b => b.getAttribute('aria-label') === 'Tuỳ chọn khác' || (b.innerText || '').includes('more_vert'));
-      if (!moreBtn) return { error: 'Không tìm thấy nút more_vert trên thẻ video' };
-      moreBtn.click();
-      await new Promise(r => setTimeout(r, 600));
-
-      const menuItems = Array.from(document.querySelectorAll('.cdk-overlay-pane button, [role="menuitem"]'));
-      const dlBtn = menuItems.find(i => (i.innerText || '').includes('Tải xuống'));
-      if (!dlBtn) return { error: 'Không tìm thấy nút Tải xuống trong menu' };
-      dlBtn.click();
-      await new Promise(r => setTimeout(r, 600));
-
-      const subItems = Array.from(document.querySelectorAll('.cdk-overlay-pane button, [role="menuitem"]'));
-      const b1080 = subItems.find(b => (b.innerText || '').includes('1080p'));
-      if (!b1080) return { error: 'Không tìm thấy mục 1080p trong menu tải xuống' };
-
-      b1080.click();
-      return { ok: true, text: b1080.innerText };
-    })()`);
+    const click1080p = async () => {
+      await grantDownloadGesture(cdp);
+      return await cdp.evaluate(CLICK_1080P_DOWNLOAD_JS);
+    };
+    const triggerRes = await click1080p();
+    let lastTrigger = Date.now();
 
     if (triggerRes && triggerRes.error) {
       throw new Error(triggerRes.error);
@@ -1689,37 +1732,20 @@ async function downloadCloud1080p(targetFile, timeoutSec = 240, options = {}) {
     process.stdout.write('    [-] Đang chờ Google Cloud hoàn thành 1080p: ');
 
     while ((Date.now() - startWait) < timeoutSec * 1000) {
-      await sleep(10000);
+      await sleep(pollIntervalMs);
 
-      const current = getLatestMp4InDownloads();
-      if (current && current.mtime > beforeMtime + 500 && !hasActiveCrdownload()) {
+      const current = findNewFullHdMp4(beforeSnap, downloadDirs);
+      if (current && !hasActiveCrdownload(downloadDirs)) {
         downloadedFile = current;
         process.stdout.write(' ✓ XONG!\n');
         break;
       }
 
-      // Re-trigger 1080p click
-      const pollRes = await cdp.evaluate(`(async () => {
-        const tile = document.querySelector('flow-video-tile');
-        if (!tile) return null;
-        const moreBtn = Array.from(tile.querySelectorAll('button')).find(b => b.getAttribute('aria-label') === 'Tuỳ chọn khác' || (b.innerText || '').includes('more_vert'));
-        let dlBtn = Array.from(tile.querySelectorAll('button')).find(b => b.getAttribute('aria-label') === 'Tải xuống');
-        if (!dlBtn && moreBtn) {
-          moreBtn.click();
-          await new Promise(r => setTimeout(r, 600));
-          const menuItems = Array.from(document.querySelectorAll('.cdk-overlay-pane button, [role="menuitem"]'));
-          dlBtn = menuItems.find(i => (i.innerText || '').includes('Tải xuống'));
-        }
-        if (!dlBtn) return null;
-        dlBtn.click();
-        await new Promise(r => setTimeout(r, 600));
-
-        const items = Array.from(document.querySelectorAll('.cdk-overlay-pane button, [role="menuitem"]'));
-        const b1080 = items.find(b => b.innerText && b.innerText.includes('1080p'));
-        if (!b1080) return null;
-        b1080.click();
-        return { ok: true };
-      })()`);
+      // The first click downloads by itself once upscaling ends; re-clicking early only duplicates it
+      if (Date.now() - lastTrigger >= retriggerMs) {
+        await click1080p();
+        lastTrigger = Date.now();
+      }
 
       await sleep(500);
       const pollToast = await cdp.evaluate(`(() => {
@@ -1743,8 +1769,8 @@ async function downloadCloud1080p(targetFile, timeoutSec = 240, options = {}) {
       }
 
       await sleep(2000);
-      const afterPoll = getLatestMp4InDownloads();
-      if (afterPoll && afterPoll.mtime > beforeMtime + 500 && !hasActiveCrdownload()) {
+      const afterPoll = findNewFullHdMp4(beforeSnap, downloadDirs);
+      if (afterPoll && !hasActiveCrdownload(downloadDirs)) {
         downloadedFile = afterPoll;
         process.stdout.write(' ✓ XONG!\n');
         break;
@@ -1756,7 +1782,7 @@ async function downloadCloud1080p(targetFile, timeoutSec = 240, options = {}) {
       throw new Error(`Timeout ${timeoutSec}s khi chờ Google Cloud upscale 1080p`);
     }
 
-    while (hasActiveCrdownload()) {
+    while (hasActiveCrdownload(downloadDirs)) {
       await sleep(1000);
     }
 
@@ -1871,7 +1897,7 @@ async function listExistingProjectCharacters(options = {}) {
         'button[aria-label="Thêm thành phần vào ô nhập câu lệnh"], button[aria-label="Add ingredient to prompt"], button[aria-label="Add ingredients to prompt"], button.add-menu-trigger'
       );
       if (!addBtn) return [];
-      addBtn.click();
+      if (!String(addBtn.className || '').includes('add-menu-trigger-active')) addBtn.click();
       await new Promise(r => setTimeout(r, 700));
 
       const opts = Array.from(document.querySelectorAll('.cdk-overlay-pane [role="option"]'));
@@ -2100,6 +2126,7 @@ async function createCharacterAssets(sb, options = {}) {
     if (flowProjectUrl) {
       await openFlowProject(flowProjectUrl, { cdp });
     }
+    await disableNewAgentExperience(cdp);
 
     const currentUrl = await cdp.evaluate('location.href').catch(() => '');
     const charRouteUrl = buildCharacterRouteUrl(flowProjectUrl, currentUrl);
@@ -2331,13 +2358,92 @@ async function getFlowCredits(cdpOrOptions = null) {
   }
 }
 
+// The "new Flow Agent" experience (full-screen chat) has no duration / sub-mode / resolution
+// controls and routes every prompt through a chat model, so automation needs the manual editor.
+const NEW_AGENT_UI_SELECTOR = 'flow-creative-agent-prompt-box, flow-agent-centric-nav-rail, button.agent-settings-button';
+
+async function isNewAgentUi(cdp) {
+  const state = await cdp.evaluate(`document.querySelector(${JSON.stringify(NEW_AGENT_UI_SELECTOR)}) ? 'new_agent_ui' : 'manual_editor'`);
+  return state === 'new_agent_ui';
+}
+
+/**
+ * Turn off Flow's "Use new Flow Agent" preference (Settings > General) when the agent UI is
+ * showing, so the manual editor with deterministic generation settings comes back.
+ * Returns false when the manual editor is already active.
+ */
+async function disableNewAgentExperience(cdp, { timeoutMs = 15000, stepMs = 500 } = {}) {
+  if (!(await isNewAgentUi(cdp))) return false;
+  console.log('    [-] [Flow Preflight] Giao diện "Flow Agent mới" đang bật, chuyển về trình chỉnh sửa thủ công...');
+
+  const deadline = Date.now() + timeoutMs;
+  let step = '';
+  while (Date.now() < deadline && step !== 'toggled_off') {
+    step = await cdp.evaluate(`(() => {
+      const skipTour = Array.from(document.querySelectorAll('button.walkthrough-action-button'))
+        .find((b) => /^(bỏ qua|skip)$/i.test((b.innerText || '').trim()));
+      if (skipTour) {
+        skipTour.click();
+        return 'skipped_walkthrough';
+      }
+      const dialog = document.querySelector('flow-settings-dialog');
+      if (!dialog) {
+        const footer = document.querySelector('flow-agent-centric-rail-footer');
+        const openBtn = footer && Array.from(footer.querySelectorAll('button')).find((b) => {
+          const aria = b.getAttribute('aria-label') || '';
+          return aria === 'Cài đặt' || aria === 'Settings' || (b.innerText || '').includes('settings_2');
+        });
+        if (!openBtn) return 'no_settings_button';
+        openBtn.click();
+        return 'opened_settings';
+      }
+      const toggle = dialog.querySelector('button[role="switch"][name="new-agent-experience"]');
+      if (!toggle) {
+        const generalTab = dialog.querySelector('.settings-nav-item');
+        if (generalTab) generalTab.click();
+        return 'opened_general_tab';
+      }
+      if (toggle.getAttribute('aria-checked') === 'true') toggle.click();
+      return 'toggled_off';
+    })()`);
+    await sleep(stepMs);
+  }
+
+  await cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', windowsVirtualKeyCode: 27, text: '' }).catch(() => {});
+  await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', windowsVirtualKeyCode: 27, text: '' }).catch(() => {});
+
+  while (step === 'toggled_off') {
+    await sleep(stepMs);
+    if (!(await isNewAgentUi(cdp))) {
+      cdp._verifiedFlowSettings = null;
+      return true;
+    }
+    if (Date.now() >= deadline) break;
+  }
+  throw new Error('[Flow Preflight Error] Không tắt được giao diện "Flow Agent mới". Hãy tắt "Use new Flow Agent" / "Sử dụng Tác nhân Flow mới" trong Settings > General của Google Flow rồi chạy lại.');
+}
+
+// The manual editor still has an in-prompt-box agent switch; agent mode must stay off.
+async function ensureAgentModeOff(cdp) {
+  const state = await cdp.evaluate(`(() => {
+    const host = document.querySelector('flow-agent-mode-switch');
+    const toggle = host && host.querySelector('button[aria-pressed="true"]');
+    if (!toggle) return 'off';
+    toggle.click();
+    return 'turned_off';
+  })()`);
+  if (state === 'turned_off') await sleep(400);
+}
+
 /**
  * Ensure Google Flow is inside an open project editor with a visible settings trigger button.
  * On the new Flow home page (`/`), `<flow-home-page>` renders a hidden `.settings-trigger-button`;
  * this verifies visibility and route before treating the editor as open, and clicks
  * `button.projects-grid-new-project-button` (or bilingual fallback) when on the home page.
+ * New projects may open in the full-screen agent UI, which is switched back to the manual editor.
  */
 async function ensureFlowProjectEditorReady(cdp, { pollTimeoutMs = 10000, pollIntervalMs = 500 } = {}) {
+  await disableNewAgentExperience(cdp);
   const triggerState = await cdp.evaluate(`(() => {
     ${FIND_VISIBLE_SETTINGS_TRIGGER_FN}
     const loc = typeof location !== 'undefined' && location ? location : null;
@@ -2357,13 +2463,19 @@ async function ensureFlowProjectEditorReady(cdp, { pollTimeoutMs = 10000, pollIn
     return false;
   })()`);
 
-  if (triggerState === 'ready') return true;
+  if (triggerState === 'ready') {
+    await ensureAgentModeOff(cdp);
+    return true;
+  }
   if (triggerState === 'clicked_create') {
     cdp._verifiedFlowSettings = null;
     const stepMs = Math.max(50, Math.min(pollIntervalMs, 500));
-    const deadline = Date.now() + Math.max(stepMs, pollTimeoutMs);
+    let deadline = Date.now() + Math.max(stepMs, pollTimeoutMs);
     while (Date.now() < deadline) {
       await sleep(stepMs);
+      if (await disableNewAgentExperience(cdp)) {
+        deadline = Date.now() + Math.max(stepMs, pollTimeoutMs);
+      }
       const ready = await cdp.evaluate(`(() => {
         ${FIND_VISIBLE_SETTINGS_TRIGGER_FN}
         const loc = typeof location !== 'undefined' && location ? location : null;
@@ -2373,12 +2485,21 @@ async function ensureFlowProjectEditorReady(cdp, { pollTimeoutMs = 10000, pollIn
       })()`).catch(() => false);
       if (ready) {
         await sleep(300);
+        await ensureAgentModeOff(cdp);
         return true;
       }
     }
     throw new Error('[Flow Preflight Error] Đã bấm "Dự án mới" nhưng settings trigger button chưa hiển thị trên giao diện Flow.');
   }
   throw new Error('[Flow Preflight Error] Không tìm thấy settings trigger button trên giao diện Flow (DOM rỗng hoặc chưa tải xong).');
+}
+
+// Pure helper: Material icon token the settings trigger shows for an aspect ratio. Only tokens that
+// identify one ratio are mapped: several ratios share crop_portrait / crop_landscape, so those keep
+// the literal token, never match, and are always re-selected.
+function ratioTriggerToken(ratio) {
+  const value = String(ratio || '16:9');
+  return value === '1:1' ? 'crop_square' : `crop_${value.replace(':', '_')}`;
 }
 
 // 7. Ensure Flow Settings (Generic data-driven Image & Video preflight using catalog.js)
@@ -2421,7 +2542,7 @@ async function ensureFlowSettings({
   const effectiveModel = effectiveSpec.displayName;
   const cdp = await getFlowClient(existingCdp);
   const settingsKey = `image:${ratio}:${effectiveSpec.id}`;
-  const ratioToken = `crop_${String(ratio || '16:9').replace(':', '_')}`;
+  const ratioToken = ratioTriggerToken(ratio);
   try {
     await ensureFlowProjectEditorReady(cdp);
 
@@ -2744,6 +2865,16 @@ async function ensureVideoSettings({
   }
 }
 
+/**
+ * Pure helper: Flow tiles render a resized preview (`/asb/<id>=s1600-rw`, WebP). Ask the same
+ * asset for its original size with `=s0`; any other URL is returned unchanged.
+ */
+function toOriginalFlowImageUrl(src) {
+  const url = String(src || '');
+  if (!/^https:\/\/flow\.google\.com\/asb\/[^?#]+=[^=/?#]*$/i.test(url)) return url;
+  return `${url.slice(0, url.lastIndexOf('='))}=s0`;
+}
+
 // 8. Generate image via Google Flow (default: Nano Banana 3) with in-browser Base64 fetch & Zero-Dupe Guard
 async function generateImage({
   prompt,
@@ -2935,7 +3066,7 @@ async function generateImage({
             r.readAsDataURL(blob);
           });
         } catch { return null; }
-      })(${JSON.stringify(freshUrl)})`);
+      })(${JSON.stringify(toOriginalFlowImageUrl(freshUrl))})`);
 
       if (!b64 || b64.length < 5000) {
         b64 = null;
@@ -3152,6 +3283,11 @@ function classifyFlowShotError(message) {
 module.exports = {
   detectInsufficientCredits,
   classifyFlowShotError,
+  disableNewAgentExperience,
+  ensureAgentModeOff,
+  ratioTriggerToken,
+  toOriginalFlowImageUrl,
+  isFullHdProbe,
   normalizeIngredientLabel,
   stripMaterialIconPrefix,
   resolveEffectiveFlowMode,

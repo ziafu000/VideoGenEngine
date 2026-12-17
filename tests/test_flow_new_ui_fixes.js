@@ -1,4 +1,8 @@
 const assert = require('assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const { execFileSync } = require('child_process');
 const vm = require('vm');
 const flow = require('../engine/flow');
 
@@ -547,6 +551,227 @@ class FakeNewFlowDomCdp {
   }
 }
 
+// Agent-first Flow UI (full-screen chat) layered over the manual editor fake
+class FakeAgentUiCdp extends FakeNewFlowDomCdp {
+  constructor(state = {}) {
+    super(state);
+    Object.assign(this.state, {
+      agentUi: state.agentUi !== false,
+      agentUiAfterCreate: Boolean(state.agentUiAfterCreate),
+      walkthrough: Boolean(state.walkthrough),
+      settingsDialog: false,
+      settingsTab: state.settingsTab || 'general',
+      hasAgentToggle: state.hasAgentToggle !== false,
+      agentToggleClicks: 0,
+      agentModePressed: Boolean(state.agentModePressed)
+    });
+  }
+
+  async send(method, params = {}) {
+    const escape = method === 'Input.dispatchKeyEvent' && params.type === 'rawKeyDown' && params.windowsVirtualKeyCode === 27;
+    if (escape && this.state.settingsDialog) {
+      this.state.settingsDialog = false;
+      return {};
+    }
+    return super.send(method, params);
+  }
+
+  buildDocument() {
+    const st = this.state;
+    if (st.agentUiAfterCreate && st.createdProjectClicks > 0) {
+      st.agentUiAfterCreate = false;
+      st.agentUi = true;
+    }
+    if (!st.agentUi) {
+      const root = super.buildDocument();
+      const host = new FakeElement('FLOW-AGENT-MODE-SWITCH');
+      host.appendChild(new FakeElement('BUTTON', {
+        classes: ['switch'],
+        attrs: { 'aria-pressed': String(st.agentModePressed) },
+        onClick: () => { st.agentModePressed = !st.agentModePressed; }
+      }));
+      root.appendChild(host);
+      return root;
+    }
+
+    const root = new FakeElement('BODY');
+    if (st.walkthrough) {
+      for (const label of ['Tiếp theo', 'Bỏ qua']) {
+        root.appendChild(new FakeElement('BUTTON', {
+          classes: ['walkthrough-action-button'],
+          innerText: label,
+          onClick: () => { if (label === 'Bỏ qua') st.walkthrough = false; }
+        }));
+      }
+    }
+    root.appendChild(new FakeElement('FLOW-CREATIVE-AGENT-PROMPT-BOX'));
+    // The agent UI keeps a hidden settings trigger in the DOM
+    root.appendChild(new FakeElement('BUTTON', { classes: ['settings-trigger-button'], hidden: true }));
+    const footer = new FakeElement('FLOW-AGENT-CENTRIC-RAIL-FOOTER');
+    footer.appendChild(new FakeElement('BUTTON', {
+      attrs: { 'aria-label': 'Cài đặt' },
+      innerText: 'settings_2',
+      onClick: () => { st.settingsDialog = true; }
+    }));
+    root.appendChild(footer);
+
+    if (st.settingsDialog) {
+      const dialog = new FakeElement('FLOW-SETTINGS-DIALOG');
+      dialog.appendChild(new FakeElement('BUTTON', {
+        classes: ['settings-nav-item'],
+        innerText: 'design_services Chung',
+        onClick: () => { st.settingsTab = 'general'; }
+      }));
+      if (st.settingsTab === 'general' && st.hasAgentToggle) {
+        dialog.appendChild(new FakeElement('BUTTON', {
+          attrs: { role: 'switch', name: 'new-agent-experience', 'aria-checked': 'true' },
+          onClick: () => {
+            st.agentToggleClicks++;
+            st.agentUi = false;
+          }
+        }));
+      }
+      root.appendChild(dialog);
+    }
+    return root;
+  }
+}
+
+function makeSizedVideo(file, size) {
+  execFileSync('ffmpeg', ['-v', 'error', '-y', '-f', 'lavfi', '-i', `testsrc2=s=${size}:r=24:d=1`,
+    '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-b:v', '4M', '-minrate', '4M', '-bufsize', '4M', '-x264-params', 'nal-hrd=cbr', file]);
+}
+
+async function runAgentUiTests() {
+  console.log('Test 6: agent-first UI is switched back to the manual editor...');
+
+  const manual = new FakeAgentUiCdp({ agentUi: false });
+  assert.strictEqual(await flow.disableNewAgentExperience(manual, { stepMs: 1 }), false, 'Manual editor must be left alone');
+  assert.strictEqual(manual.state.agentToggleClicks, 0);
+
+  const agent = new FakeAgentUiCdp({ walkthrough: true, settingsTab: 'agent' });
+  agent._verifiedFlowSettings = 'stale';
+  assert.strictEqual(await flow.disableNewAgentExperience(agent, { stepMs: 1 }), true);
+  assert.strictEqual(agent.state.walkthrough, false, 'Tour must be skipped');
+  assert.strictEqual(agent.state.agentToggleClicks, 1, 'Toggle must be clicked exactly once');
+  assert.strictEqual(agent.state.settingsDialog, false, 'Settings dialog must be closed');
+  assert.strictEqual(agent._verifiedFlowSettings, null);
+
+  await assert.rejects(
+    () => flow.disableNewAgentExperience(new FakeAgentUiCdp({ hasAgentToggle: false }), { timeoutMs: 40, stepMs: 5 }),
+    /\[Flow Preflight Error\].*Use new Flow Agent/
+  );
+
+  // A new project that opens in the agent UI still ends up configured in the manual editor
+  const created = new FakeAgentUiCdp({
+    agentUi: false, agentUiAfterCreate: true, onHomePage: true, pathname: '/',
+    mode: 'video', outputCount: 'x2', activeModelDisplay: 'Veo 3.1 - Lite'
+  });
+  await flow.ensureFlowSettings({ mode: 'image', ratio: '16:9', model: 'Nano Banana 3', cdp: created });
+  assert.strictEqual(created.state.agentToggleClicks, 1);
+  assert.strictEqual(created.state.mode, 'image');
+  assert.strictEqual(created.state.outputCount, 'x1');
+
+  const pressed = new FakeAgentUiCdp({ agentUi: false, agentModePressed: true });
+  await flow.ensureVideoSettings({ model: 'veo-3.1-lite', ratio: '16:9', clipDuration: 8, cdp: pressed });
+  assert.strictEqual(pressed.state.agentModePressed, false, 'In-editor agent switch must be turned off');
+  console.log('  [PASS] agent UI disable, new-project recovery & agent switch verified.\n');
+
+  console.log('Test 7: upload consent, original image URL & ratio tokens...');
+  let cancelClicks = 0;
+  let agreeClicks = 0;
+  const consentDoc = () => {
+    const root = new FakeElement('BODY');
+    root.appendChild(new FakeElement('BUTTON', { classes: ['add-menu-trigger'] }));
+    const dialog = new FakeElement('FLOW-UPLOAD-CONSENT-DIALOG');
+    dialog.appendChild(new FakeElement('BUTTON', { innerText: 'Huỷ', onClick: () => { cancelClicks++; } }));
+    dialog.appendChild(new FakeElement('BUTTON', { innerText: 'Tôi đồng ý, không hiện lại', onClick: () => { agreeClicks++; } }));
+    dialog.appendChild(new FakeElement('BUTTON', { innerText: 'Tôi đồng ý', onClick: () => { agreeClicks++; } }));
+    root.appendChild(dialog);
+    return root;
+  };
+  const consentCdp = new FakeNewFlowDomCdp();
+  consentCdp.buildDocument = consentDoc;
+  consentCdp.send = async (method) => {
+    if (method === 'DOM.getDocument') return { root: { nodeId: 1 } };
+    if (method === 'DOM.querySelector') return { nodeId: 2 };
+    return {};
+  };
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vg-flow-agent-'));
+  try {
+    const clip = path.join(tmp, 'ref.mp4');
+    makeSizedVideo(clip, '320x240');
+    await assert.rejects(
+      () => flow.uploadMediaIngredient(clip, { type: 'video', cdp: consentCdp, timeoutSec: 2, pollIntervalMs: 10 }),
+      /\[Flow Preflight Error\].*I agree, don't show again/
+    );
+    assert.strictEqual(cancelClicks, 1, 'Consent dialog must be cancelled');
+    assert.strictEqual(agreeClicks, 0, 'The engine must never accept the attestation itself');
+
+    const preview = 'https://flow.google.com/asb/AbC-123_x=s1600-rw';
+    assert.strictEqual(flow.toOriginalFlowImageUrl(preview), 'https://flow.google.com/asb/AbC-123_x=s0');
+    for (const untouched of ['https://flow-content.google/image/a?sig=b=c', 'https://flow.google.com/asb/noSuffix', 'https://evil.example/asb/x=s512']) {
+      assert.strictEqual(flow.toOriginalFlowImageUrl(untouched), untouched);
+    }
+    assert.strictEqual(flow.ratioTriggerToken('1:1'), 'crop_square');
+    assert.strictEqual(flow.ratioTriggerToken('9:16'), 'crop_9_16');
+    assert.strictEqual(flow.ratioTriggerToken('3:4'), 'crop_3_4', 'Ambiguous icons must never short-circuit preflight');
+    console.log('  [PASS] consent guard, image URL rewrite & ratio tokens verified.\n');
+
+    console.log('Test 8: 1080p download ignores the 720p original and uses the more_vert menu...');
+    const downloads = path.join(tmp, 'downloads');
+    fs.mkdirSync(downloads);
+    const small = path.join(tmp, 'small.mp4');
+    const full = path.join(tmp, 'full.mp4');
+    makeSizedVideo(small, '1280x720');
+    makeSizedVideo(full, '1920x1080');
+    assert.strictEqual(flow.isFullHdProbe({ valid: true, width: 1080, height: 1920 }), true);
+    assert.strictEqual(flow.isFullHdProbe({ valid: true, width: 1280, height: 720 }), false);
+
+    let directClicks = 0;
+    const keys = [];
+    const dlCdp = new FakeNewFlowDomCdp();
+    dlCdp.send = async (method, params = {}) => {
+      if (method === 'Input.dispatchKeyEvent' && params.type === 'rawKeyDown') keys.push(params.windowsVirtualKeyCode);
+      return {};
+    };
+    const download1080p = () => {
+      assert.strictEqual(keys[0], 16, 'A Shift press must precede the automatic download');
+      fs.copyFileSync(full, path.join(downloads, 'clip_1080p.mp4'));
+      fs.copyFileSync(small, path.join(downloads, 'clip.mp4'));
+      const later = new Date(Date.now() + 5000);
+      fs.utimesSync(path.join(downloads, 'clip.mp4'), later, later);
+    };
+    // Menus open inside a single page script, so this DOM has to mutate live
+    dlCdp.buildDocument = () => {
+      const root = new FakeElement('BODY');
+      const pane = root.appendChild(new FakeElement('DIV', { classes: ['cdk-overlay-pane'] }));
+      const tile = root.appendChild(new FakeElement('FLOW-VIDEO-TILE'));
+      tile.appendChild(new FakeElement('BUTTON', { attrs: { 'aria-label': 'Tải xuống' }, innerText: 'download', onClick: () => { directClicks++; } }));
+      tile.appendChild(new FakeElement('BUTTON', {
+        attrs: { 'aria-label': 'Tuỳ chọn khác' },
+        innerText: 'more_vert',
+        onClick: () => {
+          pane.appendChild(new FakeElement('BUTTON', {
+            innerText: 'download Tải xuống',
+            onClick: () => {
+              pane.appendChild(new FakeElement('BUTTON', { innerText: '1080p Đã tăng độ phân giải', onClick: download1080p }));
+            }
+          }));
+        }
+      }));
+      return root;
+    };
+    const out = path.join(tmp, 'out.mp4');
+    await flow.downloadCloud1080p(out, 5, { cdp: dlCdp, downloadDirs: [downloads], pollIntervalMs: 10 });
+    assert.strictEqual(flow.verifyVideoFileWithFfprobe(out).height, 1080);
+    assert.strictEqual(directClicks, 0, 'The tile Download button saves 720p and must not be used');
+    console.log('  [PASS] 1080p download path verified.\n');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
 (async () => {
   // =========================================================================
   // Test 1: Material icon ligature handling in matchIngredientTabLabel & switchIngredientTab
@@ -875,6 +1100,8 @@ class FakeNewFlowDomCdp {
   assert.strictEqual(imgX2Cdp.state.popoverOpenedCount, opensAfterX1, 'Once x1 + model + ratio match, subsequent image preflight must skip popover');
 
   console.log('  [PASS] flow-credit-banner, parseFlowCredits, getFlowCredits(cdp) & image mode x1 verified.\n');
+
+  await runAgentUiTests();
 
   console.log('=== ALL GOOGLE FLOW NEW-UI DOM FIXES TESTS PASSED ===');
 })().catch(err => {
