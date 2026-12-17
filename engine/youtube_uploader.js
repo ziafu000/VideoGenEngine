@@ -20,6 +20,11 @@ const jev = require('./jev');
 const PROXY_BASE = config.CDP_URL;
 const STUDIO_URL = 'https://studio.youtube.com';
 
+const POLL_INTERVAL_MS = 2000;
+const UPLOAD_TIMEOUT_MS = 15 * 60 * 1000;
+const CHECKS_TIMEOUT_MS = 15 * 60 * 1000;
+const CONFIRM_ATTEMPTS = 60; // one per second
+
 function fetchJson(url) {
   return new Promise((resolve, reject) => {
     http.get(url, (res) => {
@@ -175,12 +180,87 @@ async function cmdStatus() {
   }
 }
 
+// Lightweight frame nudge: a backgrounded Chrome window may draw no frames, so Studio
+// never renders its next state. The screenshot is discarded, nothing is written to disk.
+async function nudgeFrame(client) {
+  await client.send('Page.captureScreenshot', { format: 'jpeg', quality: 10 }, 4000).catch(() => {});
+}
+
+/**
+ * Block until the video bytes are fully uploaded and Studio's checks report no issues.
+ * Throws (so that Save/Schedule is never clicked) on an issue, a quota error or a timeout.
+ */
+async function waitForUploadAndChecks(client, options = {}) {
+  const sleepFn = options.sleepFn || sleep;
+  const phase = (timeoutMs) => ({ attempts: Math.ceil(timeoutMs / POLL_INTERVAL_MS), deadline: Date.now() + timeoutMs });
+  let budget = phase(options.uploadTimeoutMs || UPLOAD_TIMEOUT_MS);
+  let uploaded = false;
+  let cleanReads = 0;
+  let last = '';
+
+  for (let i = 0; i < budget.attempts && Date.now() < budget.deadline; i++) {
+    const state = await client.eval(buildUploadStateEval()).catch(() => null);
+    if (state) {
+      last = [state.footer, ...(state.panels || [])].map(flattenText).filter(Boolean).join(' | ').slice(0, 300);
+      if (state.quotaExceeded) {
+        throw new Error('Daily upload limit reached on YouTube Studio');
+      }
+      if (!uploaded && isUploadComplete(state)) {
+        uploaded = true;
+        console.error(`    [✓] Upload complete: ${last}`);
+        if (options.onUploadComplete) options.onUploadComplete();
+        budget = phase(options.checksTimeoutMs || CHECKS_TIMEOUT_MS);
+        i = -1;
+      }
+      if (uploaded) {
+        const checks = classifyChecks(state);
+        if (checks === 'issue') {
+          throw new Error(`YouTube checks reported an issue; Save/Schedule NOT clicked, draft preserved: ${last}`);
+        }
+        // Two consecutive clean reads guard against a half-rendered status line.
+        cleanReads = checks === 'clean' ? cleanReads + 1 : 0;
+        if (cleanReads >= 2) {
+          console.error('    [✓] YouTube checks complete, no issues found.');
+          return;
+        }
+      }
+    } else {
+      cleanReads = 0;
+    }
+    if (i % 5 === 4) {
+      console.error(`    [-] Tiến độ: ${last}...`);
+      await nudgeFrame(client);
+    }
+    await sleepFn(POLL_INTERVAL_MS);
+  }
+
+  throw new Error(`Timed out waiting for ${uploaded ? 'YouTube checks to complete' : 'the video upload to complete'}; Save/Schedule NOT clicked, draft preserved. Last status: ${last}`);
+}
+
 async function cmdUpload(args) {
-  const videoFile = args.video;
-  if (!videoFile || !fs.existsSync(videoFile)) {
-    console.error(JSON.stringify({ ok: false, error: `Video file not found: ${videoFile}` }));
+  if (!args.video || !fs.existsSync(args.video)) {
+    console.error(JSON.stringify({ ok: false, error: `Video file not found: ${args.video}` }));
     process.exit(1);
   }
+
+  try {
+    const result = await runUpload(args);
+    console.log(JSON.stringify(result, null, 2));
+    console.error(`\n✓ ĐÃ UPLOAD / LÊN LỊCH THÀNH CÔNG LÊN YOUTUBE!`);
+    console.error(`  -> Link: ${result.video_url}`);
+    console.error(`  -> Chế độ: ${result.visibility}\n`);
+  } catch (err) {
+    console.error(JSON.stringify({ success: false, error: err.message, screenshot: err.screenshot }, null, 2));
+    process.exit(1);
+  }
+}
+
+async function runUpload(args, deps = {}) {
+  const openTab = deps.openTab || getStudioTab;
+  const createClient = deps.createClient || ((wsUrl) => new CDPClient(wsUrl));
+  const pause = deps.sleep || sleep;
+  const stageUpload = deps.stageUpload || config.stageUploadFile;
+  const videoFile = args.video;
 
   const title = args.title || path.basename(videoFile, path.extname(videoFile));
   const description = args.description || '';
@@ -188,20 +268,26 @@ async function cmdUpload(args) {
   const visibility = schedData ? 'scheduled' : ((args.visibility || 'unlisted').toLowerCase());
   const thumbnail = args.thumbnail && fs.existsSync(args.thumbnail) ? args.thumbnail : null;
 
-  const winVideoPath = config.toWinUploadPath ? config.toWinUploadPath(videoFile) : config.toWinPath(videoFile);
   const winThumbPath = thumbnail ? (config.toWinUploadPath ? config.toWinUploadPath(thumbnail) : config.toWinPath(thumbnail)) : null;
   const channel = args.channel || null;
 
   console.error(`[-] Chuẩn bị upload video lên YouTube Studio...`);
-  console.error(`  - Video: ${videoFile} (Windows: ${winVideoPath})`);
+  console.error(`  - Video: ${videoFile}`);
   console.error(`  - Tiêu đề: ${title}`);
   console.error(`  - Chế độ: ${schedData ? `LÊN LỊCH (${schedData.formattedDate} lúc ${schedData.time})` : visibility.toUpperCase()}`);
 
-  const studioTab = await getStudioTab(channel);
-  let client = new CDPClient(studioTab.webSocketDebuggerUrl);
+  const studioTab = await openTab(channel);
+  let client = createClient(studioTab.webSocketDebuggerUrl);
   await client.ready;
 
+  let staged = null;
+  let handedToChrome = false;
+  let uploadComplete = false;
+
   try {
+    staged = stageUpload(videoFile);
+    console.error(`  - Đường dẫn cho Chrome: ${staged.winPath}`);
+
     await client.send('Page.bringToFront').catch(() => {});
     await client.enableDialogHandling();
     await client.dismissModals();
@@ -226,7 +312,7 @@ async function cmdUpload(args) {
       if (targetCid && !curUrl.includes(targetCid)) {
         console.error(`[-] Điều hướng chính xác sang kênh được chỉ định: ${studioUrl}`);
         await client.send('Page.navigate', { url: studioUrl });
-        await sleep(5000);
+        await pause(5000);
         curUrl = await client.eval('window.location.href');
       }
 
@@ -265,7 +351,7 @@ async function cmdUpload(args) {
       }
     })()`);
 
-    await sleep(2500);
+    await pause(2500);
 
     // 3. Tìm phần tử input file và nạp file video qua CDP DOM.setFileInputFiles
     console.error(`[-] Đang truyền file video vào Chrome qua CDP DOM.setFileInputFiles...`);
@@ -297,7 +383,7 @@ async function cmdUpload(args) {
         break;
       }
 
-      await sleep(1000);
+      await pause(1000);
     }
 
     if (!nodeId) {
@@ -305,16 +391,17 @@ async function cmdUpload(args) {
     }
 
     await client.send('DOM.setFileInputFiles', {
-      files: [winVideoPath],
+      files: [staged.winPath],
       nodeId: nodeId
     });
+    handedToChrome = true;
 
     console.error(`✓ Đã nạp file video thành công! Chờ YouTube xử lý metadata dialog...`);
 
     // 4. Chờ metadata editor xuất hiện đầy đủ cả 2 ô Title và Description (tối đa 35s)
     let editorReady = false;
     for (let i = 0; i < 35; i++) {
-      await sleep(1000);
+      await pause(1000);
       editorReady = await client.eval(`(() => {
         const dialog = document.querySelector('ytcp-uploads-dialog') || document;
         const boxes = dialog.querySelectorAll('#textbox[contenteditable="true"], ytcp-social-suggestions-textbox #textbox');
@@ -328,7 +415,7 @@ async function cmdUpload(args) {
       throw new Error('Hộp thoại chỉnh sửa chi tiết video (Metadata editor) không xuất hiện sau khi chọn file.');
     }
 
-    await sleep(2500);
+    await pause(2500);
 
     // 4b. Lấy trước video URL xem trước từ dialog (nơi URL luôn hiện rõ ràng nhất)
     let preVideoUrl = null;
@@ -340,7 +427,7 @@ async function cmdUpload(args) {
         return linkEl && linkEl.href ? linkEl.href : null;
       })()`);
       if (preVideoUrl) break;
-      await sleep(1000);
+      await pause(1000);
     }
     if (preVideoUrl) {
       console.error(`    [✓] Đã nhận diện URL video xem trước: ${preVideoUrl}`);
@@ -400,7 +487,7 @@ async function cmdUpload(args) {
         return { actualTitle, actualDesc };
       })(${JSON.stringify(safeTitle)}, ${JSON.stringify(description)})`);
 
-      await sleep(800);
+      await pause(800);
 
       // Kiểm tra lại sau 800ms xem YouTube Upload Defaults có ghi đè lại "Original AI Video Production" không
       const verifyMeta = await client.eval(`(() => {
@@ -423,7 +510,7 @@ async function cmdUpload(args) {
         break;
       }
       console.error(`    [!] Thử lại điền Tiêu đề/Mô tả (lần ${metaAttempt + 1}/4) — desc hiện tại: "${verifyMeta.desc.slice(0, 40)}"...`);
-      await sleep(1000);
+      await pause(1000);
     }
 
     // 6. Tải thumbnail (nếu có)
@@ -447,7 +534,7 @@ async function cmdUpload(args) {
       }
     }
 
-    await sleep(1000);
+    await pause(1000);
 
     // 7. Vượt qua các bước: Bước 1 (Chi tiết) -> Bước 2 (Thành phần) -> Bước 3 (Kiểm tra) -> Bước 4 (Hiển thị)
     console.error(`[-] Điều hướng qua các bước kiểm tra (Checks) sang bước Hiển thị...`);
@@ -457,7 +544,7 @@ async function cmdUpload(args) {
         const nextBtn = dialog.querySelector('#next-button button, #next-button, ytcp-button#next-button');
         if (nextBtn) nextBtn.click();
       })()`);
-      await sleep(1500);
+      await pause(1500);
     }
 
     // 8. Chọn chế độ hiển thị hoặc Lên lịch (scope chặt trong ytcp-uploads-dialog)
@@ -486,7 +573,7 @@ async function cmdUpload(args) {
         throw new Error('Không tìm thấy nút tùy chọn Lên lịch (Schedule) trên YouTube Studio');
       }
 
-      await sleep(1500);
+      await pause(1500);
 
       // Chờ ytcp-datetime-picker xuất hiện bên trong ytcp-uploads-dialog
       let pickerFound = false;
@@ -496,7 +583,7 @@ async function cmdUpload(args) {
           return !!dialog.querySelector('ytcp-datetime-picker');
         })()`);
         if (pickerFound) break;
-        await sleep(800);
+        await pause(800);
       }
 
       if (!pickerFound) {
@@ -546,7 +633,7 @@ async function cmdUpload(args) {
       })(${schedData.year}, ${schedData.month}, ${schedData.day}, ${JSON.stringify(schedData.time)})`);
 
       console.error(`    [+] Kết quả chọn ngày giờ:`, JSON.stringify(setDateRes));
-      await sleep(1000);
+      await pause(1000);
 
     } else {
       console.error(`[-] Thiết lập chế độ hiển thị: ${visibility.toUpperCase()}...`);
@@ -558,7 +645,7 @@ async function cmdUpload(args) {
           radio.click();
         }
       })(${JSON.stringify(visibility)})`);
-      await sleep(1000);
+      await pause(1000);
     }
 
     // 9. Lấy đường link YouTube xem trước (ưu tiên preVideoUrl nếu có)
@@ -571,24 +658,12 @@ async function cmdUpload(args) {
       return m ? m[0] : null;
     })()`));
 
-    // 9b. Chờ upload bytes truyền xong lên máy chủ YouTube
-    console.error(`[-] Đang chờ máy chủ YouTube tiếp nhận toàn bộ dữ liệu video...`);
-    for (let upWait = 0; upWait < 180; upWait++) {
-      const upProgress = await client.eval(`(() => {
-        const dialog = document.querySelector('ytcp-uploads-dialog');
-        if (!dialog) return 'NO_DIALOG';
-        const p = dialog.querySelector('ytcp-video-upload-progress, .progress-label');
-        return p ? (p.innerText || '').trim() : '';
-      })()`);
-      if (upProgress && (upProgress.includes('Đã tải lên') || upProgress.includes('xử lý') || upProgress.includes('hoàn tất') || upProgress.includes('complete') || upProgress.includes('Processing') || upProgress.includes('Đã kiểm tra xong'))) {
-        console.error(`    [✓] Trạng thái: ${upProgress}`);
-        break;
-      }
-      if (upProgress && upWait % 5 === 0) {
-        console.error(`    [-] Tiến độ: ${upProgress}...`);
-      }
-      await sleep(2000);
-    }
+    // 9b. Wait for the real end of the byte upload, then for clean checks (throws otherwise)
+    console.error(`[-] Đang chờ upload hoàn tất và YouTube kiểm tra xong...`);
+    await waitForUploadAndChecks(client, {
+      sleepFn: pause,
+      onUploadComplete: () => { uploadComplete = true; }
+    });
 
     console.error(`[-] Lưu cài đặt xuất bản video...`);
     // 10. Bấm nút LƯU / XUẤT BẢN / LÊN LỊCH (#done-button trong ytcp-uploads-dialog)
@@ -603,16 +678,16 @@ async function cmdUpload(args) {
       ]);
     } catch {
       try { client.close(true); } catch {}
-      await sleep(500);
-      const freshTab = await getStudioTab();
-      client = new CDPClient(freshTab.webSocketDebuggerUrl);
+      await pause(500);
+      const freshTab = await openTab();
+      client = createClient(freshTab.webSocketDebuggerUrl);
       await client.ready;
     }
 
     // 10b. Wait briefly for ytcp-prechecks-warning-dialog if preliminary checks are still running.
     // A post-save informational notice is dismissed and counts as confirmed. Anything else fails closed:
     // never bypass preliminary checks by clicking "Publish anyway".
-    await sleep(3500);
+    await pause(3500);
     let prechecksPending = false;
     let finalUrl = videoUrl;
     let publishConfirmed = false;
@@ -630,16 +705,16 @@ async function cmdUpload(args) {
       }
     } catch {
       try { client.close(true); } catch {}
-      await sleep(500);
-      const freshTab = await getStudioTab();
-      client = new CDPClient(freshTab.webSocketDebuggerUrl);
+      await pause(500);
+      const freshTab = await openTab();
+      client = createClient(freshTab.webSocketDebuggerUrl);
       await client.ready;
     }
 
     // 11. Chờ xác nhận rằng hộp thoại ytcp-uploads-dialog đã lưu xong hoặc hiện dialog xác nhận xuất bản/lên lịch
     if (!prechecksPending && !publishConfirmed) {
-      for (let w = 0; w < 20; w++) {
-        await sleep(1000);
+      for (let w = 0; w < CONFIRM_ATTEMPTS; w++) {
+        await pause(1000);
         let checkState = { state: 'WAITING' };
         try {
           checkState = await Promise.race([
@@ -649,9 +724,9 @@ async function cmdUpload(args) {
         } catch (evalErr) {
           // Reconnect CDP client if YouTube Studio popup close froze the WebSocket
           try { client.close(true); } catch {}
-          await sleep(500);
-          const freshTab = await getStudioTab();
-          client = new CDPClient(freshTab.webSocketDebuggerUrl);
+          await pause(500);
+          const freshTab = await openTab();
+          client = createClient(freshTab.webSocketDebuggerUrl);
           await client.ready;
           continue;
         }
@@ -672,6 +747,7 @@ async function cmdUpload(args) {
           publishConfirmed = true;
           break;
         }
+        if (w % 3 === 2) await nudgeFrame(client);
       }
     }
 
@@ -685,7 +761,7 @@ async function cmdUpload(args) {
 
     if (!finalUrl) {
       // Fallback: lấy từ dòng đầu tiên trên danh sách video của Studio vừa được cập nhật
-      await sleep(2000);
+      await pause(2000);
       try {
         finalUrl = await Promise.race([
           client.eval(`((expectedTitle) => {
@@ -723,7 +799,7 @@ async function cmdUpload(args) {
       throw new Error('Không thể xác nhận video_id hoặc shareable URL từ YouTube Studio sau khi tải lên. Giao diện tải lên chưa hoàn tất hoặc bị gián đoạn!');
     }
 
-    const outputResult = {
+    return {
       success: true,
       video_id: videoId,
       video_url: finalUrl,
@@ -731,11 +807,6 @@ async function cmdUpload(args) {
       visibility: schedData ? `scheduled (${schedData.formattedDate} ${schedData.time})` : visibility,
       uploaded_at: new Date().toISOString()
     };
-
-    console.log(JSON.stringify(outputResult, null, 2));
-    console.error(`\n✓ ĐÃ UPLOAD / LÊN LỊCH THÀNH CÔNG LÊN YOUTUBE!`);
-    console.error(`  -> Link: ${finalUrl || 'Đang cập nhật'}`);
-    console.error(`  -> Chế độ: ${schedData ? `LÊN LỊCH (${schedData.formattedDate} ${schedData.time})` : visibility.toUpperCase()}\n`);
 
   } catch (err) {
     const errorDir = path.join(config.PROJECT_DIR, 'renders', 'qa_inspect');
@@ -748,8 +819,17 @@ async function cmdUpload(args) {
       await client.captureScreenshot(errorScreenshot).catch(() => {});
     }
     if (client) client.close();
-    console.error(JSON.stringify({ success: false, error: err.message, screenshot: errorScreenshot }, null, 2));
-    process.exit(1);
+    err.screenshot = errorScreenshot;
+    throw err;
+  } finally {
+    if (staged && staged.stagedPath) {
+      // Chrome reads the file lazily: deleting it mid-upload would break the preserved draft.
+      if (handedToChrome && !uploadComplete) {
+        console.error(`[!] Upload not confirmed complete; keeping staged copy: ${staged.stagedPath}`);
+      } else if (config.removeStagedUpload(staged.stagedPath, videoFile)) {
+        console.error(`[✓] Removed temporary staged copy: ${staged.stagedPath}`);
+      }
+    }
   }
 }
 
@@ -789,6 +869,95 @@ async function main() {
 const PRECHECKS_WARNING_LOG = '[YouTube] Prechecks still running — waiting/preserving draft rather than bypassing checks';
 
 const PRECHECKS_NOTICE_LOG = '[YouTube] Video saved/scheduled; YouTube is still running background checks. Review them in Studio before it goes public.';
+
+function flattenText(value) {
+  return String(value || '').normalize('NFC').replace(/\s+/g, ' ').trim();
+}
+
+const UPLOAD_PERCENT = /(?:đã tải (?:lên )?được|đã tải lên(?!\s*xong)|đang tải (?:video )?lên|uploading)[^%\d•|.;\n]{0,20}(\d{1,3})\s?%|(\d{1,3})\s?%\s*(?:uploaded|đã tải lên)/i;
+const UPLOAD_PENDING = /đang tải (?:video )?lên|(?<!finished\s+)uploading|sau khi (?:video được )?tải (?:video )?lên|(?:after|once|when)\s+(?:the\s+|your\s+)?(?:video\s+)?(?:has\s+)?(?:upload|finished uploading)/i;
+const UPLOAD_DONE = /đã tải (?:video )?lên xong|đã hoàn tất (?:quá trình )?tải (?:video )?lên|upload complete(?!s\b)|finished uploading/i;
+// Phases Studio only reports once the bytes are on its servers. A bare "xử lý" / "processing" is not one.
+const POST_UPLOAD_PHASE = /đang xử lý|đang kiểm tra|đã xử lý xong|đã kiểm tra xong|processing (?:up to|hd|sd|4k|\d)|finished processing|checking|checks? complete/i;
+
+function isUploadComplete(state) {
+  const footer = flattenText(state && state.footer);
+  const percent = footer.match(UPLOAD_PERCENT);
+  if (percent) return Number(percent[1] || percent[2]) === 100;
+  if (UPLOAD_PENDING.test(footer)) return false;
+  if (UPLOAD_DONE.test(footer) || POST_UPLOAD_PHASE.test(footer)) return true;
+  return ((state && state.panels) || []).some((raw) => {
+    const t = flattenText(raw);
+    return !UPLOAD_PENDING.test(t) && UPLOAD_DONE.test(t);
+  });
+}
+
+const NONE_SRC = '(?:không\\s+(?:phát hiện(?:\\s+thấy)?|tìm thấy)\\s+(?:bất kỳ\\s+)?vấn đề(?:\\s+nào)?|no\\s+(?:copyright\\s+)?issues?\\s+(?:were\\s+)?(?:found|detected))';
+const CHECK_SEP = '[\\s.:•—–|-]*';
+const FOOTER_CLEAN = new RegExp(`(?:đã kiểm tra xong|checks complete)${CHECK_SEP}${NONE_SRC}${CHECK_SEP}$`, 'i');
+const COPYRIGHT_PANEL = /bản quyền|copyright/i;
+const COMMUNITY_PANEL = /nguyên tắc cộng đồng|community guidelines/i;
+const COPYRIGHT_CLEAN = new RegExp(`(?:đã kiểm tra xong vấn đề về bản quyền|copyright check complete)${CHECK_SEP}${NONE_SRC}${CHECK_SEP}$`, 'i');
+const COMMUNITY_CLEAN = new RegExp(`(?:quá trình kiểm tra liên quan đến nguyên tắc cộng đồng đã hoàn tất|community guidelines check complete)${CHECK_SEP}${NONE_SRC}${CHECK_SEP}$`, 'i');
+const NEGATED_FINDING = /không\s+phát hiện|no\s+(?:(?:copyright|community guidelines|policy)\s+)?(?:issues?|claims?|strikes?)(?:\s+(?:or|and)\s+(?:issues?|claims?|strikes?))*\s+(?:were\s+)?(?:found|detected)/gi;
+const ISSUE_FOUND = /đã phát hiện|(?:claims?|issues?)\s+(?:was\s+|were\s+)?(?:found|detected)/i;
+
+/**
+ * Studio checks state: 'clean' | 'issue' | 'pending'. Clean means the footer summary reports
+ * no issues, or both the copyright and the Community Guidelines panels do.
+ */
+function classifyChecks(state) {
+  const footer = flattenText(state && state.footer);
+  const panels = ((state && state.panels) || []).map(flattenText);
+
+  if ([footer, ...panels].some((text) => ISSUE_FOUND.test(text.replace(NEGATED_FINDING, '')))) {
+    return 'issue';
+  }
+
+  const confirmsCopyright = (text) => !COMMUNITY_PANEL.test(text) && COPYRIGHT_CLEAN.test(text);
+  const confirmsCommunity = (text) => !COPYRIGHT_PANEL.test(text) && COMMUNITY_CLEAN.test(text);
+  const hasUnconfirmedPanel = panels.some(
+    (text) => (COPYRIGHT_PANEL.test(text) || COMMUNITY_PANEL.test(text)) && !confirmsCopyright(text) && !confirmsCommunity(text)
+  );
+  if (!hasUnconfirmedPanel && (FOOTER_CLEAN.test(footer) || (panels.some(confirmsCopyright) && panels.some(confirmsCommunity)))) {
+    return 'clean';
+  }
+  return 'pending';
+}
+
+// Self-contained: serialized with toString() and evaluated inside the Studio page.
+function readUploadStateInDom(doc) {
+  const dialog = doc.querySelector('ytcp-uploads-dialog');
+  if (!dialog) return null;
+  const label = dialog.querySelector('.progress-label') || dialog.querySelector('ytcp-video-upload-progress');
+  const text = dialog.innerText || '';
+  return {
+    footer: (label && label.innerText) || '',
+    panels: Array.from(dialog.querySelectorAll('ytcp-video-upload-progress-hover')).map((e) => e.textContent || ''),
+    quotaExceeded: text.includes('giới hạn tải video lên hằng ngày') || text.includes('Daily upload limit reached')
+  };
+}
+
+function buildUploadStateEval() {
+  return `(${readUploadStateInDom.toString()})(document)`;
+}
+
+// Self-contained: serialized into the Studio page. offsetParent is null for position:fixed
+// dialogs, so visibility comes from computed style plus a non-zero box.
+function isDialogVisibleInDom(el) {
+  const hidden = (node) => {
+    const style = getComputedStyle(node);
+    return style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0';
+  };
+  const boxed = (node) => {
+    if (!node || hidden(node)) return false;
+    const rect = node.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  };
+  if (!el || hidden(el)) return false;
+  // The custom-element host can be zero-sized while the dialog inside it is on screen.
+  return boxed(el) || boxed(el.querySelector && el.querySelector('tp-yt-paper-dialog, #dialog'));
+}
 
 // Self-contained: serialized with toString() and evaluated inside the Studio page.
 function inspectPrechecksWarningInDom(doc) {
@@ -860,10 +1029,11 @@ function buildPublishConfirmEval() {
     if (pre.detected) {
       return { state: 'PRECHECKS_PENDING', dismissed: pre.dismissed, url: null };
     }
-    const shareDialog = Array.from(document.querySelectorAll('ytcp-video-share-dialog, ytcp-uploads-still-processing-dialog')).find(d => d.offsetParent !== null);
+    const isVisible = ${isDialogVisibleInDom.toString()};
+    const shareDialog = Array.from(document.querySelectorAll('ytcp-video-share-dialog, ytcp-uploads-still-processing-dialog')).find(isVisible);
     const upDialog = document.querySelector('ytcp-uploads-dialog');
-    const upDialogOpen = upDialog && (upDialog.offsetParent !== null || upDialog.hasAttribute('opened'));
-    if (shareDialog && (shareDialog.innerText.includes('Đã lên lịch') || shareDialog.innerText.includes('Đã lưu') || shareDialog.innerText.includes('Scheduled'))) {
+    const upDialogOpen = upDialog && (isVisible(upDialog) || upDialog.hasAttribute('opened'));
+    if (shareDialog && /đã lên lịch|đã lưu|scheduled/i.test((shareDialog.innerText || '').normalize('NFC'))) {
       const link = shareDialog.querySelector('a[href*="youtu.be"], a[href*="youtube.com/shorts/"], .share-url a');
       const shareUrl = link ? link.href : null;
       const closeBtn = shareDialog.querySelector('#close-button, ytcp-button#close-button');
@@ -887,6 +1057,11 @@ module.exports = {
   inspectPrechecksWarningInDom,
   buildPrechecksWarningEval,
   buildPublishConfirmEval,
+  isDialogVisibleInDom,
+  isUploadComplete,
+  classifyChecks,
+  waitForUploadAndChecks,
+  runUpload,
 };
 
 if (require.main === module) {
