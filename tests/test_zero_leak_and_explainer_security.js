@@ -85,6 +85,12 @@ try {
   );
   assert.strictEqual(fs.existsSync(rceMarker), false, 'createExplainerStoryboard must NEVER execute .js');
 
+  const cliHelp = execFileSync(process.execPath, [path.join(config.PROJECT_DIR, 'videogen'), '--help'], {
+    encoding: 'utf8'
+  });
+  assert.ok(cliHelp.includes('--scenes=scenes.json'), 'videogen --help must advertise --scenes=scenes.json');
+  assert.ok(!/--scenes=scenes\.js\b/.test(cliHelp), 'videogen --help must not advertise --scenes=scenes.js');
+
   // 1d. Malformed JSON, missing file, directory, and invalid JSON schema fail cleanly
   const badJsonPath = path.join(tmpRoot, 'malformed.json');
   fs.writeFileSync(badJsonPath, '{ invalid json :::', 'utf8');
@@ -454,6 +460,48 @@ try {
   assert.strictEqual(rmPlusLeakRes.status, 1, 'Staged deletion paired with a leaking addition must still be blocked');
   execFileSync('git', ['reset', '-q', '--', 'with_leak.txt'], { cwd: hookRepo });
   try { fs.unlinkSync(path.join(hookRepo, 'with_leak.txt')); } catch {}
+
+  // Pure-POSIX fallback (no node on PATH) with URL values and short keys in YOUTUBE_CHANNELS_JSON
+  const posixBinDir = path.join(tmpRoot, 'posix_bin');
+  fs.mkdirSync(posixBinDir, { recursive: true });
+  for (const tool of ['sh', 'git', 'grep', 'sed', 'tr', 'awk', 'xargs']) {
+    const resolved = spawnSync('sh', ['-c', `command -v ${tool}`], { encoding: 'utf8' }).stdout.trim();
+    if (resolved && fs.existsSync(resolved)) {
+      fs.symlinkSync(resolved, path.join(posixBinDir, tool));
+    }
+  }
+  fs.writeFileSync(
+    path.join(hookRepo, '.env'),
+    [
+      'ZERO_LEAK_BLOCKLIST=chan+secret.v2?[1](alpha)',
+      'YOUTUBE_CHANNELS_JSON={"en" : "https://studio.youtube.com/channel/custom_en_handle", "my+alias.1" : "https://studio.youtube.com/channel/custom_handle_99"}'
+    ].join('\n') + '\n',
+    'utf8'
+  );
+  function runPosixPreCommitOnStaged(relPath, content) {
+    const full = path.join(hookRepo, relPath);
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    fs.writeFileSync(full, content);
+    execFileSync('git', ['add', '-f', '--', relPath], { cwd: hookRepo });
+    const res = spawnSync(path.join(posixBinDir, 'sh'), [hookDest], {
+      cwd: hookRepo,
+      encoding: 'utf8',
+      env: { ...process.env, PATH: posixBinDir }
+    });
+    execFileSync('git', ['reset', '-q', '--', relPath], { cwd: hookRepo });
+    try { fs.unlinkSync(full); } catch {}
+    return res;
+  }
+  const posixHttpsRes = runPosixPreCommitOnStaged('docs_link.txt', 'Docs at https://example.com/guide\n');
+  assert.strictEqual(
+    posixHttpsRes.status,
+    0,
+    `POSIX fallback must not split URL colons into an https blocklist token, got stderr=${posixHttpsRes.stderr} stdout=${posixHttpsRes.stdout}`
+  );
+  const posixAliasRes = runPosixPreCommitOnStaged('alias_leak.txt', 'channel = my+alias.1\n');
+  assert.strictEqual(posixAliasRes.status, 1, 'POSIX fallback must still block YOUTUBE_CHANNELS_JSON aliases');
+  const posixUrlRes = runPosixPreCommitOnStaged('url_leak.txt', 'studio = https://studio.youtube.com/channel/custom_en_handle\n');
+  assert.strictEqual(posixUrlRes.status, 1, 'POSIX fallback must extract full YOUTUBE_CHANNELS_JSON channel URLs intact');
 
   console.log('  [PASS] .githooks/pre-commit verified end-to-end against private paths, binaries, escaped tokens, secrets, and home paths.\n');
 

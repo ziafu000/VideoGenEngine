@@ -76,8 +76,8 @@ if [ -f "$REPO_ROOT/.env" ]; then
           | sed -E "s/^[A-Z0-9_]+=//; s/^[[:space:]]*['\"]?//; s/['\"]?[[:space:]]*$//"
         grep -E '^YOUTUBE_CHANNELS_JSON=' "$REPO_ROOT/.env" 2>/dev/null \
           | sed -E "s/^YOUTUBE_CHANNELS_JSON=//; s/^[[:space:]]*['\"]?//; s/['\"]?[[:space:]]*$//" \
-          | tr '{},:' '\n' \
-          | sed -E 's/^[[:space:]]*"?//; s/"?[[:space:]]*$//'
+          | grep -oE '"[^"]*"' \
+          | sed -E 's/^"//; s/"$//'
       } \
       | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//' \
       | grep -E '.{3,}' \
