@@ -21,7 +21,7 @@ Read `VISION.md` for product compass, invariants, and non-goals before proposing
   Every video format is declared purely through 6 orthogonal parameter dimensions in storyboard JSON:
   1. **Geometry:** `aspect_ratio` (`9:16`, `16:9`, `1:1`, `4:5`) & `resolution` (`1080p` Cloud Super-Res vs. `720p` Direct CDN).
   2. **Timeline:** `shots_count` × `duration_per_shot_sec` (4s, 6s, 8s, 10s) for video clips, or variable per-cut durations for static image-cut sequences.
-  3. **Voice & Calibration:** `provider` (`vieneu`, `f5-tts`, `elevenlabs`), provider-specific voice config (`assets/voice_profiles.json` for `vieneu`, storyboard `voice.ref_audio`/`ref_text` or direct-CLI env vars for `f5-tts`, inline `storyboard.voice_profiles` for `elevenlabs`), `target_density_wps`, and engine parameters (`temperature`, `watermark`, `speed`, `studio_eq`).
+  3. **Voice & Calibration:** `provider` (`vieneu`, `f5-tts`, `elevenlabs`), provider-specific voice config (`assets/voice_profiles.json` for `vieneu`, storyboard `voice.ref_audio`/`ref_text` or `F5_REF_AUDIO`/`F5_REF_TEXT` env vars for `f5-tts`, inline `storyboard.voice_profiles` for `elevenlabs`), `target_density_wps`, and engine parameters (`temperature`, `watermark`, `speed`, `studio_eq`).
   4. **Visuals & Guardrails:** `provider` (`google-flow`, `gateway`), `model` / `image_model` (defaults: `Omni 1.2 Flash` / `Nano Banana 3`, backward-compatible with `Omni 1.1 Flash`, `Nano Banana Pro`, `Veo 3.1`), optional `@Character` ingredient chips (`flow_mode: "ingredients"`), and prompt cleanliness guardrails.
   5. **Subtitles & Typography:** `hardsub` (`true` vs. `false`) and presets (`clean`, `bouncy_neon`, `dual_zone_cinema`), or data-driven HyperFrames overlays via `./videogen podcast-short`.
   6. **Audio Mixing Bus:** 3-channel independent gain matrix (`voice_volume`, `sfx_volume`, `bgm_path`, `bgm_volume`; set `bgm_volume: 0` to omit BGM).
@@ -112,7 +112,7 @@ Configured via `voice.provider` (`vieneu`, `f5-tts`, `elevenlabs`), each reading
    - 48 kHz local neural synthesis. Recommended tuning: `temperature: 0.4`–`0.5` for crisp articulation; `apply_watermark` defaults to `true` and may only be tuned in private local voice profiles if acoustic artifacts occur.
    - Profile resolution priority (only `vieneu` reads `assets/voice_profiles.json`): `assets/voice_profiles.json` → `engine/voice_profiles.json` → `engine/voice_profiles.example.json` (keep `engine/voice_profiles.example.json` valid JSON with runtime-safe stock fallback defaults; keep placeholder-only templates in `examples/voice_profiles.example.json`).
 2. **Local F5-TTS (`f5-tts` — `engine/f5_engine.py`):**
-   - Zero-shot voice cloning from private reference audio configured via storyboard `voice.ref_audio` / `voice.ref_text` / `voice.speed` (via `engine/tts.js`) or `F5_REF_AUDIO` / `F5_REF_TEXT` / `F5_SPEED` env vars when invoking `engine/f5_engine.py` directly (does not read `assets/voice_profiles.json`).
+   - Zero-shot voice cloning from private reference audio configured via storyboard `voice.ref_audio` / `voice.ref_text` / `voice.speed` with fallback to `F5_REF_AUDIO` / `F5_REF_TEXT` / `F5_SPEED` env vars (does not read `assets/voice_profiles.json`).
    - Supports configurable `speed`, trailing dead-silence trimming with 2-tier padding (`80ms` intra-clause, `220ms` sentence-end, `5ms`/`10ms` micro-fades), optional `assets/pronunciation_dict.json`, and broadcast EQ chain (70 Hz HPF, 250 Hz +1.2 dB, 3.5 kHz +1.5 dB, 10 kHz +2.0 dB).
    - `ffprobe` measures exact generated clip durations to synchronize static-cut timelines.
 3. **Cloud Browser CDP (`elevenlabs` — `engine/tts.js`):**
@@ -152,7 +152,7 @@ Configured via `voice.provider` (`vieneu`, `f5-tts`, `elevenlabs`), each reading
    - Always sanitize identifiers via `config.sanitizeIdentifier()` and enforce containment via `config.isPathContained()`.
    - Verify trusted origins before downloading or attaching CDP tabs (`cdp.getClientForPage`, `flow.downloadLatestDirect`).
 2. **Automated Pre-Commit & Doctor Zero-Leak Guards:**
-   - `.githooks/pre-commit` and `engine/doctor.js` scan all tracked/staged files for YouTube Channel IDs (`UC...`), `.env`, `storyboards/*.json`, rendered media, and custom private tokens from local `.env` (`ZERO_LEAK_BLOCKLIST`, `YOUTUBE_CHANNELS_JSON`).
+   - `.githooks/pre-commit` and `engine/doctor.js` enforce unified Zero-Leak guards across tracked/staged files—blocking `.env*` (except `.env.example`), private directories (`assets/*`, `audio/*`, `output/*`, `renders/*`, `storyboards/*`, allowing only `.gitkeep`), YouTube Channel IDs (`UC...`), API keys/PEM private keys, local home paths, and custom private tokens from local `.env` (`ZERO_LEAK_BLOCKLIST`, `YOUTUBE_CHANNELS_JSON`).
    - Never hardcode Base64 or plaintext private channel blocklists in tracked code.
    - Run `./videogen doctor` and `npm test` before committing.
 3. **Strict Separation of Code vs. Private Workspace Data:**

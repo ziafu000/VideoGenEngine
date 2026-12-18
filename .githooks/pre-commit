@@ -153,7 +153,7 @@ git diff --cached --name-only -z --diff-filter=ACMRT | xargs -0 sh -c '
     FILE_DIFF_CS=$(printf "%s\n" "$ADDED_LINES" | grep -E -- "$CASE_SENSITIVE_PATTERN")
     GREP_CS_STATUS=$?
 
-    if [ $GREP_CS_STATUS -eq 2 ]; then
+    if [ "$GREP_CS_STATUS" -eq 2 ]; then
       printf "  [✗] Lỗi cú pháp regex khi quét file %s\n" "$file" >&2
       LEAKS="yes"
       continue
@@ -166,7 +166,7 @@ git diff --cached --name-only -z --diff-filter=ACMRT | xargs -0 sh -c '
     FILE_DIFF_CI=$(printf "%s\n" "$ADDED_LINES" | grep -iE -- "$CASE_INSENSITIVE_PATTERN")
     GREP_CI_STATUS=$?
 
-    if [ $GREP_CI_STATUS -eq 2 ]; then
+    if [ "$GREP_CI_STATUS" -eq 2 ]; then
       printf "  [✗] Lỗi cú pháp regex khi quét file %s\n" "$file" >&2
       LEAKS="yes"
       continue
