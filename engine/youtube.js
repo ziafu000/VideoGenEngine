@@ -11,7 +11,9 @@ async function uploadVideo({
   thumbnail = null,
   schedule = null,
   channel = null
-}) {
+}, deps = {}) {
+  const forkFn = deps.fork || fork;
+  const jevClient = deps.jev || jev;
   console.log(`=== YOUTUBE STUDIO UPLOAD AUTOMATION ===`);
   console.log(`Video: ${videoPath}`);
   console.log(`Title: ${title}`);
@@ -19,7 +21,7 @@ async function uploadVideo({
 
   // Pre-flight title/description screening with TypeSafe Jev if available
   try {
-    const parsed = jev.screenPrompt(title + ' ' + description);
+    const parsed = jevClient.screenPrompt(title + ' ' + description);
     if (parsed.safe === false) {
       console.warn(`[!] Cảnh báo kiểm duyệt Jev: Tiêu đề có điểm rủi ro ${parsed.risk_score}: ${parsed.reason}`);
     } else {
@@ -41,7 +43,7 @@ async function uploadVideo({
 
   return new Promise((resolve, reject) => {
     let stdoutData = '';
-    const child = fork(uploaderScript, args, {
+    const child = forkFn(uploaderScript, args, {
       stdio: ['ignore', 'pipe', 'inherit', 'ipc'],
       timeout: 40 * 60 * 1000 // Subprocess timeout (A12): covers the upload and checks waits
     });
@@ -68,13 +70,11 @@ async function uploadVideo({
           }
         } catch {}
 
-        if (parsedResult && parsedResult.success && parsedResult.video_id) {
-          resolve(parsedResult);
-        } else if (parsedResult && parsedResult.success) {
+        if (parsedResult && parsedResult.success && typeof parsedResult.video_id === 'string' && parsedResult.video_id.trim()) {
           resolve(parsedResult);
         } else {
-          // Exit 0 but missing positive proof (A02)
-          reject(new Error('YouTube uploader thoát với mã 0 nhưng thiếu bằng chứng xác nhận video_id'));
+          // Exit 0 without positive video_id confirmation (A02)
+          reject(new Error('YouTube uploader exited with code 0 without positive video_id confirmation'));
         }
       } else {
         reject(new Error(`YouTube upload exited with code ${code}`));

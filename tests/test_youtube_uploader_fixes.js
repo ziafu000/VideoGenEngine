@@ -1,9 +1,11 @@
 const assert = require('assert');
+const EventEmitter = require('events');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const vm = require('vm');
 const config = require('../engine/config');
+const youtube = require('../engine/youtube');
 const uploader = require('../engine/youtube_uploader');
 
 const noSleep = async () => {};
@@ -377,6 +379,99 @@ function testStagingCleanupGuards() {
   console.log('  [PASS]\n');
 }
 
+async function testYoutubeWrapperVideoIdGate() {
+  console.log('Test 6: youtube.js requires verified video_id on exit 0...');
+  const makeFakeFork = (stdoutPayload, exitCode = 0) => () => {
+    const child = new EventEmitter();
+    child.stdout = new EventEmitter();
+    process.nextTick(() => {
+      if (stdoutPayload) child.stdout.emit('data', Buffer.from(stdoutPayload));
+      child.emit('exit', exitCode);
+    });
+    return child;
+  };
+  const fakeJev = { screenPrompt: () => ({ safe: true }) };
+  const baseOpts = { videoPath: '/tmp/fake.mp4', title: 'Demo Video' };
+
+  // Must resolve when success === true and video_id is non-empty
+  const okRes = await youtube.uploadVideo(baseOpts, {
+    fork: makeFakeFork(JSON.stringify({ success: true, video_id: 'abc123XYZ', video_url: 'https://youtu.be/abc123XYZ' }), 0),
+    jev: fakeJev
+  });
+  assert.strictEqual(okRes.video_id, 'abc123XYZ');
+
+  // Must reject when success === true but video_id is missing, empty, whitespace, or null
+  for (const [label, payload] of [
+    ['missing video_id', JSON.stringify({ success: true, video_url: 'https://youtu.be/' })],
+    ['empty video_id', JSON.stringify({ success: true, video_id: '' })],
+    ['whitespace video_id', JSON.stringify({ success: true, video_id: '   ' })],
+    ['null video_id', JSON.stringify({ success: true, video_id: null })],
+    ['non-json stdout', 'Upload finished ok']
+  ]) {
+    await assert.rejects(
+      () => youtube.uploadVideo(baseOpts, { fork: makeFakeFork(payload, 0), jev: fakeJev }),
+      /video_id/,
+      `must reject on ${label}`
+    );
+  }
+
+  // Must reject on non-zero exit code
+  await assert.rejects(
+    () => youtube.uploadVideo(baseOpts, { fork: makeFakeFork('', 1), jev: fakeJev }),
+    /exited with code 1/
+  );
+  console.log('  [PASS]\n');
+}
+
+async function testYoutubeCmdStatusClosesClient() {
+  console.log('Test 7: youtube_uploader.cmdStatus closes CDP client in finally on success and error...');
+  const openTab = async () => ({ webSocketDebuggerUrl: 'ws://fake-yt' });
+
+  // Case A: success closes client
+  let closedA = 0;
+  const resA = await uploader.cmdStatus({
+    openTab,
+    createClient: () => ({
+      ready: Promise.resolve(),
+      eval: async () => ({ logged_in: true, state: 'READY', channel_name: 'Demo', can_upload: true, url: 'https://studio.youtube.com' }),
+      close: () => { closedA++; }
+    })
+  });
+  assert.strictEqual(resA.ok, true);
+  assert.strictEqual(closedA, 1, 'cmdStatus must close CDP client on success');
+
+  // Case B: eval failure still closes client
+  let closedB = 0;
+  await assert.rejects(
+    () => uploader.cmdStatus({
+      openTab,
+      createClient: () => ({
+        ready: Promise.resolve(),
+        eval: async () => { throw new Error('eval boom'); },
+        close: () => { closedB++; }
+      })
+    }),
+    /eval boom/
+  );
+  assert.strictEqual(closedB, 1, 'cmdStatus must close CDP client when eval throws');
+
+  // Case C: ready failure still closes client
+  let closedC = 0;
+  await assert.rejects(
+    () => uploader.cmdStatus({
+      openTab,
+      createClient: () => ({
+        ready: Promise.reject(new Error('ready boom')),
+        eval: async () => ({}),
+        close: () => { closedC++; }
+      })
+    }),
+    /ready boom/
+  );
+  assert.strictEqual(closedC, 1, 'cmdStatus must close CDP client when ready rejects');
+  console.log('  [PASS]\n');
+}
+
 (async () => {
   console.log('=== RUNNING YOUTUBE UPLOADER FIX TESTS ===\n');
   testUploadProgress();
@@ -384,6 +479,8 @@ function testStagingCleanupGuards() {
   await testUploadFlow();
   testDialogVisibility();
   testStagingCleanupGuards();
+  await testYoutubeWrapperVideoIdGate();
+  await testYoutubeCmdStatusClosesClient();
   console.log('=== ALL YOUTUBE UPLOADER FIX TESTS PASSED ===');
   process.exit(0); // skip the flow's pending eval-timeout timers
 })().catch((err) => {
