@@ -198,30 +198,40 @@ async function dismissObstacles(client) {
 /**
  * Status command: Check Facebook login state and account/page info.
  */
-async function cmdStatus() {
+async function cmdStatus(deps = {}) {
+  const openTab = deps.openTab || getFacebookTab;
+  const createClient = deps.createClient || ((wsUrl) => new CDPClient(wsUrl));
   try {
-    const fbTab = await getFacebookTab();
-    const client = new CDPClient(fbTab.webSocketDebuggerUrl);
-    await client.ready;
+    const fbTab = await openTab();
+    const client = createClient(fbTab.webSocketDebuggerUrl);
+    let status;
+    try {
+      await client.ready;
 
-    const status = await client.evaluate(`(() => {
-      const url = window.location.href;
-      const isLogin = !url.includes('/login') && !url.includes('/signin') && !document.querySelector('input[name="email"]');
-      let accountName = 'Unknown';
-      const profileEl = document.querySelector('[aria-label*="Trang cá nhân"], [aria-label*="Profile"], [aria-label*="Tài khoản"], [aria-label*="Account"], div[role="banner"] h1, span.x193iq5w');
-      if (profileEl) {
-        accountName = profileEl.getAttribute('aria-label') || profileEl.innerText?.trim() || accountName;
+      status = await client.evaluate(`(() => {
+        const url = window.location.href;
+        const isLogin = !url.includes('/login') && !url.includes('/signin') && !document.querySelector('input[name="email"]');
+        let accountName = 'Unknown';
+        const profileEl = document.querySelector('[aria-label*="Trang cá nhân"], [aria-label*="Profile"], [aria-label*="Tài khoản"], [aria-label*="Account"], div[role="banner"] h1, span.x193iq5w');
+        if (profileEl) {
+          accountName = profileEl.getAttribute('aria-label') || profileEl.innerText?.trim() || accountName;
+        }
+        return {
+          logged_in: isLogin,
+          state: isLogin ? 'READY' : 'NEED_LOGIN',
+          account_name: accountName,
+          url: url,
+          title: document.title
+        };
+      })()`);
+    } finally {
+      if (client && typeof client.close === 'function') {
+        try {
+          await client.close();
+        } catch {}
       }
-      return {
-        logged_in: isLogin,
-        state: isLogin ? 'READY' : 'NEED_LOGIN',
-        account_name: accountName,
-        url: url,
-        title: document.title
-      };
-    })()`);
+    }
 
-    client.close();
     console.log(JSON.stringify({ ok: true, status }, null, 2));
     return { ok: true, status };
   } catch (err) {
@@ -277,7 +287,7 @@ async function setSpinboxValue(client, selector, valStr) {
  * Điều hướng an toàn và chắc chắn tới Reels Composer sạch sẽ cho mỗi lần upload.
  * Cơ chế chuẩn: Về trang home của Business Suite và click "Tạo thước phim" để kích hoạt client-side SPA routing.
  */
-async function openFreshReelsComposer(client) {
+async function openFreshReelsComposer(client, pause = sleep) {
   const assetId = config.FACEBOOK_ASSET_ID;
   const businessId = config.FACEBOOK_BUSINESS_ID;
   const homeUrl = assetId
@@ -285,7 +295,7 @@ async function openFreshReelsComposer(client) {
     : 'https://business.facebook.com/latest/home';
   console.log(`[-] Điều hướng tới trang chủ Meta Business Suite để dọn sạch phiên cũ...`);
   await client.send('Page.navigate', { url: homeUrl });
-  await sleep(4000);
+  await pause(4000);
   await dismissObstacles(client);
 
   console.log(`[-] Kích hoạt "Tạo thước phim" từ trang chủ...`);
@@ -303,9 +313,9 @@ async function openFreshReelsComposer(client) {
       return false;
     })()`);
     if (clicked) break;
-    await sleep(1000);
+    await pause(1000);
   }
-  await sleep(3500);
+  await pause(3500);
 
   // Chờ URL chuyển sang Reels Composer
   for (let w = 0; w < 10; w++) {
@@ -314,7 +324,7 @@ async function openFreshReelsComposer(client) {
       console.log(`    [✓] Đã vào giao diện Reels Composer sạch sẽ!`);
       return true;
     }
-    await sleep(1000);
+    await pause(1000);
   }
   return false;
 }
@@ -329,56 +339,63 @@ async function uploadReel({
   draft = false,
   schedule = null,
   storyboard = null
-}) {
+}, deps = {}) {
   if (!videoPath || !fs.existsSync(videoPath)) {
     throw new Error(`Không tìm thấy file video tại: ${videoPath}`);
   }
 
+  const openTab = deps.openTab || getFacebookTab;
+  const createClient = deps.createClient || ((wsUrl) => new CDPClient(wsUrl));
+  const pause = deps.sleep || sleep;
+  const stageUpload = deps.stageUpload || config.stageUploadFile;
+  const removeStaged = deps.removeStaged || config.removeStagedUpload;
+  const jevClient = deps.jev || jev;
+
   // Build final caption from storyboard if not explicitly provided
   const finalCaption = buildCaption(storyboard, caption) || title || path.basename(videoPath, path.extname(videoPath));
-  let winVideoPath = config.toWinPath(videoPath);
-  const baseName = path.basename(videoPath);
-  const winDlCandidate = path.join(config.WIN_DOWNLOADS_DIR, baseName);
-  if (fs.existsSync(winDlCandidate)) {
-    winVideoPath = `C:\\Users\\${config.WIN_USER}\\Downloads\\${baseName}`;
-  }
 
   const schedTarget = schedule || (storyboard?.facebook?.schedule) || (storyboard?.schedule) || null;
   const schedData = parseScheduleTime(schedTarget);
   const postureLabel = draft ? 'LƯU BẢN NHÁP (DRAFT)' : (schedData ? `LÊN LỊCH (${schedData.date} lúc ${schedData.time})` : 'XUẤT BẢN NGAY (PUBLISH)');
 
-  console.log(`\n============================================================`);
-  console.log(`>>> FACEBOOK REELS UPLOAD AUTOMATION (CDP)`);
-  console.log(`    - Video: ${videoPath}`);
-  console.log(`    - Windows Path: ${winVideoPath}`);
-  console.log(`    - Chế độ đăng: ${postureLabel}`);
-  console.log(`    - Caption:\n${finalCaption.split('\n').map(l => '        ' + l).join('\n')}`);
-  console.log(`============================================================\n`);
-
-  // Pre-flight screening with TypeSafe Jev if available
-  try {
-    const parsed = jev.screenPrompt(finalCaption);
-    if (parsed.safe === false) {
-      console.warn(`[!] Cảnh báo kiểm duyệt Jev: Caption có điểm rủi ro ${parsed.risk_score}: ${parsed.reason}`);
-    } else {
-      console.log(`[✓] TypeSafe Jev: Nội dung caption an toàn.`);
-    }
-  } catch {}
-
-  // 1. Kết nối tab Facebook / Meta Business Suite
-  console.log(`[-] [1/6] Kết nối tab Facebook / Meta Business Suite qua CDP...`);
-  const fbTab = await getFacebookTab();
-  const client = new CDPClient(fbTab.webSocketDebuggerUrl);
-  await client.ready;
+  let staged = null;
+  let client = null;
 
   try {
+    staged = stageUpload(videoPath);
+    const winVideoPath = staged.winPath;
+
+    console.log(`\n============================================================`);
+    console.log(`>>> FACEBOOK REELS UPLOAD AUTOMATION (CDP)`);
+    console.log(`    - Video: ${videoPath}`);
+    console.log(`    - Chrome Path: ${winVideoPath}`);
+    console.log(`    - Chế độ đăng: ${postureLabel}`);
+    console.log(`    - Caption:\n${finalCaption.split('\n').map(l => '        ' + l).join('\n')}`);
+    console.log(`============================================================\n`);
+
+    // Pre-flight screening with TypeSafe Jev if available
+    try {
+      const parsed = jevClient.screenPrompt(finalCaption);
+      if (parsed.safe === false) {
+        console.warn(`[!] Cảnh báo kiểm duyệt Jev: Caption có điểm rủi ro ${parsed.risk_score}: ${parsed.reason}`);
+      } else {
+        console.log(`[✓] TypeSafe Jev: Nội dung caption an toàn.`);
+      }
+    } catch {}
+
+    // 1. Kết nối tab Facebook / Meta Business Suite
+    console.log(`[-] [1/6] Kết nối tab Facebook / Meta Business Suite qua CDP...`);
+    const fbTab = await openTab();
+    client = createClient(fbTab.webSocketDebuggerUrl);
+    await client.ready;
+
     await client.send('Page.bringToFront').catch(() => {});
     await client.send('Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => {});
     await client.enableDialogHandling();
     await client.dismissModals();
 
     // Khởi tạo phiên Reels Composer sạch sẽ
-    const composerReady = await openFreshReelsComposer(client);
+    const composerReady = await openFreshReelsComposer(client, pause);
     if (!composerReady) {
       throw new Error('Không thể điều hướng tới giao diện Reels Composer.');
     }
@@ -404,62 +421,70 @@ async function uploadReel({
     await client.send('Page.setInterceptFileChooserDialog', { enabled: true });
 
     let fileChooserEvent = null;
-    client.on('Page.fileChooserOpened', (params) => {
+    const onFileChooserOpened = (params) => {
       fileChooserEvent = params;
-    });
+    };
+    client.on('Page.fileChooserOpened', onFileChooserOpened);
 
-    // Chờ giao diện nạp video sẵn sàng
-    for (let w = 0; w < 20; w++) {
-      await dismissObstacles(client);
-      const isReady = await client.evaluate(`(() => {
-        const btns = Array.from(document.querySelectorAll('div[role="button"], button'));
-        return btns.some(el => (el.innerText || '').trim().includes('Thêm video') || (el.innerText || '').trim().includes('Add video'));
-      })()`);
-      if (isReady) break;
-      await sleep(1000);
-    }
-
-    // Cuộn tới và click nút 'Thêm video' bằng Runtime.evaluate với userGesture: true
-    for (let attempt = 0; attempt < 5; attempt++) {
-      await client.send('Runtime.evaluate', {
-        expression: `(() => {
+    try {
+      // Chờ giao diện nạp video sẵn sàng
+      for (let w = 0; w < 20; w++) {
+        await dismissObstacles(client);
+        const isReady = await client.evaluate(`(() => {
           const btns = Array.from(document.querySelectorAll('div[role="button"], button'));
-          const b = btns.find(el => {
-            const t = (el.innerText || '').trim();
-            return t.includes('Thêm video') || t.includes('Add video');
-          });
-          if (b) {
-            (b.closest('[role="button"]') || b).click();
-            return true;
-          }
-          return false;
-        })()`,
-        userGesture: true
-      });
+          return btns.some(el => (el.innerText || '').trim().includes('Thêm video') || (el.innerText || '').trim().includes('Add video'));
+        })()`);
+        if (isReady) break;
+        await pause(1000);
+      }
 
-      for (let f = 0; f < 8; f++) {
-        await sleep(500);
+      // Cuộn tới và click nút 'Thêm video' bằng Runtime.evaluate với userGesture: true
+      for (let attempt = 0; attempt < 5; attempt++) {
+        await client.send('Runtime.evaluate', {
+          expression: `(() => {
+            const btns = Array.from(document.querySelectorAll('div[role="button"], button'));
+            const b = btns.find(el => {
+              const t = (el.innerText || '').trim();
+              return t.includes('Thêm video') || t.includes('Add video');
+            });
+            if (b) {
+              (b.closest('[role="button"]') || b).click();
+              return true;
+            }
+            return false;
+          })()`,
+          userGesture: true
+        });
+
+        for (let f = 0; f < 8; f++) {
+          await pause(500);
+          if (fileChooserEvent) break;
+        }
         if (fileChooserEvent) break;
       }
-      if (fileChooserEvent) break;
-    }
 
-    if (!fileChooserEvent || !fileChooserEvent.backendNodeId) {
-      throw new Error('Không thể mở hộp thoại chọn file video trên Facebook Reels / Meta Business Suite.');
-    }
+      if (!fileChooserEvent || !fileChooserEvent.backendNodeId) {
+        throw new Error('Không thể mở hộp thoại chọn file video trên Facebook Reels / Meta Business Suite.');
+      }
 
-    console.log(`    [-] Nạp file qua CDP DOM.setFileInputFiles (BackendNodeId: ${fileChooserEvent.backendNodeId})...`);
-    await client.send('DOM.setFileInputFiles', {
-      files: [winVideoPath],
-      backendNodeId: fileChooserEvent.backendNodeId
-    });
-    console.log(`    [✓] Đã nạp file video thành công!`);
+      console.log(`    [-] Nạp file qua CDP DOM.setFileInputFiles (BackendNodeId: ${fileChooserEvent.backendNodeId})...`);
+      await client.send('DOM.setFileInputFiles', {
+        files: [winVideoPath],
+        backendNodeId: fileChooserEvent.backendNodeId
+      });
+      console.log(`    [✓] Đã nạp file video thành công!`);
+    } finally {
+      if (typeof client.removeListener === 'function') {
+        client.removeListener('Page.fileChooserOpened', onFileChooserOpened);
+      }
+      await client.send('Page.setInterceptFileChooserDialog', { enabled: false }).catch(() => {});
+    }
 
     // 4. Chờ video xử lý hoàn tất (tiến trình đạt 100% hoặc nút Tiếp sáng)
     console.log(`[-] [3/6] Chờ Facebook xử lý video và sẵn sàng chuyển bước...`);
     let videoProcessed = false;
     for (let i = 0; i < 80; i++) {
-      await sleep(1500);
+      await pause(1500);
       await dismissObstacles(client);
 
       const checkState = await client.evaluate(`(() => {
@@ -510,14 +535,14 @@ async function uploadReel({
         // 1. Click thật bằng mouse event vào editor để khởi tạo Draft.js caret/selection
         await client.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: editorPoint.x, y: editorPoint.y, button: 'left', clickCount: 1 });
         await client.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: editorPoint.x, y: editorPoint.y, button: 'left', clickCount: 1 });
-        await sleep(300);
+        await pause(300);
 
         // 2. Xóa nội dung cũ trong editor nếu có
         await client.send('Input.dispatchKeyEvent', { type: 'keyDown', modifiers: 2, key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65 });
         await client.send('Input.dispatchKeyEvent', { type: 'keyUp', modifiers: 2, key: 'a', code: 'KeyA', windowsVirtualKeyCode: 65 });
         await client.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8 });
         await client.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8 });
-        await sleep(200);
+        await pause(200);
 
         // 3. Nhập từng dòng qua Input.insertText + Enter
         const captionLines = finalCaption.split('\n');
@@ -529,9 +554,9 @@ async function uploadReel({
             await client.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
             await client.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
           }
-          await sleep(50);
+          await pause(50);
         }
-        await sleep(400);
+        await pause(400);
 
         // 4. Click ra ngoài tiêu đề phần Chi tiết để kích hoạt sự kiện BLUR lưu commit Draft.js
         const outsidePoint = await client.evaluate(`(() => {
@@ -547,7 +572,7 @@ async function uploadReel({
           await client.send('Input.dispatchMouseEvent', { type: 'mousePressed', x: outsidePoint.x, y: outsidePoint.y, button: 'left', clickCount: 1 });
           await client.send('Input.dispatchMouseEvent', { type: 'mouseReleased', x: outsidePoint.x, y: outsidePoint.y, button: 'left', clickCount: 1 });
         }
-        await sleep(600);
+        await pause(600);
 
         // 5. Kiểm tra đối soát text trong editor
         const checkEditorText = await client.evaluate(`(() => {
@@ -561,7 +586,7 @@ async function uploadReel({
           break;
         }
       }
-      await sleep(1000);
+      await pause(1000);
     }
 
     if (!captionInserted) {
@@ -571,7 +596,7 @@ async function uploadReel({
     // 6. Điều hướng qua các bước: Bước 1 (Tạo) -> Bước 2 (Chỉnh sửa) -> Bước 3 (Chia sẻ)
     console.log(`[-] [5/6] Điều hướng qua các bước kiểm tra sang bước Chia sẻ / Xuất bản...`);
     for (let step = 1; step <= 2; step++) {
-      await sleep(2000);
+      await pause(2000);
       await dismissObstacles(client);
 
       const clickedNext = await client.evaluate(`(() => {
@@ -592,7 +617,7 @@ async function uploadReel({
       }
     }
 
-    await sleep(2500);
+    await pause(2500);
     await dismissObstacles(client);
 
     // 7. Thực hiện Đăng (Publish), Lên lịch (Schedule) hoặc Lưu bản nháp (Draft)
@@ -607,7 +632,7 @@ async function uploadReel({
           (draftOpt.closest('div[role="button"]') || draftOpt.closest('div[role="radio"]') || draftOpt.parentElement).click();
         }
       })()`);
-      await sleep(1500);
+      await pause(1500);
     } else if (schedData) {
       // Chọn tùy chọn "Lên lịch" và điền ngày giờ
       console.log(`    [-] Chọn tùy chọn "Lên lịch" và nhập thời gian: ${schedData.date} ${schedData.time}...`);
@@ -624,7 +649,7 @@ async function uploadReel({
           }
         }
       })()`);
-      await sleep(1500);
+      await pause(1500);
 
       // Thiết lập Ngày & Giờ nguyên tử (atomic) thông qua GeoDateTimeInput.onChange
       let dateTimeSetSuccess = false;
@@ -654,7 +679,7 @@ async function uploadReel({
           return { ok: false };
         })(${JSON.stringify(schedData)})`);
 
-        await sleep(800);
+        await pause(800);
 
         const verifiedSchedDom = await client.evaluate(`(() => {
           const dateInput = document.querySelector('input[placeholder*="dd/mm/yyyy"]') ||
@@ -679,7 +704,7 @@ async function uploadReel({
           dateTimeSetSuccess = true;
           break;
         }
-        await sleep(500);
+        await pause(500);
       }
 
       if (!dateTimeSetSuccess) {
@@ -746,7 +771,7 @@ async function uploadReel({
           break;
         }
       }
-      await sleep(1000);
+      await pause(1000);
     }
 
     if (!actionDone || !actionDone.clicked) {
@@ -757,7 +782,7 @@ async function uploadReel({
     console.log(`[-] Đang chờ xác nhận từ Facebook...`);
     let confirmed = false;
     for (let w = 0; w < 20; w++) {
-      await sleep(1500);
+      await pause(1500);
 
       // Xử lý modal hoàn tất "Đã lên lịch đăng thước phim" / "Đang xử lý thước phim" với nút "Xong"
       const modalHandled = await client.evaluate(`(() => {
@@ -784,7 +809,7 @@ async function uploadReel({
       if (modalHandled && modalHandled.closed) {
         console.log(`    [✓] Đã đóng modal xác nhận hoàn tất (${modalHandled.text})!`);
         confirmed = true;
-        await sleep(1500);
+        await pause(1500);
         break;
       }
 
@@ -806,8 +831,6 @@ async function uploadReel({
         break;
       }
     }
-
-    client.close();
 
     if (!confirmed) {
       throw new Error('Facebook Reels upload hoàn tất phiên nhưng không nhận được xác nhận thành công từ Facebook (toast/modal missing). Trạng thái unverified!');
@@ -831,18 +854,32 @@ async function uploadReel({
 
     return result;
   } catch (err) {
-    const errorDir = path.join(config.PROJECT_DIR, 'renders', 'qa_inspect');
-    const errorFile = `fb_error_${Date.now()}.png`;
-    let errorScreenshot = path.join(errorDir, errorFile);
-    if (client && typeof client.captureDiagnosticScreenshot === 'function') {
-      const saved = await client.captureDiagnosticScreenshot(errorFile, errorDir).catch(() => null);
-      if (saved) errorScreenshot = saved;
-    } else if (client) {
-      await client.captureScreenshot(errorScreenshot).catch(() => {});
+    if (client) {
+      const errorDir = path.join(config.PROJECT_DIR, 'renders', 'qa_inspect');
+      const errorFile = `fb_error_${Date.now()}.png`;
+      let errorScreenshot = path.join(errorDir, errorFile);
+      if (typeof client.captureDiagnosticScreenshot === 'function') {
+        const saved = await client.captureDiagnosticScreenshot(errorFile, errorDir).catch(() => null);
+        if (saved) errorScreenshot = saved;
+      } else if (typeof client.captureScreenshot === 'function') {
+        await client.captureScreenshot(errorScreenshot).catch(() => {});
+      }
+      console.error(`[!] Lỗi Facebook Reels upload: ${err.message}. Đã chụp màn hình chẩn đoán tại: ${errorScreenshot}`);
+    } else {
+      console.error(`[!] Lỗi Facebook Reels upload: ${err.message}`);
     }
-    console.error(`[!] Lỗi Facebook Reels upload: ${err.message}. Đã chụp màn hình chẩn đoán tại: ${errorScreenshot}`);
-    if (client) client.close();
     throw err;
+  } finally {
+    if (client && typeof client.close === 'function') {
+      try {
+        await client.close();
+      } catch {}
+    }
+    if (staged && staged.stagedPath) {
+      if (removeStaged(staged.stagedPath, videoPath)) {
+        console.log(`[✓] Removed temporary staged copy: ${staged.stagedPath}`);
+      }
+    }
   }
 }
 

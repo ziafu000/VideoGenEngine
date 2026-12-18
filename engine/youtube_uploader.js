@@ -149,34 +149,48 @@ function parseScheduleTime(schedule) {
   return null;
 }
 
-async function cmdStatus() {
+async function cmdStatus(deps = {}) {
+  const openTab = deps.openTab || getStudioTab;
+  const createClient = deps.createClient || ((wsUrl) => new CDPClient(wsUrl));
   try {
-    const studioTab = await getStudioTab();
-    const client = new CDPClient(studioTab.webSocketDebuggerUrl);
-    await client.ready;
+    const studioTab = await openTab();
+    const client = createClient(studioTab.webSocketDebuggerUrl);
+    let status;
+    try {
+      await client.ready;
 
-    const status = await client.eval(`(() => {
-      const url = window.location.href;
-      if (url.includes('accounts.google.com') || url.includes('signin')) {
-        return { logged_in: false, state: 'NEED_LOGIN', url: url };
+      status = await client.eval(`(() => {
+        const url = window.location.href;
+        if (url.includes('accounts.google.com') || url.includes('signin')) {
+          return { logged_in: false, state: 'NEED_LOGIN', url: url };
+        }
+        const channelEl = document.querySelector('#channel-title, #entity-name, .channel-name');
+        const channelName = channelEl ? channelEl.innerText.trim() : 'Unknown';
+        const uploadBtn = document.querySelector('button[aria-label*="Tải video lên"], button[aria-label*="Upload videos"], #create-icon, button[aria-label*="Tạo"], button[aria-label*="Create"]');
+        return {
+          logged_in: true,
+          state: 'READY',
+          channel_name: channelName,
+          can_upload: !!uploadBtn,
+          url: url
+        };
+      })()`);
+    } finally {
+      if (client && typeof client.close === 'function') {
+        try {
+          await client.close();
+        } catch {}
       }
-      const channelEl = document.querySelector('#channel-title, #entity-name, .channel-name');
-      const channelName = channelEl ? channelEl.innerText.trim() : 'Unknown';
-      const uploadBtn = document.querySelector('button[aria-label*="Tải video lên"], button[aria-label*="Upload videos"], #create-icon, button[aria-label*="Tạo"], button[aria-label*="Create"]');
-      return {
-        logged_in: true,
-        state: 'READY',
-        channel_name: channelName,
-        can_upload: !!uploadBtn,
-        url: url
-      };
-    })()`);
+    }
 
-    client.close();
     console.log(JSON.stringify({ ok: true, status }, null, 2));
+    return { ok: true, status };
   } catch (err) {
-    console.error(JSON.stringify({ ok: false, error: err.message }, null, 2));
-    process.exit(1);
+    if (require.main === module) {
+      console.error(JSON.stringify({ ok: false, error: err.message }, null, 2));
+      process.exit(1);
+    }
+    throw err;
   }
 }
 
@@ -1062,6 +1076,7 @@ module.exports = {
   classifyChecks,
   waitForUploadAndChecks,
   runUpload,
+  cmdStatus,
 };
 
 if (require.main === module) {

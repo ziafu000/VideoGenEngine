@@ -4,6 +4,144 @@ const config = require('./config');
 const { getClientForPage, sleep } = require('./cdp');
 const jev = require('./jev');
 
+const DEFAULT_TIKTOK_LOCALE = 'en';
+const MAX_CALENDAR_MONTH_STEPS = 12;
+const MONTH_NAMES = [
+  'January', 'February', 'March', 'April', 'May', 'June',
+  'July', 'August', 'September', 'October', 'November', 'December'
+];
+const MONTH_ABBREVS = [
+  'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
+  'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
+];
+
+/**
+ * Resolve the TikTok Studio locale query parameter.
+ * Priority: explicit override > process.env.TIKTOK_LOCALE > config.TIKTOK_LOCALE > 'en'.
+ * Pass "auto" or "none" to omit the ?lang= query parameter.
+ */
+function resolveTikTokLocale(localeOverride) {
+  const raw = localeOverride !== undefined && localeOverride !== null
+    ? localeOverride
+    : (process.env.TIKTOK_LOCALE !== undefined ? process.env.TIKTOK_LOCALE : config.TIKTOK_LOCALE);
+  if (raw === undefined || raw === null) return DEFAULT_TIKTOK_LOCALE;
+  const trimmed = String(raw).trim();
+  if (!trimmed) return DEFAULT_TIKTOK_LOCALE;
+  if (trimmed.toLowerCase() === 'auto' || trimmed.toLowerCase() === 'none') return '';
+  return trimmed;
+}
+
+/**
+ * Build the TikTok Studio upload URL with configurable locale.
+ */
+function buildTikTokUploadUrl(localeOverride) {
+  const locale = resolveTikTokLocale(localeOverride);
+  const baseUrl = 'https://www.tiktok.com/tiktokstudio/upload';
+  if (!locale) return baseUrl;
+  return `${baseUrl}?lang=${encodeURIComponent(locale)}`;
+}
+
+/**
+ * Check whether a calendar header string matches the target month (1-12) and optional 4-digit year.
+ */
+function matchesCalendarMonthHeader(headerText, targetMonth, targetYear) {
+  const monthNum = Number(targetMonth);
+  if (!Number.isInteger(monthNum) || monthNum < 1 || monthNum > 12) {
+    return false;
+  }
+  const normalized = String(headerText || '').normalize('NFC').replace(/\s+/g, ' ').trim();
+  if (!normalized) return false;
+
+  const yearNum = Number(targetYear);
+  const headerYearMatch = normalized.match(/\b(20\d{2}|19\d{2})\b/);
+  if (Number.isInteger(yearNum) && headerYearMatch && Number(headerYearMatch[1]) !== yearNum) {
+    return false;
+  }
+
+  const fullName = MONTH_NAMES[monthNum - 1];
+  const shortName = MONTH_ABBREVS[monthNum - 1];
+  const enRegex = new RegExp(`\\b(?:${fullName}|${shortName})\\b`, 'i');
+  if (enRegex.test(normalized)) return true;
+
+  // Vietnamese month formats (e.g. "Tháng 1", "Tháng 01", "Thg 1") without matching "Tháng 10"
+  const viRegex = new RegExp(`(?:tháng|thg)\\s*0?${monthNum}(?![0-9])`, 'i');
+  if (viRegex.test(normalized)) return true;
+
+  const padded = String(monthNum).padStart(2, '0');
+  if (Number.isInteger(yearNum)) {
+    const isoRegex = new RegExp(`(?:^|[^0-9])${yearNum}[-/.]0?${monthNum}(?![0-9])`);
+    const myRegex = new RegExp(`(?:^|[^0-9])0?${monthNum}[-/.]${yearNum}(?![0-9])`);
+    if (isoRegex.test(normalized) || myRegex.test(normalized)) return true;
+  }
+  if (normalized === padded || normalized === String(monthNum)) return true;
+
+  return false;
+}
+
+/**
+ * Advance the TikTok Studio calendar month header until the target month/year matches,
+ * looping up to maxSteps (default 12) and throwing cleanly if unreachable.
+ */
+async function navigateToCalendarMonth(cdp, schedObj, options = {}) {
+  const maxSteps = typeof options.maxSteps === 'number' ? options.maxSteps : MAX_CALENDAR_MONTH_STEPS;
+  const pause = options.sleep || sleep;
+  const stepDelayMs = typeof options.stepDelayMs === 'number' ? options.stepDelayMs : 400;
+
+  const targetMonth = Number(schedObj && schedObj.month);
+  const targetYear = schedObj && schedObj.year !== undefined ? Number(schedObj.year) : undefined;
+  if (!Number.isInteger(targetMonth) || targetMonth < 1 || targetMonth > 12) {
+    throw new Error(`Invalid TikTok schedule month: ${schedObj && schedObj.month}`);
+  }
+  if (targetYear !== undefined && (!Number.isInteger(targetYear) || targetYear < 2000 || targetYear > 2100)) {
+    throw new Error(`Invalid TikTok schedule year: ${schedObj && schedObj.year}`);
+  }
+
+  let lastHeader = '';
+  for (let step = 0; step <= maxSteps; step++) {
+    const headerText = await cdp.evaluate(`(() => {
+      const header = document.querySelector(".month-header-wrapper");
+      return header ? (header.innerText || header.textContent || "").trim() : null;
+    })()`);
+
+    if (headerText === null || headerText === undefined) {
+      throw new Error('TikTok Studio calendar header (.month-header-wrapper) not found');
+    }
+
+    lastHeader = String(headerText);
+    if (matchesCalendarMonthHeader(lastHeader, targetMonth, targetYear)) {
+      return { matched: true, steps: step, header: lastHeader };
+    }
+
+    if (step === maxSteps) {
+      break;
+    }
+
+    const clickedNext = await cdp.evaluate(`(() => {
+      const header = document.querySelector(".month-header-wrapper");
+      if (!header) return false;
+      const arrows = Array.from(header.querySelectorAll("span.arrow, .arrow"));
+      const next = arrows[1] || arrows[arrows.length - 1];
+      if (!next || next.disabled || next.getAttribute("aria-disabled") === "true" || next.classList.contains("disabled")) {
+        return false;
+      }
+      next.click();
+      return true;
+    })()`);
+
+    if (!clickedNext) {
+      throw new Error(
+        `Unable to advance TikTok Studio calendar past "${lastHeader}" while seeking ${MONTH_NAMES[targetMonth - 1]}${targetYear ? ' ' + targetYear : ''}`
+      );
+    }
+
+    await pause(stepDelayMs);
+  }
+
+  throw new Error(
+    `Target TikTok schedule month (${MONTH_NAMES[targetMonth - 1]}${targetYear ? ' ' + targetYear : ''}) not reached within ${maxSteps} calendar navigation steps (last header: "${lastHeader}")`
+  );
+}
+
 /**
  * Dismisses common popup obstacles and confirmation modals on TikTok Studio.
  */
@@ -34,14 +172,29 @@ async function dismissAllModals(cdp) {
  * @param {string} [options.thumbnailPath] - Optional custom cover image
  * @param {string} options.caption - Caption and hashtags
  * @param {string|Object} [options.scheduleTime] - Schedule date/time e.g. "01/10/2026 08:00" or { year, month, day, hour, minute }
+ * @param {string} [options.locale] - Optional TikTok Studio locale override (defaults to TIKTOK_LOCALE env/config or 'en')
  */
 async function uploadSingleShortToTikTok({
   videoPath,
   thumbnailPath,
   caption,
   storyboardPath,
-  scheduleTime
-}) {
+  scheduleTime,
+  locale
+} = {}, deps = {}) {
+  if (!videoPath || typeof videoPath !== 'string') {
+    throw new Error('Missing required videoPath for TikTok upload');
+  }
+  if (!fs.existsSync(videoPath)) {
+    throw new Error(`Video file not found: ${videoPath}`);
+  }
+
+  const stageUpload = deps.stageUpload || config.stageUploadFile;
+  const removeStaged = deps.removeStaged || config.removeStagedUpload;
+  const getClient = deps.getClient || getClientForPage;
+  const pause = deps.sleep || sleep;
+  const jevClient = deps.jev || jev;
+
   let resolvedCaption = caption;
   if (!resolvedCaption && storyboardPath && fs.existsSync(storyboardPath)) {
     try {
@@ -58,27 +211,38 @@ async function uploadSingleShortToTikTok({
   // Loại bỏ ký tự xuống dòng để tránh làm crash Draft.js editor của TikTok
   resolvedCaption = resolvedCaption.replace(/\r?\n+/g, ' ').trim();
 
-  const winVideo = config.toWinPath(videoPath);
-  const winThumb = thumbnailPath ? config.toWinPath(thumbnailPath) : null;
+  let stagedVideo = null;
+  let stagedThumb = null;
+  let cdp = null;
 
-  console.log(`\n============================================================`);
-  console.log(`>>> TIKTOK UPLOAD & SCHEDULE (JEV DRIVEN): ${path.basename(videoPath)}`);
-  console.log(`    - Video: ${winVideo}`);
-  console.log(`    - Mode: ${scheduleTime ? `LÊN LỊCH (${typeof scheduleTime === 'string' ? scheduleTime : JSON.stringify(scheduleTime)})` : 'ĐĂNG NGAY (Now)'}`);
-  console.log(`    - Thumbnail: ${winThumb || '(Auto từ video)'}`);
-  console.log(`    - Caption: ${resolvedCaption}`);
-  console.log(`============================================================`);
-
-  const cdp = await getClientForPage('tiktok');
   try {
+    stagedVideo = stageUpload(videoPath);
+    const winVideo = stagedVideo.winPath;
+    let winThumb = null;
+    if (thumbnailPath && fs.existsSync(thumbnailPath)) {
+      stagedThumb = stageUpload(thumbnailPath);
+      winThumb = stagedThumb.winPath;
+    }
+
+    const uploadUrl = buildTikTokUploadUrl(locale);
+
+    console.log(`\n============================================================`);
+    console.log(`>>> TIKTOK UPLOAD & SCHEDULE (JEV DRIVEN): ${path.basename(videoPath)}`);
+    console.log(`    - Video: ${winVideo}`);
+    console.log(`    - Mode: ${scheduleTime ? `LÊN LỊCH (${typeof scheduleTime === 'string' ? scheduleTime : JSON.stringify(scheduleTime)})` : 'ĐĂNG NGAY (Now)'}`);
+    console.log(`    - Thumbnail: ${winThumb || '(Auto từ video)'}`);
+    console.log(`    - Caption: ${resolvedCaption}`);
+    console.log(`============================================================`);
+
+    cdp = await getClient('tiktok');
     await cdp.enableDialogHandling();
     await cdp.dismissModals();
     await cdp.send('DOM.enable');
 
     // 1. Chuyển hướng về Upload sạch
     console.log('[-] [1/6] Chuẩn bị không gian tải lên sạch...');
-    await cdp.send('Page.navigate', { url: 'https://www.tiktok.com/tiktokstudio/upload?lang=vi-VN' });
-    await sleep(4000);
+    await cdp.send('Page.navigate', { url: uploadUrl });
+    await pause(4000);
 
     // Nếu có modal Discard cũ tồn đọng, click Discard để dọn sạch form
     await cdp.evaluate(`(() => {
@@ -86,7 +250,7 @@ async function uploadSingleShortToTikTok({
       const discard = btns.find(b => (b.innerText || "").trim() === "Discard");
       if (discard) discard.click();
     })()`);
-    await sleep(1500);
+    await pause(1500);
     await dismissAllModals(cdp);
 
     // Xử lý card draft chưa lưu nếu có ("A video you were editing wasn’t saved. Continue editing?")
@@ -99,20 +263,20 @@ async function uploadSingleShortToTikTok({
       return false;
     })()`);
     if (hasDraftCard) {
-      await sleep(1000);
+      await pause(1000);
       await cdp.evaluate(`(() => {
         const btns = Array.from(document.querySelectorAll('.TUXModal button, [role=dialog] button, button'));
         const confirmDiscard = btns.find(b => b.innerText?.trim() === 'Discard' || b.innerText?.trim() === 'Hủy');
         if (confirmDiscard) confirmDiscard.click();
       })()`);
-      await sleep(1500);
+      await pause(1500);
     }
 
-    await sleep(500);
+    await pause(500);
 
     // Kiểm tra đăng nhập
     const pageSnippet = await cdp.evaluate('document.body.innerText.slice(0, 400)');
-    const loginState = jev.classify(pageSnippet, {
+    const loginState = jevClient.classify(pageSnippet, {
       logged_in: "User is in creator studio upload page",
       login_required: "Login page or sign in form"
     });
@@ -150,7 +314,7 @@ async function uploadSingleShortToTikTok({
         }
       } catch {}
 
-      await sleep(1000);
+      await pause(1000);
     }
 
     if (!fileNodeId) throw new Error('Không tìm thấy ô chọn file video trên TikTok Studio');
@@ -164,7 +328,7 @@ async function uploadSingleShortToTikTok({
     // 3. Chờ video xử lý hoàn tất
     let isVideoReady = false;
     for (let i = 0; i < 60; i++) {
-      await sleep(1500);
+      await pause(1500);
       await dismissAllModals(cdp);
       const readyCheck = await cdp.evaluate(`(() => {
         if (document.querySelector('video, .public-DraftEditor-content, [contenteditable="true"]')) return true;
@@ -198,7 +362,7 @@ async function uploadSingleShortToTikTok({
         if (details) details.click();
       }
     })()`);
-    await sleep(1500);
+    await pause(1500);
 
     // Xác thực số ký tự trên counter
     for (let i = 0; i < 15; i++) {
@@ -206,7 +370,7 @@ async function uploadSingleShortToTikTok({
       if (counterText && parseInt(counterText.split('/')[0], 10) >= resolvedCaption.length) {
         break;
       }
-      await sleep(1000);
+      await pause(1000);
       await cdp.evaluate(`(() => {
         const details = Array.from(document.querySelectorAll("div, span, h1, h2, h3, h4"))
           .find(e => e.innerText?.trim() === "Details" || e.innerText?.trim() === "Chi tiết");
@@ -224,7 +388,7 @@ async function uploadSingleShortToTikTok({
       })()`);
 
       if (clicked) {
-        await sleep(2000);
+        await pause(2000);
         let imgNodeId = 0;
         for (let i = 0; i < 15; i++) {
           await cdp.send('DOM.getDocument', { depth: -1 });
@@ -235,16 +399,16 @@ async function uploadSingleShortToTikTok({
             const nodeDesc = await cdp.send('DOM.requestNode', { objectId: evalRes.result.objectId });
             if (nodeDesc && nodeDesc.nodeId) { imgNodeId = nodeDesc.nodeId; break; }
           }
-          await sleep(1000);
+          await pause(1000);
         }
         if (imgNodeId) {
           await cdp.send('DOM.setFileInputFiles', { nodeId: imgNodeId, files: [winThumb] });
-          await sleep(3500);
+          await pause(3500);
           await cdp.evaluate(`(() => {
             const btns = Array.from(document.querySelectorAll('button')).filter(b => b.innerText && (b.innerText.trim() === 'Save' || b.innerText.trim() === 'Lưu'));
             if (btns.length > 0) btns[btns.length - 1].click();
           })()`);
-          await sleep(2000);
+          await pause(2000);
         }
       }
     }
@@ -256,14 +420,23 @@ async function uploadSingleShortToTikTok({
       // Parse scheduleTime
       let schedObj = null;
       if (typeof scheduleTime === 'string') {
-        const m = scheduleTime.match(/(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})\s+(\d{1,2}):(\d{2})/);
-        if (m) {
+        const dmy = scheduleTime.match(/(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})\s+(\d{1,2}):(\d{2})/);
+        const ymd = !dmy && scheduleTime.match(/(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})[T\s]+(\d{1,2}):(\d{2})/);
+        if (dmy) {
           schedObj = {
-            day: parseInt(m[1], 10),
-            month: parseInt(m[2], 10),
-            year: parseInt(m[3], 10),
-            hour: m[4].padStart(2, '0'),
-            minute: m[5].padStart(2, '0')
+            day: parseInt(dmy[1], 10),
+            month: parseInt(dmy[2], 10),
+            year: parseInt(dmy[3], 10),
+            hour: dmy[4].padStart(2, '0'),
+            minute: dmy[5].padStart(2, '0')
+          };
+        } else if (ymd) {
+          schedObj = {
+            year: parseInt(ymd[1], 10),
+            month: parseInt(ymd[2], 10),
+            day: parseInt(ymd[3], 10),
+            hour: ymd[4].padStart(2, '0'),
+            minute: ymd[5].padStart(2, '0')
           };
         }
       } else if (typeof scheduleTime === 'object') {
@@ -276,9 +449,9 @@ async function uploadSingleShortToTikTok({
         const label = radio?.closest("label") || radio?.parentElement;
         if (label) label.click();
       })()`);
-      await sleep(1000);
+      await pause(1000);
       await dismissAllModals(cdp);
-      await sleep(1000);
+      await pause(1000);
 
       await cdp.evaluate(`(() => {
         const radio = document.querySelector("input[name=postSchedule][value=schedule]");
@@ -294,25 +467,11 @@ async function uploadSingleShortToTikTok({
           const input = Array.from(document.querySelectorAll("input.TUXTextInputCore-input")).find(i => /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(i.value));
           if (input) input.click();
         })()`);
-        await sleep(1000);
+        await pause(1000);
 
-        // 2. Chuyển tháng nếu cần (Hỗ trợ đầy đủ 12 tháng - ARCH-04)
-        const monthNames = [
-          "January", "February", "March", "April", "May", "June",
-          "July", "August", "September", "October", "November", "December"
-        ];
-        const targetMonthName = monthNames[schedObj.month - 1] || "September";
-        await cdp.evaluate(`(() => {
-          const header = document.querySelector(".month-header-wrapper");
-          if (!header) return;
-          const isTarget = header.innerText.includes("${targetMonthName}") || header.innerText.includes("Tháng ${schedObj.month}");
-          if (!isTarget) {
-            const arrows = Array.from(header.querySelectorAll("span.arrow, .arrow"));
-            const next = arrows[1];
-            if (next) next.click();
-          }
-        })()`);
-        await sleep(800);
+        // 2. Chuyển tháng nếu cần (lặp tối đa 12 tháng, khớp cả tháng và năm)
+        await navigateToCalendarMonth(cdp, schedObj, { sleep: pause });
+        await pause(800);
 
         // 3. Chọn ngày đích
         await cdp.evaluate(`(() => {
@@ -320,14 +479,14 @@ async function uploadSingleShortToTikTok({
           const targetDay = days.find(d => (d.innerText || "").trim() === "${parseInt(schedObj.day, 10)}");
           if (targetDay) targetDay.click();
         })()`);
-        await sleep(1000);
+        await pause(1000);
 
         // 4. Mở Time Picker bằng cách click vào input giờ
         await cdp.evaluate(`(() => {
           const input = Array.from(document.querySelectorAll("input.TUXTextInputCore-input")).find(i => /^[0-9]{2}:[0-9]{2}$/.test(i.value));
           if (input) input.click();
         })()`);
-        await sleep(1000);
+        await pause(1000);
 
         // 5. Click chọn giờ và phút bằng coordinates qua CDP
         const coords = await cdp.evaluate(`(() => {
@@ -347,16 +506,16 @@ async function uploadSingleShortToTikTok({
 
         if (coords) {
           await cdp.clickMouse(coords.h.x, coords.h.y);
-          await sleep(500);
+          await pause(500);
           await cdp.clickMouse(coords.m.x, coords.m.y);
-          await sleep(500);
+          await pause(500);
         }
 
         // Đóng timepicker bằng cách click ngoài
         await cdp.evaluate(`(() => {
           document.querySelector("h1, h2, h3, .contents-wrapper")?.click();
         })()`);
-        await sleep(1000);
+        await pause(1000);
       }
     }
 
@@ -374,7 +533,7 @@ async function uploadSingleShortToTikTok({
       }
     })()`);
 
-    await sleep(2000);
+    await pause(2000);
 
     // Xử lý modal "Continue to post? Post now" hoặc cảnh báo bản quyền / discard
     await cdp.evaluate(`(() => {
@@ -391,9 +550,9 @@ async function uploadSingleShortToTikTok({
     // 8. Chờ xác nhận điều hướng về trang quản lý nội dung (/content)
     let confirmed = false;
     for (let i = 0; i < 20; i++) {
-      await sleep(2000);
+      await pause(2000);
       const url = await cdp.evaluate("window.location.href");
-      if (url.includes("/content") && !url.includes("/upload")) {
+      if (typeof url === 'string' && url.includes("/content") && !url.includes("/upload")) {
         console.log(`    [✓] XÁC NHẬN: Video đã được ${isSchedule ? 'lên lịch' : 'đăng'} thành công lên TikTok Studio!`);
         confirmed = true;
         break;
@@ -412,28 +571,54 @@ async function uploadSingleShortToTikTok({
     }
 
     if (!confirmed) {
-      console.log(`    [i] Lệnh ${isSchedule ? 'Schedule' : 'Post'} đã được gửi.`);
+      throw new Error(
+        `TikTok Studio ${isSchedule ? 'schedule' : 'publish'} was not confirmed (page did not navigate to /content after submission).`
+      );
     }
 
-    return { success: true, video: winVideo };
+    return { success: true, confirmed: true, video: winVideo };
   } catch (err) {
-    const errorDir = path.join(config.PROJECT_DIR, 'renders', 'qa_inspect');
-    const errorFile = `tt_error_${Date.now()}.png`;
-    let errorScreenshot = path.join(errorDir, errorFile);
-    if (cdp && typeof cdp.captureDiagnosticScreenshot === 'function') {
-      const saved = await cdp.captureDiagnosticScreenshot(errorFile, errorDir).catch(() => null);
-      if (saved) errorScreenshot = saved;
-    } else if (cdp) {
-      await cdp.captureScreenshot(errorScreenshot).catch(() => {});
+    if (cdp) {
+      const errorDir = path.join(config.PROJECT_DIR, 'renders', 'qa_inspect');
+      const errorFile = `tt_error_${Date.now()}.png`;
+      let errorScreenshot = path.join(errorDir, errorFile);
+      if (typeof cdp.captureDiagnosticScreenshot === 'function') {
+        const saved = await cdp.captureDiagnosticScreenshot(errorFile, errorDir).catch(() => null);
+        if (saved) errorScreenshot = saved;
+      } else if (typeof cdp.captureScreenshot === 'function') {
+        await cdp.captureScreenshot(errorScreenshot).catch(() => {});
+      }
+      console.error(`[!] Lỗi TikTok upload: ${err.message}. Đã chụp màn hình chẩn đoán tại: ${errorScreenshot}`);
+    } else {
+      console.error(`[!] Lỗi TikTok upload: ${err.message}`);
     }
-    console.error(`[!] Lỗi TikTok upload: ${err.message}. Đã chụp màn hình chẩn đoán tại: ${errorScreenshot}`);
     throw err;
   } finally {
-    cdp.close();
+    if (cdp && typeof cdp.close === 'function') {
+      try {
+        await cdp.close();
+      } catch {}
+    }
+    if (stagedVideo && stagedVideo.stagedPath) {
+      if (removeStaged(stagedVideo.stagedPath, videoPath)) {
+        console.log(`[✓] Removed temporary staged video copy: ${stagedVideo.stagedPath}`);
+      }
+    }
+    if (stagedThumb && stagedThumb.stagedPath) {
+      if (removeStaged(stagedThumb.stagedPath, thumbnailPath)) {
+        console.log(`[✓] Removed temporary staged thumbnail copy: ${stagedThumb.stagedPath}`);
+      }
+    }
   }
 }
 
 module.exports = {
+  DEFAULT_TIKTOK_LOCALE,
+  MAX_CALENDAR_MONTH_STEPS,
+  resolveTikTokLocale,
+  buildTikTokUploadUrl,
+  matchesCalendarMonthHeader,
+  navigateToCalendarMonth,
   uploadSingleShortToTikTok,
   dismissAllModals
 };
