@@ -8,7 +8,8 @@ printf '%s\n' "🔍 [Pre-Commit Guard] Đang quét toàn bộ file staged kiểm
 REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
 
 # Structural patterns for YouTube Channel IDs, standard API keys / tokens, and PEM private keys
-PATTERN="(^|[^a-zA-Z0-9_-])UC[a-zA-Z0-9_-]{22}($|[^a-zA-Z0-9_-])|(^|[^a-zA-Z0-9_-])(sk-ant-[a-zA-Z0-9_-]{16,}|sk-proj-[a-zA-Z0-9_-]{20,}|sk-or-v1-[a-f0-9]{32,}|sk-[a-zA-Z0-9]{20,}|vck_[a-zA-Z0-9]{20,}|AIza[0-9A-Za-z_-]{20,}|ghp_[a-zA-Z0-9]{20,}|github_pat_[a-zA-Z0-9_]{20,}|AKIA[0-9A-Z]{16})($|[^a-zA-Z0-9_-])|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"
+CASE_SENSITIVE_PATTERN="(^|[^a-zA-Z0-9_-])(sk-ant-[a-zA-Z0-9_-]{16,}|sk-proj-[a-zA-Z0-9_-]{20,}|sk-or-v1-[a-f0-9]{32,}|sk-[a-zA-Z0-9]{20,}|vck_[a-zA-Z0-9]{20,}|AIza[0-9A-Za-z_-]{20,}|ghp_[a-zA-Z0-9]{20,}|github_pat_[a-zA-Z0-9_]{20,}|AKIA[0-9A-Z]{16})($|[^a-zA-Z0-9_-])|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"
+CASE_INSENSITIVE_PATTERN="(^|[^a-zA-Z0-9_-])UC[a-zA-Z0-9_-]{22}($|[^a-zA-Z0-9_-])"
 
 # Load & regex-escape custom private tokens (including YOUTUBE_CHANNELS_JSON) from local gitignored .env
 EXTRA_TOKENS=""
@@ -87,21 +88,27 @@ if [ -f "$REPO_ROOT/.env" ]; then
   fi
 
   if [ -n "$EXTRA_TOKENS" ]; then
-    PATTERN=$(printf '%s|%s' "$PATTERN" "$EXTRA_TOKENS")
+    CASE_INSENSITIVE_PATTERN=$(printf '%s|%s' "$CASE_INSENSITIVE_PATTERN" "$EXTRA_TOKENS")
   fi
 fi
 
 # Pre-validate pattern syntax fail-closed (A06)
-printf '' | grep -E "$PATTERN" >/dev/null 2>&1
+printf '' | grep -E -- "$CASE_SENSITIVE_PATTERN" >/dev/null 2>&1
+if [ $? -eq 2 ]; then
+  printf "❌ [BLOCK] Lỗi cú pháp regex trong Zero-Leak pattern!\n" >&2
+  exit 1
+fi
+printf '' | grep -iE -- "$CASE_INSENSITIVE_PATTERN" >/dev/null 2>&1
 if [ $? -eq 2 ]; then
   printf "❌ [BLOCK] Lỗi cú pháp regex trong Zero-Leak pattern hoặc cấu hình .env!\n" >&2
   exit 1
 fi
 
 # Safe null-terminated iteration over staged files (does not blind-skip .env.example)
-git diff --cached --name-only -z | xargs -0 sh -c '
-  PATTERN=$1
-  shift
+git diff --cached --name-only -z --diff-filter=ACMRT | xargs -0 sh -c '
+  CASE_SENSITIVE_PATTERN=$1
+  CASE_INSENSITIVE_PATTERN=$2
+  shift 2
   LEAKS=""
 
   for file in "$@"; do
@@ -143,14 +150,27 @@ git diff --cached --name-only -z | xargs -0 sh -c '
     [ -z "$ADDED_LINES" ] && continue
 
     # Scan for YouTube Channel IDs, secrets, PEM private keys, and .env custom tokens
-    FILE_DIFF=$(printf "%s\n" "$ADDED_LINES" | grep -iE "$PATTERN")
-    GREP_STATUS=$?
+    FILE_DIFF_CS=$(printf "%s\n" "$ADDED_LINES" | grep -E -- "$CASE_SENSITIVE_PATTERN")
+    GREP_CS_STATUS=$?
 
-    if [ $GREP_STATUS -eq 2 ]; then
+    if [ $GREP_CS_STATUS -eq 2 ]; then
       printf "  [✗] Lỗi cú pháp regex khi quét file %s\n" "$file" >&2
       LEAKS="yes"
       continue
-    elif [ -n "$FILE_DIFF" ]; then
+    elif [ -n "$FILE_DIFF_CS" ]; then
+      printf "  [✗] Vi phạm bảo mật trong %s: Phát hiện mẫu dữ liệu nhạy cảm (Nội dung đã được che chắn an toàn)\n" "$file"
+      LEAKS="yes"
+      continue
+    fi
+
+    FILE_DIFF_CI=$(printf "%s\n" "$ADDED_LINES" | grep -iE -- "$CASE_INSENSITIVE_PATTERN")
+    GREP_CI_STATUS=$?
+
+    if [ $GREP_CI_STATUS -eq 2 ]; then
+      printf "  [✗] Lỗi cú pháp regex khi quét file %s\n" "$file" >&2
+      LEAKS="yes"
+      continue
+    elif [ -n "$FILE_DIFF_CI" ]; then
       printf "  [✗] Vi phạm bảo mật trong %s: Phát hiện mẫu dữ liệu nhạy cảm (Nội dung đã được che chắn an toàn)\n" "$file"
       LEAKS="yes"
       continue
@@ -173,7 +193,7 @@ git diff --cached --name-only -z | xargs -0 sh -c '
     printf "%s\n" "👉 Vui lòng loại bỏ Channel ID, khóa bí mật, đường dẫn cá nhân hoặc file riêng tư trước khi commit."
     exit 1
   fi
-' sh "$PATTERN" || exit 1
+' sh "$CASE_SENSITIVE_PATTERN" "$CASE_INSENSITIVE_PATTERN" || exit 1
 
 printf '%s\n' "✅ [Pre-Commit Guard] Kiểm tra hoàn tất: Toàn bộ code staged đạt chuẩn Zero-Leak!"
 exit 0

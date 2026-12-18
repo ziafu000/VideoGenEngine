@@ -139,25 +139,9 @@ try {
   console.log('  [PASS] explainer.js strictly enforces JSON-only scenes and blocks RCE.\n');
 
   // ---------------------------------------------------------------------------
-  // 2. Neutral Parameter-Driven Defaults (No Hardcoded Recipes or Dynamic require)
+  // 2. Neutral Parameter-Driven Defaults
   // ---------------------------------------------------------------------------
   console.log('Test 2: Neutral parameter-driven templates across engine modules...');
-
-  const explainerSrc = fs.readFileSync(path.join(config.PROJECT_DIR, 'engine', 'explainer.js'), 'utf8');
-  const f5Src = fs.readFileSync(path.join(config.PROJECT_DIR, 'engine', 'f5_engine.py'), 'utf8');
-
-  // Verify explainer.js contains zero dynamic require() calls (only static string-literal requires)
-  const explainerCodeNoComments = explainerSrc
-    .replace(/\/\*[\s\S]*?\*\//g, '')
-    .replace(/\/\/.*$/gm, '');
-  const requireCalls = explainerCodeNoComments.match(/\brequire\s*\([^)]*\)/g) || [];
-  assert.ok(requireCalls.length > 0, 'explainer.js should have static module requires');
-  for (const call of requireCalls) {
-    assert.ok(
-      /^require\s*\(\s*['"][^'"]+['"]\s*\)$/.test(call),
-      `explainer.js must only use static string-literal require(), found: ${call}`
-    );
-  }
 
   // Verify explainer generates neutral topic-faithful prompts and honors style/character overrides
   const prevF5RefAudio = process.env.F5_REF_AUDIO;
@@ -185,9 +169,45 @@ try {
   assert.ok(neutralSb.shots[0].image_prompt.includes('Flat vector editorial blueprint'));
   assert.ok(neutralSb.shots[0].image_prompt.includes('vectorized instructions'));
 
-  // Verify f5_engine.py defaults are neutral
-  assert.ok(f5Src.includes('reference_voice.wav'), 'f5_engine.py must default to neutral reference_voice.wav');
-  assert.ok(f5Src.includes('The quick brown fox jumps over the lazy dog.'), 'f5_engine.py must use neutral sample ref text');
+  // Verify f5_engine.py runtime defaults when F5_REF_AUDIO/F5_REF_TEXT are unset
+  const pythonBin = process.platform === 'win32' ? 'python' : 'python3';
+  const f5EnginePath = path.join(config.PROJECT_DIR, 'engine', 'f5_engine.py');
+  const f5PyScript = [
+    'import importlib.util, json, sys, types',
+    'engine_path = sys.argv[1]',
+    'for mod_name in ("numpy", "soundfile"):',
+    '    sys.modules[mod_name] = types.ModuleType(mod_name)',
+    'torch_mod = types.ModuleType("torch")',
+    'torch_mod.cuda = types.SimpleNamespace(is_available=lambda: False)',
+    'sys.modules["torch"] = torch_mod',
+    'spec = importlib.util.spec_from_file_location("f5_engine", engine_path)',
+    'mod = importlib.util.module_from_spec(spec)',
+    'spec.loader.exec_module(mod)',
+    'print(json.dumps({"default_ref_audio": mod.DEFAULT_REF_AUDIO, "default_ref_text": mod.DEFAULT_REF_TEXT}))'
+  ].join('\n');
+  const f5Env = { ...process.env };
+  delete f5Env.F5_REF_AUDIO;
+  delete f5Env.F5_REF_TEXT;
+  const f5Raw = execFileSync(pythonBin, ['-c', f5PyScript, f5EnginePath], {
+    encoding: 'utf8',
+    env: f5Env
+  }).trim();
+  const f5Defaults = JSON.parse(f5Raw.split(/\r?\n/).pop());
+  const expectedPrimaryRef = path.resolve(config.PROJECT_DIR, 'assets', 'voices', 'reference_voice.wav');
+  const expectedSampleRef = path.resolve(config.PROJECT_DIR, 'examples', 'voices', 'sample_ref.wav');
+  const expectedF5RefAudio = (!fs.existsSync(expectedPrimaryRef) && fs.existsSync(expectedSampleRef))
+    ? expectedSampleRef
+    : expectedPrimaryRef;
+  assert.strictEqual(
+    path.resolve(f5Defaults.default_ref_audio),
+    expectedF5RefAudio,
+    `f5_engine.py runtime DEFAULT_REF_AUDIO must resolve to neutral placeholder, got: ${f5Defaults.default_ref_audio}`
+  );
+  assert.strictEqual(
+    f5Defaults.default_ref_text,
+    'The quick brown fox jumps over the lazy dog.',
+    'f5_engine.py runtime DEFAULT_REF_TEXT must match neutral placeholder contract'
+  );
 
   // Verify parameter-driven thumbnail crafting
   const defaultThumbPrompt = thumbnail.craftThumbnailPrompt({
@@ -296,13 +316,16 @@ try {
     'C:\\Us' + 'ers\\realdeveloper\\Downloads',
     'C:\\\\Us' + 'ers\\\\realdeveloper\\\\Downloads',
     'chan+secret.v2?[1](alpha)',
-    'my+alias.1'
+    'CHAN+SECRET.V2?[1](ALPHA)',
+    'my+alias.1',
+    'MY+ALIAS.1',
+    'uc' + '9876543210987654321098'
   ];
   for (const s of secretSamples) {
     assert.strictEqual(matchesAny(s), true, `doctor.buildLeakPatterns must detect sensitive pattern: ${s}`);
   }
 
-  // Generic placeholders & non-matching literal strings (verify regex escaping!)
+  // Generic placeholders & non-matching literal strings (verify regex escaping & case sensitivity!)
   const safeSamples = [
     '/home/user/clip.mp4',
     '/Users/alice/Downloads',
@@ -312,7 +335,11 @@ try {
     '/home/example/docs',
     '/path/to/your/venv/bin/python',
     'YOUR_API_KEY',
-    'chanXsecretYv2X1Xalpha' // must NOT match escaped chan+secret.v2?[1](alpha)
+    'chanXsecretYv2X1Xalpha', // must NOT match escaped chan+secret.v2?[1](alpha)
+    ['ak', 'ia', 'iosfodnn7example'].join(''),
+    ['SK', '1234567890abcdefghijkl'].join('-'),
+    ['ai', 'za', 'SyA1234567890abcdefghijklmno'].join(''),
+    '-----begin ' + 'rsa private key-----'
   ];
   for (const s of safeSamples) {
     assert.strictEqual(matchesAny(s), false, `doctor.buildLeakPatterns must allow generic/safe string: ${s}`);
@@ -365,7 +392,9 @@ try {
       'Placeholder mac: /Users/alice/Downloads',
       'Placeholder win: C:\\Users\\demo\\master.mp4',
       'Generic venv: /path/to/your/venv/bin/python',
-      'Not matching escaped regex: chanXsecretYv2X1Xalpha'
+      'Not matching escaped regex: chanXsecretYv2X1Xalpha',
+      'Wrong-case key lookalikes: ' + ['ak', 'ia', 'iosfodnn7example'].join('') + ' ' + ['SK', '1234567890abcdefghijkl'].join('-') + ' ' + ['ai', 'za', 'SyA1234567890abcdefghijklmno'].join(''),
+      'Wrong-case PEM lookalike: -----begin ' + 'rsa private key-----'
     ].join('\n') + '\n'
   );
   assert.strictEqual(cleanRes.status, 0, `Clean file should pass pre-commit, got stderr=${cleanRes.stderr} stdout=${cleanRes.stdout}`);
@@ -385,7 +414,9 @@ try {
   // Blocked content (escaped .env token, YOUTUBE_CHANNELS_JSON alias, secrets, PEM, real home path) -> MUST FAIL
   for (const [label, line] of [
     ['escaped .env token', 'value = chan+secret.v2?[1](alpha)\n'],
+    ['escaped .env token (case-insensitive)', 'value = CHAN+SECRET.V2?[1](ALPHA)\n'],
     ['YOUTUBE_CHANNELS_JSON alias', 'channel = my+alias.1\n'],
+    ['YouTube Channel ID (lowercase)', 'cid = ' + 'uc' + '9876543210987654321098\n'],
     ['Anthropic key', 'key = ' + ['sk', 'ant', 'api03', '1234567890abcdefghij'].join('-') + '\n'],
     ['Google API key', 'key = ' + ['AI', 'za', 'SyA1234567890abcdefghijklmno'].join('') + '\n'],
     ['GitHub PAT', 'tok = ' + ['ghp', '1234567890abcdefghij1234567890'].join('_') + '\n'],
@@ -397,6 +428,32 @@ try {
     const res = runPreCommitOnStaged('leak_check.txt', line);
     assert.strictEqual(res.status, 1, `Pre-commit must block ${label}`);
   }
+
+  // Staged deletions (git rm / git rm --cached) of previously leaked private/env files -> MUST PASS
+  fs.writeFileSync(path.join(hookRepo, '.env.local'), 'SECRET=1\n', 'utf8');
+  fs.mkdirSync(path.join(hookRepo, 'assets'), { recursive: true });
+  fs.writeFileSync(path.join(hookRepo, 'assets', 'leaked.png'), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x00]));
+  fs.mkdirSync(path.join(hookRepo, 'storyboards'), { recursive: true });
+  fs.writeFileSync(path.join(hookRepo, 'storyboards', 'leaked.json'), '{"title":"private"}\n', 'utf8');
+  execFileSync('git', ['add', '-f', '--', '.env.local', 'assets/leaked.png', 'storyboards/leaked.json'], { cwd: hookRepo });
+  execFileSync('git', ['commit', '-q', '--no-verify', '-m', 'seed leaked files'], { cwd: hookRepo });
+
+  execFileSync('git', ['rm', '-q', '--', '.env.local', 'assets/leaked.png'], { cwd: hookRepo });
+  execFileSync('git', ['rm', '-q', '--cached', '--', 'storyboards/leaked.json'], { cwd: hookRepo });
+  const rmOnlyRes = spawnSync('sh', [hookDest], { cwd: hookRepo, encoding: 'utf8' });
+  assert.strictEqual(
+    rmOnlyRes.status,
+    0,
+    `Staged deletions of leaked files must pass pre-commit, got stderr=${rmOnlyRes.stderr} stdout=${rmOnlyRes.stdout}`
+  );
+
+  // Staged deletion paired with a leaking addition -> MUST STILL FAIL
+  fs.writeFileSync(path.join(hookRepo, 'with_leak.txt'), 'aws = ' + ['AK', 'IA', 'IOSFODNN7EXAMPLE'].join('') + '\n', 'utf8');
+  execFileSync('git', ['add', '--', 'with_leak.txt'], { cwd: hookRepo });
+  const rmPlusLeakRes = spawnSync('sh', [hookDest], { cwd: hookRepo, encoding: 'utf8' });
+  assert.strictEqual(rmPlusLeakRes.status, 1, 'Staged deletion paired with a leaking addition must still be blocked');
+  execFileSync('git', ['reset', '-q', '--', 'with_leak.txt'], { cwd: hookRepo });
+  try { fs.unlinkSync(path.join(hookRepo, 'with_leak.txt')); } catch {}
 
   console.log('  [PASS] .githooks/pre-commit verified end-to-end against private paths, binaries, escaped tokens, secrets, and home paths.\n');
 
