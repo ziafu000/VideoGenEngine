@@ -132,7 +132,7 @@ Lệnh điều phối:
   ./videogen bridge [status]
       Kiểm tra hoặc tự động kích hoạt Chrome CDP bridge trên Windows.
 
-  ./videogen explainer <transcript.txt | "text"> [--title="..."] [--series="..."] [--ep="..."] [--ratio=16:9|9:16] [--scenes=scenes.js] [--out=storyboard.json]
+  ./videogen explainer <transcript.txt | "text"> [--title="..."] [--series="..."] [--ep="..."] [--ratio=16:9|9:16] [--scenes=scenes.json] [--out=storyboard.json]
       Tự động phân tích transcript thành các mệnh đề thị giác (semantic clauses 1.5s–2.5s),
       phân loại chiến lược hình ảnh (LITERAL, METAPHOR, TITLE_CARD, SPLIT_SCREEN, POSE_CHURN),
       và sinh storyboard hoàn chỉnh với prompt Nano Banana 3 chuẩn mực (0 API credit).

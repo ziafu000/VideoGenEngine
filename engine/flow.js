@@ -3253,12 +3253,7 @@ async function generateVideoShot({
         }
 
         if (attempt < maxAttempts) {
-          activePrompt = String(activePrompt || '')
-            .replace(/\bcollapsed\b/gi, 'abandoned')
-            .replace(/\btilted in the mud trailing thick black smoke\b/gi, 'parked in the muddy field')
-            .replace(/\bthick black smoke\b/gi, 'morning mist')
-            .replace(/\bbarbed-wire\b/gi, 'wooden perimeter')
-            .replace(/\bbombardment\b/gi, 'storm');
+          activePrompt = sanitizePromptForPolicyRetry(activePrompt);
           await sleep(4000);
         } else {
           throw shotErr;
@@ -3298,6 +3293,16 @@ function detectInsufficientCredits(state = {}) {
   return { outOfCredits: false, msg: '' };
 }
 
+// Pure helper: generic policy-safe prompt softening for retry attempts
+function sanitizePromptForPolicyRetry(prompt) {
+  return String(prompt || '')
+    .replace(/\b(explosions?|exploding|detonations?)\b/gi, 'dramatic flash of light')
+    .replace(/\b(blood|bloody|gore|gory)\b/gi, 'dramatic shadow')
+    .replace(/\b(weapons?|gunfire|shooting)\b/gi, 'tense standoff')
+    .replace(/\b(violent|violently|brutal|brutally)\b/gi, 'intense')
+    .replace(/\b(destroyed|destruction|ruined)\b/gi, 'weathered');
+}
+
 // Pure helper: classify a shot render error to decide between abort, session recovery, or plain retry
 function classifyFlowShotError(message) {
   const msg = String(message || '');
@@ -3313,6 +3318,7 @@ function classifyFlowShotError(message) {
 module.exports = {
   detectInsufficientCredits,
   classifyFlowShotError,
+  sanitizePromptForPolicyRetry,
   disableNewAgentExperience,
   ensureAgentModeOff,
   ratioTriggerToken,

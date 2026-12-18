@@ -165,9 +165,50 @@ function escapeRegex(str) {
   return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+const BINARY_EXTENSIONS = new Set([
+  '.mp4', '.mov', '.mkv', '.avi', '.webm', '.gif', '.webp',
+  '.png', '.jpg', '.jpeg', '.ico', '.bmp', '.tif', '.tiff',
+  '.mp3', '.wav', '.ogg', '.flac', '.m4a', '.aac',
+  '.glb', '.gltf', '.blend', '.fbx', '.obj',
+  '.zip', '.tar', '.gz', '.bz2', '.xz', '.7z', '.rar',
+  '.pdf', '.woff', '.woff2', '.ttf', '.otf', '.eot',
+  '.exe', '.dll', '.so', '.dylib', '.bin', '.dat', '.sqlite', '.db'
+]);
+
+function isBinaryFile(filePath) {
+  const ext = path.extname(String(filePath || '')).toLowerCase();
+  if (BINARY_EXTENSIONS.has(ext)) return true;
+  let fd;
+  try {
+    fd = fs.openSync(filePath, 'r');
+    const probe = Buffer.alloc(8192);
+    const bytesRead = fs.readSync(fd, probe, 0, probe.length, 0);
+    return probe.subarray(0, bytesRead).includes(0);
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) {
+      try { fs.closeSync(fd); } catch {}
+    }
+  }
+}
+
+function isBlockedEnvFile(filePath) {
+  const norm = String(filePath || '').replace(/\\/g, '/');
+  const base = path.posix.basename(norm);
+  const isEnv = base === '.env' || base.startsWith('.env.') || base.endsWith('.env');
+  return isEnv && base !== '.env.example';
+}
+
+function isBlockedPrivateDirPath(filePath) {
+  const norm = String(filePath || '').replace(/\\/g, '/').replace(/^\.\//, '');
+  if (path.posix.basename(norm) === '.gitkeep') return false;
+  return /^(?:assets|audio|output|renders|storyboards)\//.test(norm);
+}
+
 /**
  * Build Zero-Leak regex patterns using structural rules and optional custom tokens from local .env.
- * Strictly contains zero hardcoded Base64 or plaintext private channel/personal identifiers in tracked code.
+ * Strictly contains zero hardcoded private channel/personal identifiers in tracked code.
  */
 function buildLeakPatterns(projectDir = config.PROJECT_DIR) {
   const patterns = [
@@ -176,16 +217,38 @@ function buildLeakPatterns(projectDir = config.PROJECT_DIR) {
       regex: /(?:^|[^a-zA-Z0-9_-])UC[a-zA-Z0-9_-]{22}(?:$|[^a-zA-Z0-9_-])/i
     },
     {
-      name: 'Gateway / AI Provider API Key Pattern',
-      regex: /\b(?:sk-proj-[a-zA-Z0-9_-]{20,}|sk-or-v1-[a-f0-9]{32,}|vck_[a-zA-Z0-9]{20,})\b/
+      name: 'API Key / Secret Token Pattern',
+      regex: /(?:^|[^a-zA-Z0-9_-])(?:sk-ant-[a-zA-Z0-9_-]{16,}|sk-proj-[a-zA-Z0-9_-]{20,}|sk-or-v1-[a-f0-9]{32,}|sk-[a-zA-Z0-9]{20,}|vck_[a-zA-Z0-9]{20,}|AIza[0-9A-Za-z_-]{20,}|ghp_[a-zA-Z0-9]{20,}|github_pat_[a-zA-Z0-9_]{20,}|AKIA[0-9A-Z]{16})(?:$|[^a-zA-Z0-9_-])/
+    },
+    {
+      name: 'Private Key Block (PEM)',
+      regex: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/
+    },
+    {
+      name: 'Private Local Home Path',
+      regex: /(?:^|[^a-zA-Z0-9_.:-])(?:\/home\/|\/Users\/|\/mnt\/[a-zA-Z]\/Users\/|[a-zA-Z]:(?:\\{1,2}|\/)Users(?:\\{1,2}|\/))(?!(?:your[_a-z0-9-]*|user|username|example|sample|demo|test|testuser|synthetic|alice|bob|placeholder|default|public|guest|runner|runneradmin)(?:$|[^a-zA-Z0-9._-]))[a-zA-Z0-9._-]+/i
     }
   ];
 
   const customTokens = new Set();
-  const isPlaceholderToken = (tok) => /^YOUR_[A-Z0-9_]+$/i.test(tok) || /^your[-_]/i.test(tok);
-  const addTokensFromRaw = (raw) => {
+  const isPlaceholderToken = (tok) => /^YOUR_[A-Z0-9_]+$/i.test(tok) || /^your[-_]/i.test(tok) || /^(?:example|sample|placeholder)$/i.test(tok);
+  const stripOuterQuotes = (raw) => {
+    const t = String(raw || '').trim();
+    if ((t.startsWith('"') && t.endsWith('"')) || (t.startsWith("'") && t.endsWith("'"))) {
+      return t.slice(1, -1).trim();
+    }
+    return t;
+  };
+  const addSingleToken = (raw) => {
     if (!raw || typeof raw !== 'string') return;
-    const cleaned = raw.trim().replace(/^['"]|['"]$/g, '');
+    const tok = stripOuterQuotes(raw);
+    if (tok && tok.length >= 3 && !isPlaceholderToken(tok)) {
+      customTokens.add(tok);
+    }
+  };
+  const addTokensFromList = (raw) => {
+    if (!raw || typeof raw !== 'string') return;
+    const cleaned = stripOuterQuotes(raw);
     for (const part of cleaned.split(/[|,]/)) {
       const tok = part.trim();
       if (tok && tok.length >= 3 && !isPlaceholderToken(tok)) {
@@ -193,13 +256,28 @@ function buildLeakPatterns(projectDir = config.PROJECT_DIR) {
       }
     }
   };
+  const addTokensFromChannelsJson = (raw) => {
+    if (!raw || typeof raw !== 'string') return;
+    try {
+      const parsed = JSON.parse(stripOuterQuotes(raw));
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        for (const [alias, chId] of Object.entries(parsed)) {
+          addSingleToken(alias);
+          if (typeof chId === 'string') addSingleToken(chId);
+        }
+      }
+    } catch {}
+  };
 
-  addTokensFromRaw(process.env.ZERO_LEAK_BLOCKLIST);
-  addTokensFromRaw(process.env.PRIVATE_BLOCKLIST);
-  addTokensFromRaw(process.env.LEAK_BLOCKLIST);
-  addTokensFromRaw(process.env.YOUTUBE_CHANNEL_ID);
-  addTokensFromRaw(process.env.VIDEOGEN_GATEWAY_API_KEY);
-  addTokensFromRaw(process.env.TYPESAFE_API_KEY);
+  addTokensFromList(process.env.ZERO_LEAK_BLOCKLIST);
+  addTokensFromList(process.env.PRIVATE_BLOCKLIST);
+  addTokensFromList(process.env.LEAK_BLOCKLIST);
+  addSingleToken(process.env.YOUTUBE_CHANNEL_ID);
+  addTokensFromChannelsJson(process.env.YOUTUBE_CHANNELS_JSON);
+  addSingleToken(process.env.VIDEOGEN_GATEWAY_API_KEY);
+  addSingleToken(process.env.TYPESAFE_API_KEY);
+  addSingleToken(process.env.FACEBOOK_ASSET_ID);
+  addSingleToken(process.env.FACEBOOK_BUSINESS_ID);
 
   // Also parse local .env directly if present in projectDir
   const envFile = path.join(projectDir, '.env');
@@ -207,20 +285,16 @@ function buildLeakPatterns(projectDir = config.PROJECT_DIR) {
     try {
       const lines = fs.readFileSync(envFile, 'utf8').split(/\r?\n/);
       for (const line of lines) {
-        const m = line.match(/^(ZERO_LEAK_BLOCKLIST|PRIVATE_BLOCKLIST|LEAK_BLOCKLIST|YOUTUBE_CHANNEL_ID|YOUTUBE_CHANNELS_JSON|VIDEOGEN_GATEWAY_API_KEY|TYPESAFE_API_KEY)=(.*)$/);
+        const m = line.match(/^(ZERO_LEAK_BLOCKLIST|PRIVATE_BLOCKLIST|LEAK_BLOCKLIST|YOUTUBE_CHANNEL_ID|YOUTUBE_CHANNELS_JSON|VIDEOGEN_GATEWAY_API_KEY|TYPESAFE_API_KEY|FACEBOOK_ASSET_ID|FACEBOOK_BUSINESS_ID)=(.*)$/);
         if (!m) continue;
         const key = m[1];
-        const val = m[2].trim().replace(/^['"]|['"]$/g, '');
+        const val = m[2];
         if (key === 'YOUTUBE_CHANNELS_JSON') {
-          try {
-            const parsed = JSON.parse(val);
-            for (const [alias, chId] of Object.entries(parsed)) {
-              if (alias && alias.length >= 3) customTokens.add(alias);
-              if (typeof chId === 'string' && chId.length >= 3) customTokens.add(chId);
-            }
-          } catch {}
+          addTokensFromChannelsJson(val);
+        } else if (key === 'ZERO_LEAK_BLOCKLIST' || key === 'PRIVATE_BLOCKLIST' || key === 'LEAK_BLOCKLIST') {
+          addTokensFromList(val);
         } else {
-          addTokensFromRaw(val);
+          addSingleToken(val);
         }
       }
     } catch {}
@@ -288,33 +362,33 @@ async function runSecurityChecks(projectDir = config.PROJECT_DIR) {
       .map(f => f.trim())
       .filter(Boolean);
 
-    const envTracked = trackedFiles.filter(f => (f === '.env' || f.endsWith('/.env') || f.endsWith('.env')) && !f.endsWith('.env.example'));
+    const envTracked = trackedFiles.filter(isBlockedEnvFile);
     if (envTracked.length === 0) {
-      console.log(`  [✓] File bảo mật (.env): Được bảo vệ an toàn (Không track trên Git)`);
+      console.log(`  [✓] File bảo mật (.env*): Được bảo vệ an toàn (Không track trên Git)`);
     } else {
       console.log(`  [✗] LỖI NGUY HIỂM: File bí mật đang bị Git theo dõi: ${envTracked.join(', ')}`);
       secOk = false;
     }
 
-    const sbTracked = trackedFiles.filter(f => f.startsWith('storyboards/') && f.endsWith('.json'));
+    const sbTracked = trackedFiles.filter(f => isBlockedPrivateDirPath(f) && f.replace(/\\/g, '/').startsWith('storyboards/'));
     if (sbTracked.length === 0) {
-      console.log(`  [✓] Bản quyền kịch bản (storyboards/*.json): 100% Private (Không leak Git)`);
+      console.log(`  [✓] Bản quyền kịch bản (storyboards/*): 100% Private (Không leak Git)`);
     } else {
-      console.log(`  [✗] LỖI NGUY HIỂM: Có kịch bản riêng tư đang bị Git track: ${sbTracked.join(', ')}`);
+      console.log(`  [✗] LỖI NGUY HIỂM: Có file kịch bản riêng tư đang bị Git track: ${sbTracked.join(', ')}`);
       secOk = false;
     }
 
-    const rendersTracked = trackedFiles.filter(f =>
-      (f.startsWith('renders/') || f.startsWith('audio/') || f.startsWith('output/')) && !f.endsWith('.gitkeep')
+    const privateAssetsTracked = trackedFiles.filter(f =>
+      isBlockedPrivateDirPath(f) && !f.replace(/\\/g, '/').startsWith('storyboards/')
     );
-    if (rendersTracked.length === 0) {
-      console.log(`  [✓] Thư mục media (renders/*, audio/*, output/*): Không bị commit file rác`);
+    if (privateAssetsTracked.length === 0) {
+      console.log(`  [✓] Thư mục riêng tư (assets/*, audio/*, output/*, renders/*): Không bị commit file rác/riêng tư`);
     } else {
-      console.log(`  [✗] LỖI NGUY HIỂM: File media đang bị Git track: ${rendersTracked.slice(0, 3).join(', ')}...`);
+      console.log(`  [✗] LỖI NGUY HIỂM: File riêng tư/media đang bị Git track: ${privateAssetsTracked.slice(0, 5).join(', ')}${privateAssetsTracked.length > 5 ? '...' : ''}`);
       secOk = false;
     }
 
-    // Automated Regex Scan for Private Identifiers / IP Leaks (includes .env.example)
+    // Automated Regex Scan for Private Identifiers / IP Leaks (includes .env.example; skips binary files)
     const leakPatterns = buildLeakPatterns(projectDir);
 
     const foundLeaks = [];
@@ -322,6 +396,7 @@ async function runSecurityChecks(projectDir = config.PROJECT_DIR) {
       if (!file || file === 'engine/doctor.js' || file === '.githooks/pre-commit') continue;
       const fullPath = path.join(projectDir, file);
       if (fs.existsSync(fullPath) && fs.statSync(fullPath).isFile()) {
+        if (isBinaryFile(fullPath)) continue;
         const content = fs.readFileSync(fullPath, 'utf8');
         for (const lp of leakPatterns) {
           if (lp.regex.test(content)) {
@@ -412,6 +487,11 @@ module.exports = {
   runDoctor,
   runSecurityChecks,
   buildLeakPatterns,
+  escapeRegex,
+  isBinaryFile,
+  isBlockedEnvFile,
+  isBlockedPrivateDirPath,
+  BINARY_EXTENSIONS,
   checkOptional3DCapabilities,
   checkOptionalProviders
 };

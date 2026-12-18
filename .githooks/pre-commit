@@ -1,61 +1,138 @@
 #!/bin/sh
-# VideoGen Pre-Commit Security Guard (SEC-02 & SEC-03 Hardened)
-# Automatically blocks commits containing private channel IDs, custom private tokens, or credentials.
+# VideoGen Pre-Commit Security Guard (Zero-Leak Parity with engine/doctor.js)
+# Automatically blocks commits containing private directories, env files,
+# YouTube Channel IDs, secrets, private home paths, or custom .env blocklist tokens.
 
 printf '%s\n' "🔍 [Pre-Commit Guard] Đang quét toàn bộ file staged kiểm tra rò rỉ dữ liệu..."
 
 REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
 
-# Structural pattern for YouTube Channel IDs (UC[a-zA-Z0-9_-]{22}) & common gateway API key prefixes
-PATTERN="(^|[^a-zA-Z0-9_-])UC[a-zA-Z0-9_-]{22}($|[^a-zA-Z0-9_-])|sk-proj-[a-zA-Z0-9_-]{20,}|sk-or-v1-[a-f0-9]{32,}|vck_[a-zA-Z0-9]{20,}"
+# Structural patterns for YouTube Channel IDs, standard API keys / tokens, and PEM private keys
+CASE_SENSITIVE_PATTERN="(^|[^a-zA-Z0-9_-])(sk-ant-[a-zA-Z0-9_-]{16,}|sk-proj-[a-zA-Z0-9_-]{20,}|sk-or-v1-[a-f0-9]{32,}|sk-[a-zA-Z0-9]{20,}|vck_[a-zA-Z0-9]{20,}|AIza[0-9A-Za-z_-]{20,}|ghp_[a-zA-Z0-9]{20,}|github_pat_[a-zA-Z0-9_]{20,}|AKIA[0-9A-Z]{16})($|[^a-zA-Z0-9_-])|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"
+CASE_INSENSITIVE_PATTERN="(^|[^a-zA-Z0-9_-])UC[a-zA-Z0-9_-]{22}($|[^a-zA-Z0-9_-])"
 
-# Load custom private tokens from local gitignored .env if defined
+# Load & regex-escape custom private tokens (including YOUTUBE_CHANNELS_JSON) from local gitignored .env
+EXTRA_TOKENS=""
 if [ -f "$REPO_ROOT/.env" ]; then
-  EXTRA_TOKENS=$(grep -E '^(ZERO_LEAK_BLOCKLIST|PRIVATE_BLOCKLIST|LEAK_BLOCKLIST|YOUTUBE_CHANNEL_ID|TYPESAFE_API_KEY|VIDEOGEN_GATEWAY_API_KEY)=' "$REPO_ROOT/.env" 2>/dev/null \
-    | sed -E "s/^[A-Z0-9_]+=//; s/^['\"]//; s/['\"]$//" \
-    | tr ',' '|' \
-    | tr '\n' '|' \
-    | sed -E 's/\|+/|/g; s/^\|//; s/\|$//')
+  if command -v node >/dev/null 2>&1; then
+    EXTRA_TOKENS=$(node -e '
+      const fs = require("fs");
+      const envPath = process.argv[1];
+      const tokens = new Set();
+      const isPlaceholder = (t) => /^YOUR_[A-Z0-9_]+$/i.test(t) || /^your[-_]/i.test(t) || /^(?:example|sample|placeholder)$/i.test(t);
+      const stripQuotes = (raw) => {
+        const s = String(raw || "").trim();
+        if ((s.startsWith("\"") && s.endsWith("\"")) || (s.startsWith("\x27") && s.endsWith("\x27"))) {
+          return s.slice(1, -1).trim();
+        }
+        return s;
+      };
+      const addOne = (raw) => {
+        const t = stripQuotes(raw);
+        if (t && t.length >= 3 && !isPlaceholder(t)) tokens.add(t);
+      };
+      const addList = (raw) => {
+        const s = stripQuotes(raw);
+        for (const p of s.split(/[|,]/)) {
+          const t = p.trim();
+          if (t && t.length >= 3 && !isPlaceholder(t)) tokens.add(t);
+        }
+      };
+      const escEre = (s) => s.replace(/[\\[\].^$*+?{}()|]/g, "\\$&");
+      try {
+        const lines = fs.readFileSync(envPath, "utf8").split(/\r?\n/);
+        for (const line of lines) {
+          const m = line.match(/^(ZERO_LEAK_BLOCKLIST|PRIVATE_BLOCKLIST|LEAK_BLOCKLIST|YOUTUBE_CHANNEL_ID|YOUTUBE_CHANNELS_JSON|VIDEOGEN_GATEWAY_API_KEY|TYPESAFE_API_KEY|FACEBOOK_ASSET_ID|FACEBOOK_BUSINESS_ID)=(.*)$/);
+          if (!m) continue;
+          const k = m[1];
+          const v = m[2];
+          if (k === "YOUTUBE_CHANNELS_JSON") {
+            try {
+              const obj = JSON.parse(stripQuotes(v));
+              if (obj && typeof obj === "object" && !Array.isArray(obj)) {
+                for (const [alias, cid] of Object.entries(obj)) {
+                  addOne(alias);
+                  if (typeof cid === "string") addOne(cid);
+                }
+              }
+            } catch {}
+          } else if (k === "ZERO_LEAK_BLOCKLIST" || k === "PRIVATE_BLOCKLIST" || k === "LEAK_BLOCKLIST") {
+            addList(v);
+          } else {
+            addOne(v);
+          }
+        }
+      } catch {}
+      process.stdout.write(Array.from(tokens).map(escEre).join("|"));
+    ' "$REPO_ROOT/.env" 2>/dev/null)
+  else
+    # Pure POSIX fallback when node is not on PATH
+    RAW_TOKENS=$(
+      {
+        grep -E '^(ZERO_LEAK_BLOCKLIST|PRIVATE_BLOCKLIST|LEAK_BLOCKLIST)=' "$REPO_ROOT/.env" 2>/dev/null \
+          | sed -E "s/^[A-Z0-9_]+=//; s/^[[:space:]]*['\"]?//; s/['\"]?[[:space:]]*$//" \
+          | tr ',|' '\n'
+        grep -E '^(YOUTUBE_CHANNEL_ID|VIDEOGEN_GATEWAY_API_KEY|TYPESAFE_API_KEY|FACEBOOK_ASSET_ID|FACEBOOK_BUSINESS_ID)=' "$REPO_ROOT/.env" 2>/dev/null \
+          | sed -E "s/^[A-Z0-9_]+=//; s/^[[:space:]]*['\"]?//; s/['\"]?[[:space:]]*$//"
+        grep -E '^YOUTUBE_CHANNELS_JSON=' "$REPO_ROOT/.env" 2>/dev/null \
+          | sed -E "s/^YOUTUBE_CHANNELS_JSON=//; s/^[[:space:]]*['\"]?//; s/['\"]?[[:space:]]*$//" \
+          | grep -oE '"[^"]*"' \
+          | sed -E 's/^"//; s/"$//'
+      } \
+      | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//' \
+      | grep -E '.{3,}' \
+      | grep -ivE '^(YOUR_[A-Z0-9_]+|your[-_].*|example|sample|placeholder)$' \
+      | sed -e 's/[][\\.^$*+?{}()|]/\\&/g'
+    )
+    EXTRA_TOKENS=$(printf '%s\n' "$RAW_TOKENS" | awk 'NF { if (n++) printf "|"; printf "%s", $0 }')
+  fi
+
   if [ -n "$EXTRA_TOKENS" ]; then
-    PATTERN=$(printf '%s|%s' "$PATTERN" "$EXTRA_TOKENS")
+    CASE_INSENSITIVE_PATTERN=$(printf '%s|%s' "$CASE_INSENSITIVE_PATTERN" "$EXTRA_TOKENS")
   fi
 fi
 
 # Pre-validate pattern syntax fail-closed (A06)
-printf '' | grep -E "$PATTERN" >/dev/null 2>&1
+printf '' | grep -E -- "$CASE_SENSITIVE_PATTERN" >/dev/null 2>&1
+if [ $? -eq 2 ]; then
+  printf "❌ [BLOCK] Lỗi cú pháp regex trong Zero-Leak pattern!\n" >&2
+  exit 1
+fi
+printf '' | grep -iE -- "$CASE_INSENSITIVE_PATTERN" >/dev/null 2>&1
 if [ $? -eq 2 ]; then
   printf "❌ [BLOCK] Lỗi cú pháp regex trong Zero-Leak pattern hoặc cấu hình .env!\n" >&2
   exit 1
 fi
 
 # Safe null-terminated iteration over staged files (does not blind-skip .env.example)
-git diff --cached --name-only -z | xargs -0 sh -c '
-  PATTERN=$1
-  shift
+git diff --cached --name-only -z --diff-filter=ACMRT | xargs -0 sh -c '
+  CASE_SENSITIVE_PATTERN=$1
+  CASE_INSENSITIVE_PATTERN=$2
+  shift 2
   LEAKS=""
 
   for file in "$@"; do
     [ -z "$file" ] && continue
 
-    # Block direct commits of private .env, private storyboards, or rendered media
-    case "$file" in
-      .env|*.env)
-        if [ "$file" != ".env.example" ]; then
-          printf "  [✗] File bảo mật bị cấm commit trực tiếp: %s\n" "$file"
-          LEAKS="yes"
-          continue
-        fi
-        ;;
-      storyboards/*.json)
-        printf "  [✗] Kịch bản riêng tư bị cấm commit: %s\n" "$file"
+    base="${file##*/}"
+
+    # 1. Block direct commits of private .env variants (allow .env.example, which is still content-scanned below)
+    case "$base" in
+      .env.example) ;;
+      .env|.env.*|*.env)
+        printf "  [✗] File bảo mật bị cấm commit trực tiếp: %s\n" "$file"
         LEAKS="yes"
         continue
         ;;
-      renders/*)
-        case "$file" in
-          *.gitkeep) ;;
+    esac
+
+    # 2. Block private directories (including nested paths & binary files), allowing only .gitkeep
+    case "$file" in
+      assets/*|audio/*|output/*|renders/*|storyboards/*)
+        case "$base" in
+          .gitkeep) ;;
           *)
-            printf "  [✗] File render bị cấm commit: %s\n" "$file"
+            printf "  [✗] File thuộc thư mục riêng tư bị cấm commit: %s\n" "$file"
             LEAKS="yes"
             continue
             ;;
@@ -68,26 +145,55 @@ git diff --cached --name-only -z | xargs -0 sh -c '
       continue
     fi
 
-    # Scan all added diff lines without skipping leading plus chars (A06)
-    FILE_DIFF=$(git diff --cached -U0 -- "$file" | grep "^[+]" | grep -v "^[+][+][+] " | grep -iE "$PATTERN")
-    GREP_STATUS=$?
+    # Extract all added diff lines without skipping leading plus chars (A06)
+    ADDED_LINES=$(git diff --cached -U0 -- "$file" | grep "^[+]" | grep -v "^[+][+][+] ")
+    [ -z "$ADDED_LINES" ] && continue
 
-    if [ $GREP_STATUS -eq 2 ]; then
+    # Scan for YouTube Channel IDs, secrets, PEM private keys, and .env custom tokens
+    FILE_DIFF_CS=$(printf "%s\n" "$ADDED_LINES" | grep -E -- "$CASE_SENSITIVE_PATTERN")
+    GREP_CS_STATUS=$?
+
+    if [ "$GREP_CS_STATUS" -eq 2 ]; then
       printf "  [✗] Lỗi cú pháp regex khi quét file %s\n" "$file" >&2
       LEAKS="yes"
-    elif [ -n "$FILE_DIFF" ]; then
+      continue
+    elif [ -n "$FILE_DIFF_CS" ]; then
       printf "  [✗] Vi phạm bảo mật trong %s: Phát hiện mẫu dữ liệu nhạy cảm (Nội dung đã được che chắn an toàn)\n" "$file"
+      LEAKS="yes"
+      continue
+    fi
+
+    FILE_DIFF_CI=$(printf "%s\n" "$ADDED_LINES" | grep -iE -- "$CASE_INSENSITIVE_PATTERN")
+    GREP_CI_STATUS=$?
+
+    if [ "$GREP_CI_STATUS" -eq 2 ]; then
+      printf "  [✗] Lỗi cú pháp regex khi quét file %s\n" "$file" >&2
+      LEAKS="yes"
+      continue
+    elif [ -n "$FILE_DIFF_CI" ]; then
+      printf "  [✗] Vi phạm bảo mật trong %s: Phát hiện mẫu dữ liệu nhạy cảm (Nội dung đã được che chắn an toàn)\n" "$file"
+      LEAKS="yes"
+      continue
+    fi
+
+    # Scan for real local home paths (/home/<user>, /Users/<user>, C:\Users\<user>) while allowing generic placeholders
+    HOME_PATH_MATCHES=$(printf "%s\n" "$ADDED_LINES" \
+      | grep -oiE "(^|[^a-zA-Z0-9_.:-])(/home/|/Users/|/mnt/[a-zA-Z]/Users/|[a-zA-Z]:(\\\\{1,2}|/)Users(\\\\{1,2}|/))[a-zA-Z0-9._-]+" \
+      | sed -E "s/^.*(\/[Hh][Oo][Mm][Ee]\/)/\1/; s/^.*(\/[Uu][Ss][Ee][Rr][Ss]\/)/\1/; s/^[^a-zA-Z\/]*([a-zA-Z]:)/\1/" \
+      | grep -ivE "^(/home/|/Users/|[a-zA-Z]:(\\\\{1,2}|/)Users(\\\\{1,2}|/))(your[_a-z0-9-]*|user|username|example|sample|demo|test|testuser|synthetic|alice|bob|placeholder|default|public|guest|runner|runneradmin)$")
+
+    if [ -n "$HOME_PATH_MATCHES" ]; then
+      printf "  [✗] Vi phạm bảo mật trong %s: Phát hiện đường dẫn thư mục cá nhân (home path)\n" "$file"
       LEAKS="yes"
     fi
   done
 
   if [ -n "$LEAKS" ]; then
     printf "\n%s\n" "❌ [BLOCK] PHÁT HIỆN DỮ LIỆU NỘI BỘ TRONG COMMIT!"
-    printf "%s\n" "👉 Vui lòng loại bỏ Channel ID, tên kênh riêng tư hoặc thông tin nhạy cảm trước khi commit."
+    printf "%s\n" "👉 Vui lòng loại bỏ Channel ID, khóa bí mật, đường dẫn cá nhân hoặc file riêng tư trước khi commit."
     exit 1
   fi
-' sh "$PATTERN" || exit 1
+' sh "$CASE_SENSITIVE_PATTERN" "$CASE_INSENSITIVE_PATTERN" || exit 1
 
 printf '%s\n' "✅ [Pre-Commit Guard] Kiểm tra hoàn tất: Toàn bộ code staged đạt chuẩn Zero-Leak!"
 exit 0
-

@@ -6,7 +6,7 @@ const { getClientForPage, sleep } = require('./cdp');
 const config = require('./config');
 const jev = require('./jev');
 
-// Built-in generic fallback profiles for Vietnamese dubbing on Eleven v3
+// Built-in generic fallback profiles for multi-speaker voiceover on Eleven v3
 const DEFAULT_PROFILES = {
   Hero: {
     voiceName: 'Adam',
@@ -16,7 +16,7 @@ const DEFAULT_PROFILES = {
     similarity: 0.75,
     style: 0.00
   },
-  Selena: {
+  CoHost: {
     voiceName: 'Rachel',
     searchKey: 'Rachel',
     speed: 1.0,
@@ -24,7 +24,7 @@ const DEFAULT_PROFILES = {
     similarity: 0.75,
     style: 0.00
   },
-  'Protocol: Root': {
+  System: {
     voiceName: 'Marcus',
     searchKey: 'Marcus',
     speed: 0.95,
@@ -32,13 +32,14 @@ const DEFAULT_PROFILES = {
     similarity: 0.85,
     style: 0.00
   },
-  Protocol: {
-    voiceName: 'Marcus',
-    searchKey: 'Marcus',
-    speed: 0.95,
-    stability: 0.60,
-    similarity: 0.85,
-    style: 0.00
+  Narrator: {
+    voiceName: 'Brian',
+    searchKey: 'Brian',
+    model: 'eleven_v3',
+    speed: 1.05,
+    stability: 0.42,
+    similarity: 0.80,
+    style: 0.18
   },
   Dual_Voice: {
     voiceName: 'Adam',
@@ -624,6 +625,27 @@ function probeAudioDuration(filePath) {
   }
 }
 
+const DEFAULT_F5_REF_AUDIO = path.join(config.ASSETS_DIR, 'voices', 'reference_voice.wav');
+const DEFAULT_F5_REF_TEXT = 'The quick brown fox jumps over the lazy dog.';
+
+function isNonSpokenMarker(text, storyboardData = null) {
+  if (!text || typeof text !== 'string') return true;
+  const trimmed = text.trim();
+  if (!trimmed) return true;
+  if (/^\[?\s*(?:end of episode|outro|credits)\s*\]?$/i.test(trimmed)) {
+    return true;
+  }
+  const customMarkers = storyboardData && storyboardData.voice && Array.isArray(storyboardData.voice.skip_markers)
+    ? storyboardData.voice.skip_markers
+    : [];
+  for (const marker of customMarkers) {
+    if (typeof marker === 'string' && marker.trim() && trimmed.toLowerCase().includes(marker.trim().toLowerCase())) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Sync clause-indexed audio alias (voice_clause_XXX.mp3 <-> voice_shot_YYY.mp3)
  * and assemble master_voice_clauses.wav / master_voice_tight.wav for static cut composition.
@@ -659,14 +681,14 @@ function buildMasterClauseAudio(storyboardData, outDir, sbPath = null) {
   let requiredGroupsCount = 0;
   for (const group of clauseGroups) {
     const text = getShotVoiceoverText(group.primaryShot, 0, [group.primaryShot], false);
-    if (text && text.trim() && !text.includes('Hết Tập')) {
+    if (!isNonSpokenMarker(text, storyboardData)) {
       requiredGroupsCount++;
     }
   }
 
   for (const group of clauseGroups) {
     const text = getShotVoiceoverText(group.primaryShot, 0, [group.primaryShot], false);
-    const hasSpoken = Boolean(text && text.trim() && !text.includes('Hết Tập'));
+    const hasSpoken = !isNonSpokenMarker(text, storyboardData);
     if (!hasSpoken) continue;
 
     const shotFile = path.join(outDir, `voice_${group.primaryShotId}.mp3`);
@@ -813,7 +835,7 @@ async function generateAllVoicesVieNeu(storyboardData, targetShotIds = null, sbP
 
     const voiceoverText = getShotVoiceoverText(s, i, shots, false);
 
-    if (!voiceoverText || voiceoverText.trim() === '' || voiceoverText.includes('Hết Tập')) {
+    if (isNonSpokenMarker(voiceoverText, storyboardData)) {
       console.log(`[-] [${i + 1}/${shots.length}] ${shotId}: Không có lời thoại -> Bỏ qua.`);
       continue;
     }
@@ -891,9 +913,9 @@ async function generateAllVoicesF5(storyboardData, targetShotIds = null, sbPath 
   const voiceConfig = storyboardData.voice || {};
   const defaultSpeed = parseFloat(process.env.F5_SPEED || '0.90');
   const speed = voiceConfig.speed || (voiceConfig.settings && voiceConfig.settings.speed) || defaultSpeed;
-  const rawRef = voiceConfig.ref_audio || path.join(config.ASSETS_DIR, 'voices', 'f5_tts_latest_ref.wav');
+  const rawRef = voiceConfig.ref_audio || process.env.F5_REF_AUDIO || DEFAULT_F5_REF_AUDIO;
   const refAudio = path.isAbsolute(rawRef) ? rawRef : path.resolve(config.PROJECT_DIR, rawRef);
-  const refText = voiceConfig.ref_text || "Most of us never think twice about any of this, but the person wide awake at 3am may have been the most important person in the camp.";
+  const refText = voiceConfig.ref_text || process.env.F5_REF_TEXT || DEFAULT_F5_REF_TEXT;
   const studioEq = voiceConfig.studio_eq !== false;
 
   console.log(`\n=== BẮT ĐẦU TỔNG HỢP VOICE F5-TTS (LOCAL ZERO-SHOT ENGLISH): ${episodeName.toUpperCase()} ===`);
@@ -911,7 +933,7 @@ async function generateAllVoicesF5(storyboardData, targetShotIds = null, sbPath 
     if (isContinuationSubCut(s, i, shots)) continue;
 
     const voiceoverText = getShotVoiceoverText(s, i, shots, true);
-    if (!voiceoverText || voiceoverText.trim() === '' || voiceoverText.includes('Hết Tập')) continue;
+    if (isNonSpokenMarker(voiceoverText, storyboardData)) continue;
 
     const destFile = path.join(outDir, `voice_${shotId}.mp3`);
     const clauseFile = s.clause_id ? path.join(outDir, `voice_${s.clause_id}.mp3`) : null;
@@ -970,7 +992,7 @@ async function generateAllVoicesF5(storyboardData, targetShotIds = null, sbPath 
 
     const voiceoverText = getShotVoiceoverText(s, i, shots, true);
 
-    if (!voiceoverText || voiceoverText.trim() === '' || voiceoverText.includes('Hết Tập')) {
+    if (isNonSpokenMarker(voiceoverText, storyboardData)) {
       console.log(`[-] [${i + 1}/${shots.length}] ${shotId}: Không có lời thoại -> Bỏ qua.`);
       continue;
     }
@@ -1112,7 +1134,7 @@ async function generateAllVoices(storyboardData, targetShotIds = null, sbPath = 
     if (targetShotIds && targetShotIds.length > 0 && !targetShotIds.includes(shotId)) continue;
     if (isContinuationSubCut(s, i, shots)) continue;
     const voiceoverText = getShotVoiceoverText(s, i, shots, false);
-    if (!voiceoverText || voiceoverText.trim() === '' || voiceoverText.includes('Hết Tập')) continue;
+    if (isNonSpokenMarker(voiceoverText, storyboardData)) continue;
     const destFile = path.join(outDir, `voice_${shotId}.mp3`);
     if (fs.existsSync(destFile) && fs.statSync(destFile).size > 2000) continue;
     pendingShots.push({ shotId, text: voiceoverText });
@@ -1156,7 +1178,7 @@ async function generateAllVoices(storyboardData, targetShotIds = null, sbPath = 
 
       const voiceoverText = getShotVoiceoverText(s, i, shots, false);
 
-      if (!voiceoverText || voiceoverText.trim() === '' || voiceoverText.includes('Hết Tập')) {
+      if (isNonSpokenMarker(voiceoverText, storyboardData)) {
         console.log(`[-] [${i + 1}/${shots.length}] ${shotId}: Không có lời thoại (SFX/Ambient/Outro) -> Bỏ qua.`);
         continue;
       }
@@ -1205,8 +1227,11 @@ module.exports = {
   generateAllVoicesVieNeu,
   generateAllVoicesF5,
   isContinuationSubCut,
+  isNonSpokenMarker,
   buildMasterClauseAudio,
   preflightElevenLabsQuota,
-  DEFAULT_PROFILES
+  DEFAULT_PROFILES,
+  DEFAULT_F5_REF_AUDIO,
+  DEFAULT_F5_REF_TEXT
 };
 

@@ -22,7 +22,7 @@ DEFAULT_SPEED = float(os.environ.get("F5_SPEED", "0.90"))
 
 DEFAULT_REF_AUDIO = os.environ.get(
     "F5_REF_AUDIO",
-    str(Path(__file__).resolve().parent.parent / "assets" / "voices" / "f5_tts_latest_ref.wav")
+    str(Path(__file__).resolve().parent.parent / "assets" / "voices" / "reference_voice.wav")
 )
 if not os.path.exists(DEFAULT_REF_AUDIO):
     example_ref = Path(__file__).resolve().parent.parent / "examples" / "voices" / "sample_ref.wav"
@@ -31,7 +31,7 @@ if not os.path.exists(DEFAULT_REF_AUDIO):
 
 DEFAULT_REF_TEXT = os.environ.get(
     "F5_REF_TEXT",
-    "Most of us never think twice about any of this, but the person wide awake at 3am may have been the most important person in the camp."
+    "The quick brown fox jumps over the lazy dog."
 )
 
 PRONUNCIATION_DICT_FILE = (

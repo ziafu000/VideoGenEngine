@@ -31,7 +31,7 @@ VideoGenEngine supports three interchangeable TTS engines configured via `voice.
 
 - **Mode B — Local Zero-Shot Voice Cloning (`f5-tts`, `engine/f5_engine.py`):**
   - Powered by F5-TTS DiT + Vocos 24 kHz vocoder running offline on local CUDA GPU (zero API cost).
-  - **Reference Audio & Transcript:** Configured via storyboard `voice.ref_audio` / `voice.ref_text` / `voice.speed` when run through `engine/tts.js` (`./videogen voice`), or via `F5_REF_AUDIO` / `F5_REF_TEXT` / `F5_SPEED` environment variables when invoking `engine/f5_engine.py` directly (`f5-tts` does not read `assets/voice_profiles.json`).
+  - **Reference Audio & Transcript:** Configured via storyboard `voice.ref_audio` / `voice.ref_text` / `voice.speed` with fallback to `F5_REF_AUDIO` / `F5_REF_TEXT` / `F5_SPEED` environment variables (defaults to `assets/voices/reference_voice.wav`; `f5-tts` does not read `assets/voice_profiles.json`).
   - **Speed & Trailing Dead-Silence Trimming:** Supports configurable playback speed (`speed` parameter) and 2-tier natural pause padding after silence trimming:
     - Intra-sentence clause padding: **0.08s (80ms)**.
     - Sentence-end breath pause: **0.22s (220ms)**.
@@ -217,7 +217,7 @@ Every video format is composed from 6 orthogonal parameter dimensions in storybo
 
 1. **Geometry:** `aspect_ratio` (`"9:16"`, `"16:9"`, `"1:1"`, `"4:5"`) and `resolution` (`"1080p"` or `"720p"`).
 2. **Timeline:** `shots_count` × `duration_per_shot_sec` for video clips, or variable per-cut durations (`duration`) for static image-cut sequences (supporting rapid opening hooks, standard narrative cuts, and longer diagram/detail holds).
-3. **Voice & Calibration:** `provider` (`"vieneu"`, `"f5-tts"`, `"elevenlabs"`), provider-specific voice config (`profile` from private `assets/voice_profiles.json` for `vieneu`; storyboard `voice.ref_audio`/`ref_text` or direct-CLI env vars for `f5-tts`; inline `storyboard.voice_profiles` for `elevenlabs`), `target_density_wps`, and engine settings (`temperature`, `watermark`, `speed`, `studio_eq`).
+3. **Voice & Calibration:** `provider` (`"vieneu"`, `"f5-tts"`, `"elevenlabs"`), provider-specific voice config (`profile` from private `assets/voice_profiles.json` for `vieneu`; storyboard `voice.ref_audio`/`ref_text` or `F5_REF_AUDIO`/`F5_REF_TEXT` env vars for `f5-tts`; inline `storyboard.voice_profiles` for `elevenlabs`), `target_density_wps`, and engine settings (`temperature`, `watermark`, `speed`, `studio_eq`).
 4. **Visuals & Guardrails:** `provider` (`"google-flow"` or `"gateway"`), `model` / `image_model` (defaults: `Omni 1.2 Flash` / `Nano Banana 3`; backward-compatible with `Omni 1.1 Flash`, `Nano Banana Pro`, `Veo 3.1`, and legacy `engine` values), optional `@Character` chips, and mandatory clean-footage negative guardrails.
 5. **Subtitles & Typography:** `hardsub: false` (`clean`), `bouncy_neon` (micro-chunked kinetic Shorts ASS), or `dual_zone_cinema` (Tier A bottom dialogue 34px + Tier B top HUD 28px).
 6. **Audio Mixing Bus:** `voice_volume` (default `1.0`), `sfx_volume` (default `0.20`–`0.25`), `bgm_path` (private asset in `assets/`), and `bgm_volume` (`0.12`–`0.15` with automatic fade-out, or `0` to omit BGM completely).
@@ -249,7 +249,7 @@ AUDIO: SFX ONLY. [Synchronized diegetic sound effects across beats]. NO MUSIC.
 
 ### 8.3. Static Image-Cut Pipeline (`ffconcat` & Multi-Image Pacing)
 - **Automated Flow Settings Lock:** `ensureFlowSettings` in `engine/flow.js` verifies an open project editor (clicking `Dự án mới` / `New project` from `/` when needed) and locks Google Flow into Image mode, target aspect ratio, `x1` output count, and the resolved image model (default `Nano Banana 3`, backward-compatible with `Nano Banana Pro`) before each prompt batch, failing fast with discovered DOM options if the requested model is absent.
-- **Multi-Image Clause Pacing (`applyMultiImagePacing` in `engine/explainer.js`):** Automatically splits longer spoken clauses into multiple sequential visual cuts (`<= 1.8s` kept as 1 cut, `> 1.8s` split into 2 cuts, `> 3.2s` split into 3 cuts, and opening 4s segmented into rapid hook cuts), while ensuring TTS synthesizes only once per unique clause (`isContinuationSubCut` in `engine/tts.js`).
+- **Multi-Image Clause Pacing (`applyMultiImagePacing` in `engine/explainer.js`):** Automatically splits longer spoken clauses into multiple sequential visual cuts (`<= 1.8s` kept as 1 cut, `> 1.8s` split into 2 cuts, `> 3.2s` split into 3 cuts, and opening 4s segmented into rapid hook cuts), while ensuring TTS synthesizes only once per unique clause (`isContinuationSubCut` in `engine/tts.js`). Custom scene overrides (`--scenes` or auto-discovered `storyboards/*_scenes.json`) are loaded strictly via `JSON.parse()` from `.json` files (non-`.json` / JS module paths are rejected).
 - **1-Pass Static Assembly (`assembleStaticCuts`):** Compiles timed still frames via `ffconcat version 1.0` muxed directly with the master voiceover WAV, with deterministic `finally`-block cleanup of temporary concat manifests.
 
 ### 8.4. Vertical 9:16 Shorts Extraction (`./videogen shorts`)
