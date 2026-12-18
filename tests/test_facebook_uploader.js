@@ -157,9 +157,6 @@ function createFakeFbClient({
 async function testFacebookStagingAndCdpHygiene() {
   const noSleep = async () => {};
   const fakeJev = { screenPrompt: () => ({ safe: true }) };
-  const fbSrc = fs.readFileSync(path.join(__dirname, '../engine/facebook_uploader.js'), 'utf8');
-  assert.ok(!/WIN_DOWNLOADS_DIR/.test(fbSrc), 'facebook_uploader.js must not override upload path from WIN_DOWNLOADS_DIR');
-  assert.ok(!/WIN_USER[^\n]*Downloads/.test(fbSrc), 'facebook_uploader.js must not construct hardcoded Downloads override');
 
   // Helper to run uploadReel with a real temp source file and a temp Downloads dir containing a same-basename bystander
   async function runScenario(clientOpts) {

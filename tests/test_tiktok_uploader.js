@@ -2,6 +2,7 @@ const assert = require('assert');
 const os = require('os');
 const path = require('path');
 const fs = require('fs');
+const vm = require('vm');
 const config = require('../engine/config');
 const tiktokUploader = require('../engine/tiktok_uploader');
 
@@ -39,15 +40,28 @@ assert.ok(config.PROJECT_DIR, 'config.PROJECT_DIR must be defined');
 assert.ok(config.OUTPUT_DIR, 'config.OUTPUT_DIR must be defined');
 assert.ok(config.TIKTOK_LOCALE, 'config.TIKTOK_LOCALE must be defined');
 
-const ttSrc = fs.readFileSync(path.join(__dirname, '../engine/tiktok_uploader.js'), 'utf8');
-assert.ok(!ttSrc.includes('upload?lang=vi-VN'), 'tiktok_uploader.js must not hardcode ?lang=vi-VN');
-
 const savedLocaleEnv = process.env.TIKTOK_LOCALE;
+const configModulePath = require.resolve('../engine/config');
+const uploaderModulePath = require.resolve('../engine/tiktok_uploader');
+const savedConfigCache = require.cache[configModulePath];
+const savedUploaderCache = require.cache[uploaderModulePath];
 try {
+  delete require.cache[configModulePath];
+  delete require.cache[uploaderModulePath];
+  process.env.TIKTOK_LOCALE = ' ';
+  const freshConfig = require('../engine/config');
+  const freshUploader = require('../engine/tiktok_uploader');
+  assert.strictEqual(freshConfig.TIKTOK_LOCALE, 'en');
   delete process.env.TIKTOK_LOCALE;
   assert.strictEqual(
+    freshUploader.buildTikTokUploadUrl(),
+    'https://www.tiktok.com/tiktokstudio/upload?lang=en'
+  );
+
+  process.env.TIKTOK_LOCALE = '';
+  assert.strictEqual(
     tiktokUploader.buildTikTokUploadUrl(),
-    `https://www.tiktok.com/tiktokstudio/upload?lang=${encodeURIComponent(config.TIKTOK_LOCALE)}`
+    'https://www.tiktok.com/tiktokstudio/upload?lang=en'
   );
 
   process.env.TIKTOK_LOCALE = 'vi-VN';
@@ -72,7 +86,17 @@ try {
     tiktokUploader.buildTikTokUploadUrl('fr-FR'),
     'https://www.tiktok.com/tiktokstudio/upload?lang=fr-FR'
   );
+  assert.strictEqual(
+    tiktokUploader.buildTikTokUploadUrl('auto'),
+    'https://www.tiktok.com/tiktokstudio/upload'
+  );
+  assert.strictEqual(
+    tiktokUploader.buildTikTokUploadUrl('none'),
+    'https://www.tiktok.com/tiktokstudio/upload?lang=none'
+  );
 } finally {
+  require.cache[configModulePath] = savedConfigCache;
+  require.cache[uploaderModulePath] = savedUploaderCache;
   if (savedLocaleEnv === undefined) delete process.env.TIKTOK_LOCALE;
   else process.env.TIKTOK_LOCALE = savedLocaleEnv;
 }
@@ -83,6 +107,8 @@ console.log('Test 4: Calendar month header matching & 12-month navigation loop..
 async function testCalendarNavigation() {
   // Header matching edge cases
   assert.strictEqual(tiktokUploader.matchesCalendarMonthHeader('March 2027', 3, 2027), true);
+  assert.strictEqual(tiktokUploader.matchesCalendarMonthHeader('March 2027', 3, null), true);
+  assert.strictEqual(tiktokUploader.matchesCalendarMonthHeader('March 2027', 3, ''), true);
   assert.strictEqual(tiktokUploader.matchesCalendarMonthHeader('March 2026', 3, 2027), false, 'year mismatch must not match');
   assert.strictEqual(tiktokUploader.matchesCalendarMonthHeader('Tháng 1 2027', 1, 2027), true);
   assert.strictEqual(tiktokUploader.matchesCalendarMonthHeader('Tháng 10 2027', 1, 2027), false, 'Tháng 1 must not match Tháng 10');
@@ -173,6 +199,41 @@ async function testCalendarNavigation() {
     () => tiktokUploader.navigateToCalendarMonth(same.cdp, { year: 2026, month: 13 }, { sleep: noSleep, stepDelayMs: 0 }),
     /Invalid TikTok schedule month/
   );
+
+  // Case I: Optional null/empty year is treated as omitted
+  const nullYear = makeCalendarCdp(2026, 12);
+  const resNullYear = await tiktokUploader.navigateToCalendarMonth(nullYear.cdp, { month: 3, year: null }, { sleep: noSleep, stepDelayMs: 0 });
+  assert.strictEqual(resNullYear.steps, 3);
+  assert.strictEqual(resNullYear.header, 'March 2027');
+
+  const emptyYear = makeCalendarCdp(2026, 12);
+  const resEmptyYear = await tiktokUploader.navigateToCalendarMonth(emptyYear.cdp, { month: 3, year: '' }, { sleep: noSleep, stepDelayMs: 0 });
+  assert.strictEqual(resEmptyYear.steps, 3);
+  assert.strictEqual(resEmptyYear.header, 'March 2027');
+
+  // Case J: Missing next-month arrow fails closed without clicking previous-month arrow
+  let prevArrowClicks = 0;
+  const prevArrow = {
+    disabled: false,
+    getAttribute: () => null,
+    classList: { contains: () => false },
+    click: () => { prevArrowClicks++; }
+  };
+  const headerEl = {
+    innerText: 'December 2026',
+    textContent: 'December 2026',
+    querySelectorAll: () => [prevArrow]
+  };
+  const singleArrowCdp = {
+    evaluate: async (expr) => vm.runInNewContext(expr, {
+      document: { querySelector: () => headerEl }
+    })
+  };
+  await assert.rejects(
+    () => tiktokUploader.navigateToCalendarMonth(singleArrowCdp, { year: 2027, month: 1 }, { sleep: noSleep, stepDelayMs: 0 }),
+    /Unable to advance TikTok Studio calendar/
+  );
+  assert.strictEqual(prevArrowClicks, 0, 'must not click previous-month arrow when next-month arrow is absent');
 
   console.log('  [PASS] Multi-month calendar navigation and error guards verified.\n');
 }

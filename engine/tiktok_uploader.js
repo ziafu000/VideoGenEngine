@@ -18,7 +18,7 @@ const MONTH_ABBREVS = [
 /**
  * Resolve the TikTok Studio locale query parameter.
  * Priority: explicit override > process.env.TIKTOK_LOCALE > config.TIKTOK_LOCALE > 'en'.
- * Pass "auto" or "none" to omit the ?lang= query parameter.
+ * Pass "auto" to omit the ?lang= query parameter.
  */
 function resolveTikTokLocale(localeOverride) {
   const raw = localeOverride !== undefined && localeOverride !== null
@@ -27,7 +27,7 @@ function resolveTikTokLocale(localeOverride) {
   if (raw === undefined || raw === null) return DEFAULT_TIKTOK_LOCALE;
   const trimmed = String(raw).trim();
   if (!trimmed) return DEFAULT_TIKTOK_LOCALE;
-  if (trimmed.toLowerCase() === 'auto' || trimmed.toLowerCase() === 'none') return '';
+  if (trimmed.toLowerCase() === 'auto') return '';
   return trimmed;
 }
 
@@ -41,6 +41,12 @@ function buildTikTokUploadUrl(localeOverride) {
   return `${baseUrl}?lang=${encodeURIComponent(locale)}`;
 }
 
+function parseOptionalYear(raw) {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw === 'string' && raw.trim() === '') return undefined;
+  return Number(raw);
+}
+
 /**
  * Check whether a calendar header string matches the target month (1-12) and optional 4-digit year.
  */
@@ -52,7 +58,7 @@ function matchesCalendarMonthHeader(headerText, targetMonth, targetYear) {
   const normalized = String(headerText || '').normalize('NFC').replace(/\s+/g, ' ').trim();
   if (!normalized) return false;
 
-  const yearNum = Number(targetYear);
+  const yearNum = parseOptionalYear(targetYear);
   const headerYearMatch = normalized.match(/\b(20\d{2}|19\d{2})\b/);
   if (Number.isInteger(yearNum) && headerYearMatch && Number(headerYearMatch[1]) !== yearNum) {
     return false;
@@ -88,7 +94,7 @@ async function navigateToCalendarMonth(cdp, schedObj, options = {}) {
   const stepDelayMs = typeof options.stepDelayMs === 'number' ? options.stepDelayMs : 400;
 
   const targetMonth = Number(schedObj && schedObj.month);
-  const targetYear = schedObj && schedObj.year !== undefined ? Number(schedObj.year) : undefined;
+  const targetYear = parseOptionalYear(schedObj && schedObj.year);
   if (!Number.isInteger(targetMonth) || targetMonth < 1 || targetMonth > 12) {
     throw new Error(`Invalid TikTok schedule month: ${schedObj && schedObj.month}`);
   }
@@ -120,7 +126,7 @@ async function navigateToCalendarMonth(cdp, schedObj, options = {}) {
       const header = document.querySelector(".month-header-wrapper");
       if (!header) return false;
       const arrows = Array.from(header.querySelectorAll("span.arrow, .arrow"));
-      const next = arrows[1] || arrows[arrows.length - 1];
+      const next = arrows[1];
       if (!next || next.disabled || next.getAttribute("aria-disabled") === "true" || next.classList.contains("disabled")) {
         return false;
       }
@@ -420,23 +426,14 @@ async function uploadSingleShortToTikTok({
       // Parse scheduleTime
       let schedObj = null;
       if (typeof scheduleTime === 'string') {
-        const dmy = scheduleTime.match(/(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})\s+(\d{1,2}):(\d{2})/);
-        const ymd = !dmy && scheduleTime.match(/(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})[T\s]+(\d{1,2}):(\d{2})/);
-        if (dmy) {
+        const m = scheduleTime.match(/(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})\s+(\d{1,2}):(\d{2})/);
+        if (m) {
           schedObj = {
-            day: parseInt(dmy[1], 10),
-            month: parseInt(dmy[2], 10),
-            year: parseInt(dmy[3], 10),
-            hour: dmy[4].padStart(2, '0'),
-            minute: dmy[5].padStart(2, '0')
-          };
-        } else if (ymd) {
-          schedObj = {
-            year: parseInt(ymd[1], 10),
-            month: parseInt(ymd[2], 10),
-            day: parseInt(ymd[3], 10),
-            hour: ymd[4].padStart(2, '0'),
-            minute: ymd[5].padStart(2, '0')
+            day: parseInt(m[1], 10),
+            month: parseInt(m[2], 10),
+            year: parseInt(m[3], 10),
+            hour: m[4].padStart(2, '0'),
+            minute: m[5].padStart(2, '0')
           };
         }
       } else if (typeof scheduleTime === 'object') {
