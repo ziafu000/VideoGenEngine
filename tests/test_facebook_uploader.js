@@ -68,9 +68,36 @@ console.log('  [PASS] buildCaption handles all storyboard configurations correct
 
 // 3. Config Verification
 console.log('Test 3: Configuration verification...');
+function redactFacebookUrl(rawUrl) {
+  let sanitized = String(rawUrl || '');
+  try {
+    const parsed = new URL(sanitized);
+    for (const param of ['asset_id', 'business_id']) {
+      if (parsed.searchParams.has(param)) {
+        parsed.searchParams.set(param, 'REDACTED');
+      }
+    }
+    sanitized = parsed.toString();
+  } catch {
+    sanitized = sanitized.replace(/((?:asset_id|business_id)=)[^&\s]+/gi, '$1REDACTED');
+  }
+  for (const secretVal of [process.env.FACEBOOK_ASSET_ID, process.env.FACEBOOK_BUSINESS_ID, config.FACEBOOK_ASSET_ID, config.FACEBOOK_BUSINESS_ID]) {
+    if (secretVal && String(secretVal).trim().length >= 3) {
+      sanitized = sanitized.split(String(secretVal).trim()).join('REDACTED');
+    }
+  }
+  return sanitized;
+}
 assert.ok(config.FACEBOOK_REELS_URL, 'config.FACEBOOK_REELS_URL must be defined');
 assert.ok(config.FACEBOOK_REELS_URL.includes('facebook.com'), 'config.FACEBOOK_REELS_URL should target facebook');
-console.log(`  [PASS] config.FACEBOOK_REELS_URL = ${config.FACEBOOK_REELS_URL}\n`);
+const safeFbUrl = redactFacebookUrl(config.FACEBOOK_REELS_URL);
+if (process.env.FACEBOOK_ASSET_ID && String(process.env.FACEBOOK_ASSET_ID).trim().length >= 3) {
+  assert.ok(!safeFbUrl.includes(String(process.env.FACEBOOK_ASSET_ID).trim()), 'Redacted URL must not expose FACEBOOK_ASSET_ID');
+}
+if (process.env.FACEBOOK_BUSINESS_ID && String(process.env.FACEBOOK_BUSINESS_ID).trim().length >= 3) {
+  assert.ok(!safeFbUrl.includes(String(process.env.FACEBOOK_BUSINESS_ID).trim()), 'Redacted URL must not expose FACEBOOK_BUSINESS_ID');
+}
+console.log(`  [PASS] config.FACEBOOK_REELS_URL = ${safeFbUrl}\n`);
 
 // 4. Live CDP Status Verification
 console.log('Test 4: Live CDP Facebook status check...');
@@ -79,7 +106,7 @@ async function testLiveStatus() {
     const res = await facebook.getStatus();
     assert.strictEqual(res.ok, true, 'Status check must return ok: true');
     assert.ok(res.status, 'Status check must return status object');
-    console.log('  [PASS] Live status returned:', res.status.state, '| Account:', res.status.account_name);
+    console.log('  [PASS] Live status returned:', res.status.state, '| Account:', res.status.account_name ? '[connected]' : '(none)');
   } catch (err) {
     console.warn('  [SKIP] Bridge or Chrome not accessible in this run:', err.message);
   }

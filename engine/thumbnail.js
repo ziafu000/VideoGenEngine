@@ -26,9 +26,13 @@ function craftThumbnailPrompt(sb) {
     return p.thumbnail_prompt;
   }
 
-  // Universal Explainer default thumbnail with Golden Hook & Visual Paradox
-  const hookText = (sb.thumbnail && sb.thumbnail.hook) || p.thumbnail_hook || (title.split(/[^a-zA-Z0-9]+/).find(w => w.length >= 5) || 'WHY?').toUpperCase();
-  return `A high-contrast 2D comic YouTube thumbnail. SCENE: At the very top, one single line of giant, massive comic hook text in bold bright golden-yellow typography with thick black outlines reads exactly: "${hookText}?". Below the text, on the left, an expressive white stickman mascot effortlessly lifting an entire heavy pickup truck overhead with ONE HAND like a superhero. On the right, floating next to his head is a simple kindergarten math chalkboard showing "7 + 5 = ?" with red question marks, and the stickman has wide derpy cartoon eyes and a sweat drop, completely incapable of simple math. ENVIRONMENT: Warm apricot and terracotta gradient watercolor wash vignette on subtle cream parchment paper, educational indicator arrows. STYLE: High-contrast educational graphic novel illustration, bold black ink line art, flat vibrant color accents, clean paper texture. STRICTLY NO WATERMARK, NO LOGO, NO 3D, NO CGI, NO PHOTOREALISM.`;
+  // Neutral parameter-driven default thumbnail template
+  const hookText = (sb.thumbnail && sb.thumbnail.hook) || p.thumbnail_hook || (title.split(/[^a-zA-Z0-9]+/).find(w => w.length >= 5) || 'DISCOVER').toUpperCase();
+  const subject = (sb.thumbnail && sb.thumbnail.subject) || p.thumbnail_subject || `a bold central visual focal point representing "${title}"`;
+  const style = (sb.thumbnail && sb.thumbnail.style) || p.thumbnail_style || 'High-contrast 2D editorial graphic illustration, clean line art, vibrant accent colors, strong figure-ground separation';
+  const mood = (sb.thumbnail && sb.thumbnail.mood) || p.thumbnail_mood || 'warm dramatic gradient backdrop with soft directional lighting and generous negative space for readability';
+
+  return `A high-contrast video thumbnail. HEADLINE: At the top, bold display typography with thick dark outlines reads: "${hookText}". SCENE: Centered below the headline, ${subject}, framed dynamically for clarity at small preview sizes. ENVIRONMENT: ${mood}. STYLE: ${style}. STRICTLY NO WATERMARK, NO LOGO, NO CLUTTERED SMALL TEXT.`;
 }
 
 async function generateThumbnails({
