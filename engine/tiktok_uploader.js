@@ -240,7 +240,7 @@ async function uploadSingleShortToTikTok({
     console.log(`    - Caption: ${resolvedCaption}`);
     console.log(`============================================================`);
 
-    cdp = await getClient('tiktok');
+    cdp = await getClient('tiktok.com');
     await cdp.enableDialogHandling();
     await cdp.dismissModals();
     await cdp.send('DOM.enable');

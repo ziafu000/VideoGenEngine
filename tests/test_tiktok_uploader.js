@@ -266,7 +266,7 @@ async function testUploadFlow() {
 
     let curYear = startYear;
     let curMonth = startMonth;
-    const log = { navigatedUrls: [], attachedFiles: [], calendarClicks: 0, closed: 0 };
+    const log = { pagePatterns: [], navigatedUrls: [], attachedFiles: [], calendarClicks: 0, closed: 0 };
     const stagedList = [];
 
     const fakeCdp = {
@@ -322,7 +322,10 @@ async function testUploadFlow() {
           locale
         },
         {
-          getClient: async () => fakeCdp,
+          getClient: async (pattern) => {
+            log.pagePatterns.push(pattern);
+            return fakeCdp;
+          },
           sleep: noSleep,
           jev: { classify: () => ({ choice: 'logged_in' }) },
           stageUpload: (file) => {
@@ -370,6 +373,7 @@ async function testUploadFlow() {
   assert.ifError(ok.error);
   assert.strictEqual(ok.result.success, true);
   assert.strictEqual(ok.result.confirmed, true);
+  assert.deepStrictEqual(ok.log.pagePatterns, ['tiktok.com'], 'must request tiktok.com origin for CDP getClientForPage');
   assert.deepStrictEqual(ok.log.navigatedUrls, ['https://www.tiktok.com/tiktokstudio/upload?lang=en']);
   assert.strictEqual(ok.log.calendarClicks, 3, 'Dec 2026 -> Mar 2027 requires 3 clicks');
   assert.strictEqual(ok.log.attachedFiles.length, 2, 'must attach staged video and staged thumbnail');
