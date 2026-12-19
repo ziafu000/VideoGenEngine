@@ -25,6 +25,7 @@
 const fs = require('fs');
 const path = require('path');
 const config = require('./engine/config');
+const lifecycle = require('./engine/lifecycle');
 const { assertValidStoryboard } = require('./engine/storyboard_validator');
 const bridge = require('./engine/bridge');
 const providers = require('./engine/providers');
@@ -207,10 +208,12 @@ Commands:
       Create character assets from storyboard "characters[]" (default Nano Banana 3;
       skips existing exact-name matches unless --force is set).
 
-  ./videogen voice <storyboard.json> [shot_01 shot_02...]
+  ./videogen voice <storyboard.json> [shot_01 shot_02...] [--force] [--write-back-durations]
       Synthesize narration using the configured TTS provider (local VieNeu-TTS,
       local F5-TTS zero-shot cloning, or optional ElevenLabs CDP) into
-      audio/<project>/.
+      audio/<project>/ with SHA-256 content-hash caching. Writes measured clause
+      timings to audio/<project>/clause_timings.json without mutating input
+      storyboards unless --write-back-durations is passed.
 
   ./videogen subs <storyboard.json>
       Generate ASS and SRT subtitles from storyboard timings:
@@ -226,7 +229,7 @@ Commands:
       Extract verification keyframes from a master video or QA snapshots for
       rendered shot clips.
 
-  ./videogen shorts <storyboard.json> [master_video_path]
+  ./videogen shorts <storyboard.json> [master_video_path] [--sync-downloads]
       Extract vertical 9:16 highlight clips from a 16:9 master using cinematic
       blur framing and ASS hook/CTA overlays.
 
@@ -235,7 +238,7 @@ Commands:
       clean variant (9:16 crop + ASS subtitles) and/or motion variant
       (HyperFrames overlays built from spec.scenes).
 
-  ./videogen thumb <storyboard.json | "prompt"> [--vertical] [--count=<N>] [--provider=<name>] [--model=<id>] [--image-model=<id>]
+  ./videogen thumb <storyboard.json | "prompt"> [--vertical] [--count=<N>] [--provider=<name>] [--model=<id>] [--image-model=<id>] [--sync-downloads]
       Generate 16:9 or 9:16 thumbnails via the Unified Provider Registry and
       scale outputs to 1080p.
 
@@ -254,13 +257,13 @@ Commands:
   ./videogen tiktok <storyboard.json | video.mp4> [thumbnail.jpg] ["caption"] [--schedule "DD/MM/YYYY HH:mm"]
       Upload or schedule a vertical clip to TikTok Studio via CDP.
 
-  ./videogen run <storyboard.json> [--provider=<name>] [--model=<id>] [--image-model=<id>] [--720p] [--draft] [--public] [--visibility=<v>] [--platform=<p>] [--channel=<c>] [--no-upload] [--skip-render] [--skip-voice] [--force] [--allow-partial]
+  ./videogen run <storyboard.json> [--provider=<name>] [--model=<id>] [--image-model=<id>] [--720p] [--draft] [--public] [--visibility=<v>] [--platform=<p>] [--channel=<c>] [--no-upload] [--skip-render] [--skip-voice] [--force] [--allow-partial] [--sync-downloads] [--write-back-durations]
       Run the end-to-end production pipeline: Render -> Voice -> Assemble ->
       Upload. Skips Chrome CDP when no browser-backed step is needed, defaults
       uploads to private, and fails closed on shot/TTS errors unless
       --allow-partial is passed.
 
-  ./videogen loop [storyboard_files...] [--provider=<name>] [--model=<id>] [--image-model=<id>] [--draft] [--public] [--visibility=<v>] [--platform=<p>] [--channel=<c>] [--no-upload] [--skip-render] [--skip-voice] [--720p] [--force] [--allow-partial]
+  ./videogen loop [storyboard_files...] [--provider=<name>] [--model=<id>] [--image-model=<id>] [--draft] [--public] [--visibility=<v>] [--platform=<p>] [--channel=<c>] [--no-upload] [--skip-render] [--skip-voice] [--720p] [--force] [--allow-partial] [--sync-downloads] [--write-back-durations]
       Run sequential batch production across specified storyboards or all
       storyboards/*.json, skipping already-valid renders/audio automatically.
 ==============================================================================
@@ -268,6 +271,7 @@ Commands:
 }
 
 async function main() {
+  lifecycle.installSignalHandlers();
   const args = process.argv.slice(2);
   const command = args[0];
 
@@ -566,20 +570,23 @@ async function main() {
 
       case 'voice': {
         const parsed = parseAndValidateFlags('voice', args.slice(1), {
-          boolFlags: [],
+          boolFlags: ['--force', '--write-back-durations'],
           valueFlags: []
         });
         const sbArg = parsed.positional[0];
         if (!sbArg) {
-          console.error('[!] Please provide a storyboard path: ./videogen voice <storyboard.json> [shots...]');
+          console.error('[!] Please provide a storyboard path: ./videogen voice <storyboard.json> [shots...] [--force] [--write-back-durations]');
           process.exit(1);
         }
-        const { data: sb } = loadStoryboard(sbArg);
+        const { path: sbPath, data: sb } = loadStoryboard(sbArg);
         if (tts.ttsProviderRequiresBridge(sb)) {
           await bridge.ensureBridge({ tabs: ['elevenlabs'] });
         }
         const targetShots = parsed.positional.slice(1);
-        await tts.generateAllVoices(sb, targetShots, sbArg);
+        await tts.generateAllVoices(sb, targetShots, sbPath, {
+          force: parsed.flags.has('--force'),
+          writeBackDurations: parsed.flags.has('--write-back-durations')
+        });
         break;
       }
 
@@ -724,10 +731,12 @@ async function main() {
       }
 
       case 'shorts': {
-        const parsed = parseAndValidateFlags('shorts', args.slice(1));
+        const parsed = parseAndValidateFlags('shorts', args.slice(1), {
+          boolFlags: ['--sync-downloads']
+        });
         const sbArg = parsed.positional[0];
         if (!sbArg) {
-          console.error('[!] Please provide a storyboard path: ./videogen shorts <storyboard.json> [master_video_path]');
+          console.error('[!] Please provide a storyboard path: ./videogen shorts <storyboard.json> [master_video_path] [--sync-downloads]');
           process.exit(1);
         }
         const { data: sb } = loadStoryboard(sbArg);
@@ -754,7 +763,8 @@ async function main() {
 
         await shorts.generateAllShorts({
           storyboard: sb,
-          masterVideoPath: masterVideo
+          masterVideoPath: masterVideo,
+          syncDownloads: parsed.flags.has('--sync-downloads') ? true : undefined
         });
         break;
       }
@@ -828,7 +838,7 @@ async function main() {
       case 'thumb':
       case 'thumbnail': {
         const parsed = parseAndValidateFlags(command, args.slice(1), {
-          boolFlags: ['--vertical', '-v', '--shorts'],
+          boolFlags: ['--vertical', '-v', '--shorts', '--sync-downloads'],
           valueFlags: ['--count', '--provider', '--model', '--image-model']
         });
         const isVertical = parsed.flags.has('--vertical') || parsed.flags.has('-v') || parsed.flags.has('--shorts') || parsed.positional.includes('9:16');
@@ -876,7 +886,8 @@ async function main() {
           count,
           provider,
           model,
-          imageModel
+          imageModel,
+          syncDownloads: parsed.flags.has('--sync-downloads') ? true : undefined
         });
         break;
       }
@@ -1006,7 +1017,8 @@ async function main() {
           boolFlags: [
             '--draft', '--public', '--no-upload', '--no-up',
             '--skip-render', '--no-render', '--skip-voice', '--no-voice',
-            '--720p', '--force', '--allow-partial'
+            '--720p', '--force', '--allow-partial',
+            '--sync-downloads', '--write-back-durations'
           ],
           valueFlags: ['--provider', '--model', '--image-model', '--visibility', '--platform', '--channel']
         });
@@ -1070,7 +1082,9 @@ async function main() {
           channel,
           provider,
           model,
-          imageModel
+          imageModel,
+          syncDownloads: parsed.flags.has('--sync-downloads') ? true : undefined,
+          writeBackDurations: parsed.flags.has('--write-back-durations')
         });
 
         if (!runReport.publicationSuccess) {
@@ -1085,7 +1099,8 @@ async function main() {
           boolFlags: [
             '--draft', '--public', '--no-upload', '--no-up',
             '--skip-render', '--no-render', '--skip-voice', '--no-voice',
-            '--720p', '--force', '--allow-partial'
+            '--720p', '--force', '--allow-partial',
+            '--sync-downloads', '--write-back-durations'
           ],
           valueFlags: ['--provider', '--model', '--image-model', '--visibility', '--platform', '--channel']
         });
@@ -1158,7 +1173,9 @@ async function main() {
           channel,
           provider,
           model,
-          imageModel
+          imageModel,
+          syncDownloads: parsed.flags.has('--sync-downloads') ? true : undefined,
+          writeBackDurations: parsed.flags.has('--write-back-durations')
         });
 
         if (!loopReport.success) {

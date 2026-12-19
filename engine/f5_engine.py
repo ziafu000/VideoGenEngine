@@ -167,6 +167,7 @@ def main():
     parser.add_argument("--nfe-step", type=int, default=32, help="Denoising steps (default: 32)")
     parser.add_argument("--studio-eq", action="store_true", default=True, help="Apply broadcast studio EQ")
     parser.add_argument("--no-studio-eq", action="store_false", dest="studio_eq")
+    parser.add_argument("--force", action="store_true", default=False, help="Overwrite existing output audio files")
 
     args = parser.parse_args()
 
@@ -203,7 +204,7 @@ def main():
         out_p = Path(item["output"])
         out_p.parent.mkdir(parents=True, exist_ok=True)
 
-        if out_p.exists() and out_p.stat().st_size > 1000:
+        if not args.force and not item.get("force") and out_p.exists() and out_p.stat().st_size > 1000:
             print(f"[{idx+1}/{len(items)}] Skip existing: {out_p.name}")
             continue
 
@@ -218,44 +219,57 @@ def main():
         )
 
         processed_audio = trim_and_pad_audio(raw_wav, sr, t)
-        temp_wav = out_p.with_suffix(".tmp.wav")
-        sf.write(str(temp_wav), processed_audio, sr)
+        pid = os.getpid()
+        temp_wav = out_p.with_name(f"{out_p.stem}.tmp.{pid}.wav")
+        temp_out = out_p.with_name(f"{out_p.stem}.tmp.{pid}{out_p.suffix or '.mp3'}")
 
-        win_temp_wav = to_win_path(temp_wav)
-        win_out_path = to_win_path(out_p)
+        try:
+            sf.write(str(temp_wav), processed_audio, sr)
 
-        if out_p.suffix.lower() == ".mp3":
-            cmd = ["ffmpeg", "-y", "-i", win_temp_wav]
-            if args.studio_eq:
-                eq_filter = (
-                    "highpass=f=70,"
-                    "equalizer=f=250:width_type=h:width=120:g=1.2,"
-                    "equalizer=f=3500:width_type=h:width=1500:g=1.5,"
-                    "equalizer=f=10000:width_type=h:width=3000:g=2.0"
-                )
-                cmd.extend(["-af", eq_filter])
-            cmd.extend(["-b:a", "192k", win_out_path])
-            subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            if temp_wav.exists():
-                temp_wav.unlink()
-        else:
-            if args.studio_eq:
-                eq_filter = (
-                    "highpass=f=70,"
-                    "equalizer=f=250:width_type=h:width=120:g=1.2,"
-                    "equalizer=f=3500:width_type=h:width=1500:g=1.5,"
-                    "equalizer=f=10000:width_type=h:width=3000:g=2.0"
-                )
-                subprocess.run(
-                    ["ffmpeg", "-y", "-i", win_temp_wav, "-af", eq_filter, win_out_path],
-                    check=True,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL
-                )
-                if temp_wav.exists():
-                    temp_wav.unlink()
+            win_temp_wav = to_win_path(temp_wav)
+            win_temp_out = to_win_path(temp_out)
+
+            if out_p.suffix.lower() == ".mp3":
+                cmd = ["ffmpeg", "-y", "-i", win_temp_wav]
+                if args.studio_eq:
+                    eq_filter = (
+                        "highpass=f=70,"
+                        "equalizer=f=250:width_type=h:width=120:g=1.2,"
+                        "equalizer=f=3500:width_type=h:width=1500:g=1.5,"
+                        "equalizer=f=10000:width_type=h:width=3000:g=2.0"
+                    )
+                    cmd.extend(["-af", eq_filter])
+                cmd.extend(["-b:a", "192k", win_temp_out])
+                subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                os.replace(str(temp_out), str(out_p))
             else:
-                temp_wav.replace(out_p)
+                if args.studio_eq:
+                    eq_filter = (
+                        "highpass=f=70,"
+                        "equalizer=f=250:width_type=h:width=120:g=1.2,"
+                        "equalizer=f=3500:width_type=h:width=1500:g=1.5,"
+                        "equalizer=f=10000:width_type=h:width=3000:g=2.0"
+                    )
+                    subprocess.run(
+                        ["ffmpeg", "-y", "-i", win_temp_wav, "-af", eq_filter, win_temp_out],
+                        check=True,
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL
+                    )
+                    os.replace(str(temp_out), str(out_p))
+                else:
+                    os.replace(str(temp_wav), str(out_p))
+        finally:
+            if temp_wav.exists():
+                try:
+                    temp_wav.unlink()
+                except OSError:
+                    pass
+            if temp_out.exists():
+                try:
+                    temp_out.unlink()
+                except OSError:
+                    pass
 
         duration = len(processed_audio) / float(sr)
         print(f"[{idx+1}/{len(items)}] OK ({duration:.2f}s): {out_p.name}")

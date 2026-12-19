@@ -213,22 +213,36 @@ def main():
 
         audio = engine.infer(**infer_kwargs)
 
-        # Save audio (48kHz)
-        if out_path.suffix.lower() == ".mp3":
-            temp_wav = out_path.with_suffix(".tmp.wav")
-            engine.save(audio, str(temp_wav))
-            win_temp_wav = to_win_path(temp_wav)
-            win_out_path = to_win_path(out_path)
-            subprocess.run(
-                ["ffmpeg", "-y", "-i", win_temp_wav, "-b:a", "192k", win_out_path],
-                check=True,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL
-            )
+        # Save audio atomically (48kHz) via temp file -> os.replace
+        pid = os.getpid()
+        temp_wav = out_path.with_name(f"{out_path.stem}.tmp.{pid}.wav")
+        temp_out = out_path.with_name(f"{out_path.stem}.tmp.{pid}{out_path.suffix or '.mp3'}")
+        try:
+            if out_path.suffix.lower() == ".mp3":
+                engine.save(audio, str(temp_wav))
+                win_temp_wav = to_win_path(temp_wav)
+                win_temp_out = to_win_path(temp_out)
+                subprocess.run(
+                    ["ffmpeg", "-y", "-i", win_temp_wav, "-b:a", "192k", win_temp_out],
+                    check=True,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL
+                )
+                os.replace(str(temp_out), str(out_path))
+            else:
+                engine.save(audio, str(temp_out))
+                os.replace(str(temp_out), str(out_path))
+        finally:
             if temp_wav.exists():
-                temp_wav.unlink()
-        else:
-            engine.save(audio, str(out_path))
+                try:
+                    temp_wav.unlink()
+                except OSError:
+                    pass
+            if temp_out.exists():
+                try:
+                    temp_out.unlink()
+                except OSError:
+                    pass
 
         duration = len(audio) / 48000.0
         print(f"OK [{idx+1}/{len(items)}]: generated {duration:.2f}s audio at {out_path}")

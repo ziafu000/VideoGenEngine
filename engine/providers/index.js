@@ -15,6 +15,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const config = require('../config');
+const lifecycle = require('../lifecycle');
 const helpers = require('./helpers');
 const catalog = require('./catalog');
 const googleFlowProvider = require('./google_flow');
@@ -456,9 +457,16 @@ async function renderStoryboard(sb, options = {}) {
     const outFile = path.join(epRenderDir, `${shotId}${ext}`);
     const promptText = s.image_prompt || s.flow_prompt || s.prompt || '';
     const hasLocalMediaIngredients = resolvedIngredients.some(ing => Boolean(ing.path));
+    const effectiveRatio = s.aspect_ratio || s.ratio || ratio;
+    const hasTypedIngredients = Boolean(s.reference_video) || (Array.isArray(s.ingredients) && s.ingredients.length > 0);
+    const effectiveFlowMode = isShotImage ? null : (s.flow_mode || flowMode || (hasTypedIngredients ? 'ingredients' : 'frames'));
+    const shotDuration = isShotImage ? null : (Number(s.duration_sec || s.duration_seconds || s.duration || clipDuration) || clipDuration);
     const contentHash = helpers.computeShotContentHash(s, {
       isShotImage,
       resolution,
+      ratio: effectiveRatio,
+      clipDuration: shotDuration,
+      flowMode: effectiveFlowMode,
       ingredients: resolvedIngredients,
       provider: target.provider,
       model: target.modelId || target.model || ''
@@ -564,7 +572,7 @@ async function renderStoryboard(sb, options = {}) {
             session,
             env
           });
-          try { fs.writeFileSync(hashFile, contentHash, 'utf8'); } catch {}
+          try { lifecycle.writeFileAtomically(hashFile, contentHash, 'utf8'); } catch {}
           results.push({ shotId, status: 'rendered', file: outFile, provider: target.provider, model: target.model, meta: imgRes });
           if (provider.postImageDelayMs > 0) {
             await new Promise(r => setTimeout(r, provider.postImageDelayMs));
@@ -591,7 +599,7 @@ async function renderStoryboard(sb, options = {}) {
             session,
             env
           });
-          try { fs.writeFileSync(hashFile, contentHash, 'utf8'); } catch {}
+          try { lifecycle.writeFileAtomically(hashFile, contentHash, 'utf8'); } catch {}
           results.push({ shotId, status: 'rendered', file: outFile, provider: target.provider, model: target.model, meta: vidRes });
         }
       } catch (err) {

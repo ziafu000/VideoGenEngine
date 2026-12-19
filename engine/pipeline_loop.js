@@ -15,8 +15,8 @@
 
 const fs = require('fs');
 const path = require('path');
-const crypto = require('crypto');
 const config = require('./config');
+const lifecycle = require('./lifecycle');
 const { assertValidStoryboard } = require('./storyboard_validator');
 const bridge = require('./bridge');
 const providers = require('./providers');
@@ -50,13 +50,9 @@ function recordPublication(entry) {
     ...entry,
     recordedAt: new Date().toISOString()
   };
-  const tmp = p + '.tmp.' + process.pid + '_' + Date.now();
   try {
-    fs.writeFileSync(tmp, JSON.stringify(manifest, null, 2), 'utf8');
-    fs.renameSync(tmp, p);
-  } catch {
-    try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch {}
-  }
+    lifecycle.writeFileAtomically(p, JSON.stringify(manifest, null, 2), 'utf8');
+  } catch {}
 }
 
 function isAlreadyPublished(episode, platform, artifactHash, channel) {
@@ -172,7 +168,9 @@ async function runPipelineForStoryboard(sbPath, options = {}) {
     audioMix = null,
     provider = null,
     model = null,
-    imageModel = null
+    imageModel = null,
+    syncDownloads = undefined,
+    writeBackDurations = false
   } = options;
 
   const { path: resolvedPath, data: sb } = resolveStoryboard(sbPath);
@@ -312,7 +310,7 @@ async function runPipelineForStoryboard(sbPath, options = {}) {
   if (!effectiveSkipVoice) {
     console.log(`\n[-] [2/4] Tạo giọng đọc thuyết minh...`);
     try {
-      const generatedDir = await tts.generateAllVoices(sb, [], resolvedPath);
+      const generatedDir = await tts.generateAllVoices(sb, [], resolvedPath, { writeBackDurations });
       if (generatedDir) voiceDir = generatedDir;
     } catch (err) {
       if (!allowPartial) {
@@ -344,19 +342,21 @@ async function runPipelineForStoryboard(sbPath, options = {}) {
   console.log(`[✓] Master video hoàn tất: ${masterOutput} (${masterDuration.toFixed(2)}s)`);
 
   const artifactHash = fs.existsSync(masterOutput)
-    ? crypto.createHash('sha256').update(fs.readFileSync(masterOutput)).digest('hex')
+    ? await lifecycle.hashFileSha256Stream(masterOutput)
     : 'no_hash';
 
-  // Đồng bộ sang Windows Downloads nếu có
-  try {
-    const winDownloads = config.WIN_DOWNLOADS_DIR;
-    if (winDownloads && fs.existsSync(winDownloads)) {
-      const destPath = path.join(winDownloads, path.basename(masterOutput));
-      fs.copyFileSync(masterOutput, destPath);
-      console.log(`    [✓] Đã copy sang Windows Downloads: ${destPath}`);
+  // Opt-in copy to Downloads directory (disabled by default; enable via VIDEOGEN_SYNC_DOWNLOADS=1 or --sync-downloads)
+  if (config.shouldSyncDownloads({ syncDownloads })) {
+    try {
+      const winDownloads = config.WIN_DOWNLOADS_DIR;
+      if (winDownloads && fs.existsSync(winDownloads)) {
+        const destPath = path.join(winDownloads, path.basename(masterOutput));
+        fs.copyFileSync(masterOutput, destPath);
+        console.log(`    [✓] Copied master video to Downloads: ${destPath}`);
+      }
+    } catch (err) {
+      console.warn(`    [!] Could not copy master video to Downloads: ${err.message}`);
     }
-  } catch (err) {
-    console.warn(`    [!] Không thể copy sang Windows Downloads: ${err.message}`);
   }
 
   // 4. UPLOAD (YouTube Studio / Facebook Reels) with Positive Proof & Idempotency (A01, A02, A10)
@@ -554,6 +554,8 @@ async function runLoop(storyboardPaths = [], options = {}) {
     provider = null,
     model = null,
     imageModel = null,
+    syncDownloads = undefined,
+    writeBackDurations = false,
     delayMs = 5000,
     stopOnQuota = true
   } = options;
@@ -600,7 +602,9 @@ async function runLoop(storyboardPaths = [], options = {}) {
         audioMix,
         provider,
         model,
-        imageModel
+        imageModel,
+        syncDownloads,
+        writeBackDurations
       });
 
       if (res.publicationSuccess) {

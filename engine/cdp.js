@@ -4,6 +4,7 @@ const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const config = require('./config');
+const lifecycle = require('./lifecycle');
 
 const clientPool = new Map();
 const inFlightPageClients = new Map();
@@ -377,9 +378,12 @@ process.once('exit', () => {
   closeAllClients();
 });
 
-async function listPages() {
+async function listPages(options = {}) {
   const jsonUrl = `${config.CDP_URL}/json/list`;
-  const res = await fetch(jsonUrl);
+  const timeoutMs = (typeof options.timeoutMs === 'number' && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0)
+    ? options.timeoutMs
+    : lifecycle.getHttpTimeoutMs();
+  const res = await fetch(jsonUrl, { signal: AbortSignal.timeout(timeoutMs) });
   if (!res.ok) {
     throw new Error(`Failed to list CDP pages: ${res.statusText}`);
   }

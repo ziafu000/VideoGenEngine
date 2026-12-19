@@ -16,6 +16,7 @@ const path = require('path');
 const config = require('./config');
 const { CDPClient, sleep } = require('./cdp');
 const jev = require('./jev');
+const lifecycle = require('./lifecycle');
 
 const PROXY_BASE = config.CDP_URL;
 const STUDIO_URL = 'https://studio.youtube.com';
@@ -25,9 +26,12 @@ const UPLOAD_TIMEOUT_MS = 15 * 60 * 1000;
 const CHECKS_TIMEOUT_MS = 15 * 60 * 1000;
 const CONFIRM_ATTEMPTS = 60; // one per second
 
-function fetchJson(url) {
+function fetchJson(url, timeoutMs = null) {
+  const effectiveTimeout = (typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0)
+    ? timeoutMs
+    : lifecycle.getHttpTimeoutMs();
   return new Promise((resolve, reject) => {
-    http.get(url, (res) => {
+    const req = http.get(url, { timeout: effectiveTimeout }, (res) => {
       let data = '';
       res.on('data', chunk => data += chunk);
       res.on('end', () => {
@@ -37,18 +41,26 @@ function fetchJson(url) {
           reject(new Error(`Failed to parse JSON from ${url}: ${e.message}`));
         }
       });
-    }).on('error', reject);
+    });
+    req.on('timeout', () => {
+      req.destroy(new Error(`HTTP GET timed out after ${effectiveTimeout}ms: ${url}`));
+    });
+    req.on('error', reject);
   });
 }
 
-function postPut(url, method = 'POST') {
+function postPut(url, method = 'POST', timeoutMs = null) {
+  const effectiveTimeout = (typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0)
+    ? timeoutMs
+    : lifecycle.getHttpTimeoutMs();
   return new Promise((resolve, reject) => {
     const u = new URL(url);
     const req = http.request({
       hostname: u.hostname,
       port: u.port,
       path: u.pathname + u.search,
-      method: method
+      method: method,
+      timeout: effectiveTimeout
     }, (res) => {
       let data = '';
       res.on('data', c => data += c);
@@ -59,6 +71,9 @@ function postPut(url, method = 'POST') {
           resolve(data);
         }
       });
+    });
+    req.on('timeout', () => {
+      req.destroy(new Error(`HTTP ${method} timed out after ${effectiveTimeout}ms: ${url}`));
     });
     req.on('error', reject);
     req.end();
@@ -1077,6 +1092,8 @@ module.exports = {
   waitForUploadAndChecks,
   runUpload,
   cmdStatus,
+  fetchJson,
+  postPut,
 };
 
 if (require.main === module) {

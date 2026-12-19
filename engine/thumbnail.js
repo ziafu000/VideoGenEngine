@@ -1,7 +1,7 @@
 const fs = require('fs');
 const path = require('path');
-const { execFileSync } = require('child_process');
 const config = require('./config');
+const lifecycle = require('./lifecycle');
 const jev = require('./jev');
 const providers = require('./providers');
 
@@ -44,6 +44,7 @@ async function generateThumbnails({
   provider: cliProvider = null,
   model: cliModel = null,
   imageModel: cliImageModel = null,
+  syncDownloads = undefined,
   env = process.env
 }) {
   let finalPrompt = prompt;
@@ -91,9 +92,12 @@ async function generateThumbnails({
   console.log(`[-] Provider/Model: ${target.qualifiedModel} (${target.model}) | Ratio: ${ratio} | Count: ${totalCount}`);
   console.log(`[-] Prompt: "${finalPrompt.slice(0, 80)}..."`);
 
+  const syncToDownloads = config.shouldSyncDownloads({ syncDownloads, env });
   const outDirLocal = path.join(config.PROJECT_DIR, 'assets', 'thumbnails', pid);
   const outDirWin = config.DEST_FINAL ? path.join(config.DEST_FINAL, 'thumbnails', pid) : null;
-  const outDirDownloads = config.WIN_DOWNLOADS_DIR ? path.join(config.WIN_DOWNLOADS_DIR, `thumbnails_${pid}`) : null;
+  const outDirDownloads = (syncToDownloads && config.WIN_DOWNLOADS_DIR)
+    ? path.join(config.WIN_DOWNLOADS_DIR, `thumbnails_${pid}`)
+    : null;
 
   for (const d of [outDirLocal, outDirWin, outDirDownloads].filter(Boolean)) {
     if (!fs.existsSync(d)) fs.mkdirSync(d, { recursive: true });
@@ -101,6 +105,7 @@ async function generateThumbnails({
 
   const tempThumbDir = path.join(config.RENDERS_DIR, `temp_thumbs_${pid}_${Date.now()}`);
   if (!fs.existsSync(tempThumbDir)) fs.mkdirSync(tempThumbDir, { recursive: true });
+  lifecycle.registerTempDir(tempThumbDir);
 
   const savedFiles = [];
   const seenHashes = new Set();
@@ -139,14 +144,14 @@ async function generateThumbnails({
       const dlFhd = outDirDownloads ? path.join(outDirDownloads, fileNameFhd) : null;
 
       // Scale to Full HD
-      execFileSync('ffmpeg', [
+      lifecycle.runExecFileSync('ffmpeg', [
         '-nostdin',
         '-y',
         '-i', config.toWinPath(rawImg),
         '-vf', scaleFilter,
         '-q:v', '1',
         config.toWinPath(localFhd)
-      ], { stdio: ['ignore', 'pipe', 'ignore'] });
+      ], { stdio: ['ignore', 'pipe', 'ignore'], timeout: lifecycle.getFfmpegTimeoutMs() });
 
       if (winFhd) fs.copyFileSync(localFhd, winFhd);
       if (dlFhd && fs.existsSync(path.dirname(dlFhd))) fs.copyFileSync(localFhd, dlFhd);
@@ -157,7 +162,7 @@ async function generateThumbnails({
         model: target.model,
         local: localFhd,
         win: winFhd || '(DEST_FINAL not configured)',
-        downloads: dlFhd || '(WIN_DOWNLOADS_DIR not configured)'
+        downloads: dlFhd || '(Downloads sync disabled)'
       });
 
       console.log(`[✓] Thumbnail ${optNum} (${isVertical ? '1080x1920' : '1920x1080'}): ${localFhd}`);
@@ -171,6 +176,7 @@ async function generateThumbnails({
     try {
       if (fs.existsSync(tempThumbDir)) fs.rmSync(tempThumbDir, { recursive: true, force: true });
     } catch {}
+    lifecycle.unregisterTempDir(tempThumbDir);
   }
 }
 

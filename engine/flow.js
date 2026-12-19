@@ -1,9 +1,9 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { execFileSync } = require('child_process');
 const { getClientForPage, sleep } = require('./cdp');
 const config = require('./config');
+const lifecycle = require('./lifecycle');
 const jev = require('./jev');
 const catalog = require('./providers/catalog');
 const {
@@ -1391,29 +1391,37 @@ async function downloadLatestDirect(targetFile, options = {}) {
       } catch {}
     }
 
-    try {
-      if (fs.existsSync(targetFile) || fs.lstatSync(targetFile).isSymbolicLink()) {
-        fs.unlinkSync(targetFile);
-      }
-    } catch {}
+    lifecycle.assertSafeWriteTarget(targetFile);
+    const tmpFile = `${targetFile}.tmp.${process.pid}`;
+    const curlTimeoutMs = Math.max(130000, lifecycle.getHttpTimeoutMs());
 
     try {
-      execFileSync('curl', ['-s', '-f', '-L', '--max-time', '120', ...cookieArgs, videoSrc, '-o', targetFile]);
-    } catch (curlErr) {
-      if (cookieArgs.length > 0) {
-        execFileSync('curl', ['-s', '-f', '-L', '--max-time', '120', videoSrc, '-o', targetFile]);
-      } else {
-        throw curlErr;
+      try {
+        lifecycle.runExecFileSync('curl', ['-s', '-f', '-L', '--max-time', '120', ...cookieArgs, videoSrc, '-o', tmpFile], {
+          timeout: curlTimeoutMs
+        });
+      } catch (curlErr) {
+        if (cookieArgs.length > 0) {
+          lifecycle.runExecFileSync('curl', ['-s', '-f', '-L', '--max-time', '120', videoSrc, '-o', tmpFile], {
+            timeout: curlTimeoutMs
+          });
+        } else {
+          throw curlErr;
+        }
       }
-    }
 
-    const probe = verifyVideoFileWithFfprobe(targetFile);
-    if (!probe.valid) {
-      try { fs.unlinkSync(targetFile); } catch {}
-      throw new Error(`File tải về không hợp lệ qua ffprobe (${probe.reason}): ${targetFile}`);
+      const probe = verifyVideoFileWithFfprobe(tmpFile);
+      if (!probe.valid) {
+        throw new Error(`Downloaded video failed ffprobe validation (${probe.reason}): ${targetFile}`);
+      }
+      fs.renameSync(tmpFile, targetFile);
+      console.log(`    [✓] Saved & verified 720p video atomically: ${targetFile} (${(probe.size / 1024 / 1024).toFixed(2)} MB, ${probe.width}x${probe.height}, ${probe.duration.toFixed(2)}s)`);
+      return targetFile;
+    } finally {
+      try {
+        if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
+      } catch {}
     }
-    console.log(`    [✓] Đã lưu & kiểm định video 720p thành công: ${targetFile} (${(probe.size / 1024 / 1024).toFixed(2)} MB, ${probe.width}x${probe.height}, ${probe.duration.toFixed(2)}s)`);
-    return targetFile;
   } finally {
     cdp.close();
   }
@@ -2903,7 +2911,7 @@ async function generateImage({
 
       const outDir = path.dirname(outputPath);
       if (!fs.existsSync(outDir)) fs.mkdirSync(outDir, { recursive: true });
-      fs.writeFileSync(outputPath, buf);
+      lifecycle.writeFileAtomically(outputPath, buf);
       const byteSize = buf.length;
       if (seenHashes) seenHashes.add(hash);
       await pruneFlowDomMemory(cdp);

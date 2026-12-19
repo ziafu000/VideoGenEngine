@@ -225,6 +225,20 @@ const WIN_DOWNLOADS_DIR = WIN_DOWNLOAD_CANDIDATE_DIRS[0] || (
     ? path.join(os.homedir(), 'Downloads')
     : `/mnt/c/Users/${WIN_USER}/Downloads`
 );
+
+/**
+ * Determine whether rendered outputs should be copied to the local/Windows Downloads directory.
+ * Opt-in only (default OFF) to avoid unexpected side effects on headless servers and test runners.
+ * @param {object} [options={}]
+ * @returns {boolean}
+ */
+function shouldSyncDownloads(options = {}) {
+  if (options && options.syncDownloads === true) return true;
+  const raw = (options && options.env !== undefined)
+    ? options.env.VIDEOGEN_SYNC_DOWNLOADS
+    : process.env.VIDEOGEN_SYNC_DOWNLOADS;
+  return raw === '1' || raw === 'true';
+}
 const DEST_ORIGINAL = process.env.DEST_ORIGINAL || null;
 const DEST_FINAL = process.env.DEST_FINAL || null;
 // Dynamic channel lookup from gitignored environment variables (zero hardcoded channel IDs)
@@ -555,6 +569,7 @@ module.exports = {
   WIN_DOWNLOADS_DIR,
   WIN_DOWNLOAD_CANDIDATE_DIRS,
   resolveDownloadDirs,
+  shouldSyncDownloads,
   DEST_ORIGINAL,
   DEST_FINAL,
   YOUTUBE_STUDIO_URL,

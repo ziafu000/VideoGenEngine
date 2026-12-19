@@ -1,8 +1,9 @@
-const { execFileSync, spawn } = require('child_process');
+const { spawn } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const config = require('./config');
+const lifecycle = require('./lifecycle');
 const { sleep, listPages } = require('./cdp');
 
 async function isBridgeRunning() {
@@ -100,7 +101,10 @@ async function ensureBridge(options = {}) {
           const child = spawn(macChrome, macFlags, { detached: true, stdio: 'ignore' });
           child.unref();
         } else {
-          execFileSync('open', ['-na', 'Google Chrome', '--args', ...macFlags], { stdio: 'ignore' });
+          lifecycle.runExecFileSync('open', ['-na', 'Google Chrome', '--args', ...macFlags], {
+            stdio: 'ignore',
+            timeout: lifecycle.getHttpTimeoutMs()
+          });
         }
       } catch (err) {
         console.warn('    [!] Lỗi khi khởi động Google Chrome trên macOS:', err.message);
@@ -111,7 +115,7 @@ async function ensureBridge(options = {}) {
       if (chromeProfile) linuxFlags.push(`--profile-directory=${chromeProfile}`);
       for (const bin of ['google-chrome', 'google-chrome-stable', 'chromium-browser', 'chromium']) {
         try {
-          execFileSync('which', [bin], { stdio: 'ignore', timeout: 500 });
+          lifecycle.runExecFileSync('which', [bin], { stdio: 'ignore', timeout: 500 });
           const child = spawn(bin, linuxFlags, { detached: true, stdio: 'ignore' });
           child.unref();
           break;
@@ -166,9 +170,12 @@ async function ensureBridge(options = {}) {
 
       const psExec = config.getPowerShellCmd();
       try {
-        execFileSync(psExec, ['-NoProfile', '-Command', psCmd], { stdio: 'inherit' });
+        lifecycle.runExecFileSync(psExec, ['-NoProfile', '-Command', psCmd], {
+          stdio: 'inherit',
+          timeout: Math.max(30000, lifecycle.getHttpTimeoutMs())
+        });
       } catch (err) {
-        console.warn('    [!] Lỗi khi chạy powershell khởi động Chrome:', err.message);
+        console.warn('    [!] Error starting Chrome via PowerShell:', err.message);
       }
     }
 
@@ -201,7 +208,10 @@ async function ensureBridge(options = {}) {
       if (!tabSpec) continue;
       if (!pageUrls.some(u => tabSpec.match(u))) {
         console.log(`    [-] Tự động mở tab ${tabSpec.label}...`);
-        await fetch(`${config.CDP_URL}/json/new?${tabSpec.url}`, { method: 'PUT' });
+        await fetch(`${config.CDP_URL}/json/new?${tabSpec.url}`, {
+          method: 'PUT',
+          signal: AbortSignal.timeout(lifecycle.getHttpTimeoutMs())
+        });
         await sleep(2000);
       } else {
         console.log(`    [✓] Tab ${tabSpec.label} đã mở`);

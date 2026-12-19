@@ -5,8 +5,8 @@
 // The engine ships no default scenes, copy, voices or framing presets beyond a neutral centered crop.
 const fs = require('fs');
 const path = require('path');
-const { execFileSync } = require('child_process');
 const config = require('./config');
+const lifecycle = require('./lifecycle');
 const { normalizeScenes, buildScenesHtml, COMPONENT_TYPES } = require('./podcast_hyperframes/components');
 const { escapeHtml, safeColor } = require('./podcast_hyperframes/components/util');
 
@@ -275,7 +275,11 @@ function ensurePortraitVideo(spec, outPath) {
     '-crf', '17',
     formatMediaPath(outPath, isLinuxNative)
   );
-  execFileSync(ffmpegBin, args, { env, stdio: ['ignore', 'pipe', 'pipe'] });
+  lifecycle.runExecFileSync(ffmpegBin, args, {
+    env,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    timeout: lifecycle.getFfmpegTimeoutMs()
+  });
   return outPath;
 }
 
@@ -329,7 +333,11 @@ function ensureMasterAudio(spec, outWavPath, voiceModeOverride = null) {
     } else {
       args.push('-af', `volume=${mix.voiceVolume}`);
     }
-    execFileSync(ffmpegBin, [...args, ...outArgs], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    lifecycle.runExecFileSync(ffmpegBin, [...args, ...outArgs], {
+      env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: lifecycle.getFfmpegTimeoutMs()
+    });
     return outWavPath;
   }
 
@@ -341,13 +349,13 @@ function ensureMasterAudio(spec, outWavPath, voiceModeOverride = null) {
   }
 
   requireSource(spec);
-  execFileSync(ffmpegBin, [
+  lifecycle.runExecFileSync(ffmpegBin, [
     '-y',
     ...sourceInput(),
     '-vn',
     '-af', `highpass=f=70,loudnorm=I=${mix.loudness}:TP=-1.0:LRA=9,volume=${mix.voiceVolume},afade=t=in:st=0:d=0.12,afade=t=out:st=${fadeStart}:d=0.35`,
     ...outArgs
-  ], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+  ], { env, stdio: ['ignore', 'pipe', 'pipe'], timeout: lifecycle.getFfmpegTimeoutMs() });
   return outWavPath;
 }
 
@@ -376,7 +384,7 @@ function renderCleanClip(spec, { outputVideoPath, workDir, voiceMode = null }) {
   }
 
   console.log(`[-] Đang render bản clean 9:16 (voice_mode=${resolveVoiceMode(voiceMode || spec.voice_mode)}): ${outputVideoPath}`);
-  execFileSync(ffmpegBin, [
+  lifecycle.runExecFileSync(ffmpegBin, [
     '-y',
     '-i', formatMediaPath(portraitPath, isLinuxNative),
     '-i', formatMediaPath(audioPath, isLinuxNative),
@@ -394,7 +402,7 @@ function renderCleanClip(spec, { outputVideoPath, workDir, voiceMode = null }) {
     '-ar', '48000',
     '-movflags', '+faststart',
     formatMediaPath(outputVideoPath, isLinuxNative)
-  ], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+  ], { env, stdio: ['ignore', 'pipe', 'pipe'], timeout: lifecycle.getFfmpegTimeoutMs() });
 
   return outputVideoPath;
 }
@@ -502,8 +510,12 @@ function renderMotionClip(spec, { workspaceDir, outputVideoPath, voiceMode = nul
   console.log('[-] Kiểm định dự án HyperFrames (npx hyperframes check --json)...');
   let checkRaw = '';
   try {
-    checkRaw = execFileSync('npx', ['hyperframes', 'check', '--json'], {
-      cwd: workspaceDir, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']
+    checkRaw = lifecycle.runExecFileSync('npx', ['hyperframes', 'check', '--json'], {
+      cwd: workspaceDir,
+      env,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: lifecycle.getHyperframesTimeoutMs()
     });
   } catch (err) {
     checkRaw = (err && err.stdout) ? String(err.stdout) : '';
@@ -515,8 +527,12 @@ function renderMotionClip(spec, { workspaceDir, outputVideoPath, voiceMode = nul
   const times = (snapshotTimes && snapshotTimes.length ? snapshotTimes : defaultSnapshotTimes(spec));
   if (times.length > 0) {
     console.log(`[-] Chụp ảnh kiểm định overlay tại ${times.join(', ')}s (npx hyperframes snapshot)...`);
-    execFileSync('npx', ['hyperframes', 'snapshot', '--at', times.join(',')], {
-      cwd: workspaceDir, env, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']
+    lifecycle.runExecFileSync('npx', ['hyperframes', 'snapshot', '--at', times.join(',')], {
+      cwd: workspaceDir,
+      env,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: lifecycle.getHyperframesTimeoutMs()
     });
   }
 
@@ -529,8 +545,11 @@ function renderMotionClip(spec, { workspaceDir, outputVideoPath, voiceMode = nul
   }
 
   console.log('[-] Đang render bản motion bằng HyperFrames (npx hyperframes render)...');
-  execFileSync('npx', ['hyperframes', 'render', '--quality', 'looks', '--output', path.resolve(outputVideoPath)], {
-    cwd: workspaceDir, env, stdio: 'inherit'
+  lifecycle.runExecFileSync('npx', ['hyperframes', 'render', '--quality', 'looks', '--output', path.resolve(outputVideoPath)], {
+    cwd: workspaceDir,
+    env,
+    stdio: 'inherit',
+    timeout: lifecycle.getHyperframesTimeoutMs()
   });
 
   return { outputVideoPath, checkReport, snapshotsDir: snapshotCopyDir || snapSrcDir };

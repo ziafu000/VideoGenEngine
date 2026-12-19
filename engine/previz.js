@@ -1,8 +1,9 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { execFileSync, spawn, spawnSync } = require('child_process');
+const { spawn, spawnSync } = require('child_process');
 const config = require('./config');
+const lifecycle = require('./lifecycle');
 const forma = require('./forma');
 const flow = require('./flow');
 
@@ -707,7 +708,10 @@ function encodeFrameSequenceToMp4(framesPattern, outputMp4, fps, extraOpts = {})
     backdropColor: extraOpts.backdropColor || null,
     grade: extraOpts.grade || null
   });
-  execFileSync('ffmpeg', args, { stdio: ['ignore', 'ignore', 'pipe'], timeout: 120000 });
+  lifecycle.runExecFileSync('ffmpeg', args, {
+    stdio: ['ignore', 'ignore', 'pipe'],
+    timeout: Math.min(120000, lifecycle.getFfmpegTimeoutMs())
+  });
 }
 
 function postProcessStillPng(inputPng, outputPng, opts = {}) {
@@ -741,7 +745,10 @@ function postProcessStillPng(inputPng, outputPng, opts = {}) {
     : args;
 
   try {
-    execFileSync('ffmpeg', finalArgs, { stdio: ['ignore', 'ignore', 'pipe'], timeout: 60000 });
+    lifecycle.runExecFileSync('ffmpeg', finalArgs, {
+      stdio: ['ignore', 'ignore', 'pipe'],
+      timeout: Math.min(60000, lifecycle.getFfmpegTimeoutMs())
+    });
     if (samePath) {
       fs.renameSync(targetPng, outputPng);
     }
@@ -763,9 +770,9 @@ function runBlenderProcess(bin, args, timeoutMs) {
     let settled = false;
     let stdoutBuf = '';
 
-    const child = spawn(bin, args, {
+    const child = lifecycle.trackChildProcess(spawn(bin, args, {
       stdio: ['ignore', 'pipe', 'pipe']
-    });
+    }));
 
     const timer = setTimeout(() => {
       timedOut = true;
@@ -903,6 +910,7 @@ async function renderPrevizForShot(shot, sb = {}, options = {}) {
   const toBlenderPath = (p) => (p && blenderInfo.isWinExe ? config.toWinPath(p, { forceWin: true }) : p);
 
   fs.mkdirSync(tempWorkDir, { recursive: true });
+  lifecycle.registerTempDir(tempWorkDir);
   fs.mkdirSync(framesDir, { recursive: true });
   if (isFullShot && resolvedConfig.export_depth) {
     fs.mkdirSync(depthFramesDir, { recursive: true });
@@ -1120,6 +1128,7 @@ async function renderPrevizForShot(shot, sb = {}, options = {}) {
         fs.rmSync(resumeFramesDir, { recursive: true, force: true });
       }
     } catch {}
+    lifecycle.unregisterTempDir(tempWorkDir);
   }
 }
 

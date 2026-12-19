@@ -189,7 +189,7 @@ function computeIngredientFingerprint(resolvedIngredients = []) {
 
 /**
  * Pure helper: compute shot content hash including prompt, mode/resolution,
- * normalized provider & model (invalidating stale caches cleanly on model switches),
+ * aspect ratio, clip duration & flow mode (for video), normalized provider & model,
  * and media ingredient fingerprints.
  */
 function computeShotContentHash(shot = {}, options = {}) {
@@ -198,8 +198,26 @@ function computeShotContentHash(shot = {}, options = {}) {
   const providerKey = catalog.normalizeProviderId(options.provider) || catalog.DEFAULT_PROVIDER;
   const defaultModelId = options.isShotImage ? catalog.DEFAULT_IMAGE_MODEL_ID : catalog.DEFAULT_VIDEO_MODEL_ID;
   const modelKey = options.model ? catalog.normalizeModelId(options.model) : defaultModelId;
+  const ratioKey = String(options.ratio || shot.aspect_ratio || shot.ratio || '16:9').trim();
   const ingFp = computeIngredientFingerprint(options.ingredients || []);
-  const parts = [promptText, modeKey, `provider=${providerKey}`, `model=${modelKey}`];
+  const parts = [promptText, modeKey, `provider=${providerKey}`, `model=${modelKey}`, `ratio=${ratioKey}`];
+
+  if (!options.isShotImage) {
+    const rawDuration = options.clipDuration !== undefined
+      ? options.clipDuration
+      : (shot.duration_sec ?? shot.duration_seconds ?? shot.duration ?? null);
+    if (rawDuration !== null && rawDuration !== undefined && rawDuration !== '') {
+      const parsedDuration = Number(rawDuration);
+      if (Number.isFinite(parsedDuration) && parsedDuration > 0) {
+        parts.push(`duration=${parsedDuration}`);
+      }
+    }
+    const rawFlowMode = options.flowMode !== undefined ? options.flowMode : (shot.flow_mode ?? null);
+    if (rawFlowMode !== null && rawFlowMode !== undefined && String(rawFlowMode).trim() !== '') {
+      parts.push(`flow_mode=${String(rawFlowMode).trim().toLowerCase()}`);
+    }
+  }
+
   if (ingFp) parts.push(ingFp);
   return crypto.createHash('md5').update(parts.join(':')).digest('hex');
 }
@@ -213,9 +231,8 @@ function verifyVideoFileWithFfprobe(filePath, options = {}) {
 
 /**
  * Pure helper: determine whether a cached video file can be skipped.
- * Invalidates cache when stored `.hash` disagrees with `contentHash` (prompt, model,
- * provider, resolution, or media ingredient changed) or when local media ingredients
- * lack a hash file.
+ * Requires a valid ffprobe check AND a matching sidecar `.hash` file so stale or
+ * unhashed clips are never silently reused across parameter/model/ratio changes.
  */
 function shouldSkipCachedVideo(outFile, hashFile, contentHash, hasLocalMediaIngredients = false) {
   if (!outFile || !fs.existsSync(outFile)) return { skip: false, reason: 'missing' };
@@ -223,17 +240,21 @@ function shouldSkipCachedVideo(outFile, hashFile, contentHash, hasLocalMediaIngr
   if (!probe.valid) {
     return { skip: false, reason: probe.reason || 'invalid_video', probe };
   }
-  if (hashFile && fs.existsSync(hashFile)) {
-    const storedHash = fs.readFileSync(hashFile, 'utf8').trim();
-    if (storedHash !== contentHash) {
-      return {
-        skip: false,
-        reason: hasLocalMediaIngredients ? 'media_ingredient_changed' : 'content_hash_changed',
-        probe
-      };
-    }
-  } else if (hasLocalMediaIngredients) {
-    return { skip: false, reason: 'media_ingredient_hash_missing', probe };
+  if (!hashFile || !fs.existsSync(hashFile)) {
+    console.warn(`[Cache] Missing sidecar hash for ${path.basename(outFile)}; re-rendering to guarantee cache integrity.`);
+    return {
+      skip: false,
+      reason: hasLocalMediaIngredients ? 'media_ingredient_hash_missing' : 'hash_missing',
+      probe
+    };
+  }
+  const storedHash = fs.readFileSync(hashFile, 'utf8').trim();
+  if (storedHash !== contentHash) {
+    return {
+      skip: false,
+      reason: hasLocalMediaIngredients ? 'media_ingredient_changed' : 'content_hash_changed',
+      probe
+    };
   }
   return { skip: true, reason: 'valid_cached', probe };
 }

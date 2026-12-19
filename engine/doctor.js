@@ -47,11 +47,15 @@ async function runDoctor() {
   console.log(`  [✓] Platform: ${platformLabel}`);
   console.log(`  [✓] OS / Windows User: ${config.WIN_USER} (Auto-detected)`);
   console.log(`  [✓] Host IP (CDP Target): ${config.WIN_HOST}`);
-  console.log(`  [✓] Downloads Path: ${config.WIN_DOWNLOADS_DIR}`);
-  if (fs.existsSync(config.WIN_DOWNLOADS_DIR)) {
-    console.log(`      └─ Status: Exists and accessible`);
+  if (config.shouldSyncDownloads()) {
+    console.log(`  [✓] Downloads Sync: Enabled (${config.WIN_DOWNLOADS_DIR})`);
+    if (fs.existsSync(config.WIN_DOWNLOADS_DIR)) {
+      console.log(`      └─ Status: Exists and accessible`);
+    } else {
+      console.log(`      └─ [!] Warning: Downloads directory does not exist (${config.WIN_DOWNLOADS_DIR})`);
+    }
   } else {
-    console.log(`      └─ [!] Warning: Downloads directory does not exist (${config.WIN_DOWNLOADS_DIR})`);
+    console.log(`  [i] Downloads Sync: Disabled (default; set VIDEOGEN_SYNC_DOWNLOADS=1 or --sync-downloads to enable)`);
   }
 
   // 4. PowerShell / OS Shell Check
