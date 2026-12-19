@@ -553,11 +553,24 @@ async function buildPodcastShorts(specPathOrObj, options = {}) {
   const workDir = path.resolve(options.workDir || path.join(outDir, 'workspace'));
   fs.mkdirSync(outDir, { recursive: true });
 
-  const base = String(spec.project_id || 'clip').replace(/[^a-zA-Z0-9._-]+/g, '_');
-  const cleanName = spec.clean_output_filename || `${base}_clean_9x16.mp4`;
-  const motionName = spec.motion_output_filename || `${base}_motion_9x16.mp4`;
-  const cleanOut = options.cleanOut || (style === 'clean' && options.out ? path.resolve(options.out) : path.join(outDir, cleanName));
-  const motionOut = options.motionOut || (style === 'motion' && options.out ? path.resolve(options.out) : path.join(outDir, motionName));
+  const resolveSafeSpecOutput = (rawFilename, fallbackName) => {
+    const candidate = rawFilename ? String(rawFilename).trim() : fallbackName;
+    if (candidate.includes('\0') || /(?:^|[\\/])\.\.(?:$|[\\/])/.test(candidate) || candidate.includes('/') || candidate.includes('\\')) {
+      throw new Error(`Unsafe output filename rejected (must stay inside output directory): ${candidate}`);
+    }
+    const resolved = path.resolve(outDir, candidate);
+    if (!config.isPathContained(outDir, resolved)) {
+      throw new Error(`Unsafe output path outside output directory: ${resolved}`);
+    }
+    return resolved;
+  };
+
+  if (spec.project_id && typeof spec.project_id === 'string' && (spec.project_id.includes('..') || spec.project_id.includes('/') || spec.project_id.includes('\\') || spec.project_id.includes('\0'))) {
+    throw new Error(`Unsafe project_id rejected: ${spec.project_id}`);
+  }
+  const base = config.sanitizeIdentifier(String(spec.project_id || 'clip'), 'clip');
+  const cleanOut = options.cleanOut || (style === 'clean' && options.out ? path.resolve(options.out) : resolveSafeSpecOutput(spec.clean_output_filename, `${base}_clean_9x16.mp4`));
+  const motionOut = options.motionOut || (style === 'motion' && options.out ? path.resolve(options.out) : resolveSafeSpecOutput(spec.motion_output_filename, `${base}_motion_9x16.mp4`));
 
   if (style !== 'clean' && normalizeScenes(spec, { warn: null }).length === 0) {
     console.log(`[i] spec.scenes trống: bản motion sẽ chỉ gồm video 9:16 + phụ đề. Component hỗ trợ: ${COMPONENT_TYPES.join(', ')}`);

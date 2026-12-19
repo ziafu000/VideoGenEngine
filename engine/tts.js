@@ -592,6 +592,7 @@ function getShotVoiceoverText(s, index, shots, allowNonAsciiFallback = true) {
   if (isContinuationSubCut(s, index, shots)) return null;
   if (allowNonAsciiFallback) {
     return (s.voice && s.voice.text)
+      || s.dialogue
       || (s.audio && s.audio.voiceover)
       || (s.audio && s.audio.sub_text)
       || s.text
@@ -599,6 +600,7 @@ function getShotVoiceoverText(s, index, shots, allowNonAsciiFallback = true) {
       || null;
   }
   return (s.voice && s.voice.text)
+    || s.dialogue
     || ((s.audio && s.audio.voiceover && !/[\u3000-\u303f\u3040-\u309f\u30a0-\u30ff\uff00-\uffef\u4e00-\u9faf]/.test(s.audio.voiceover)) ? s.audio.voiceover : null)
     || (s.audio && s.audio.sub_text)
     || s.vietnamese_subtitles
@@ -606,6 +608,28 @@ function getShotVoiceoverText(s, index, shots, allowNonAsciiFallback = true) {
     || s.text
     || s.subtitles
     || null;
+}
+
+function resolveElevenLabsProfile(rawProf = {}) {
+  const safeProf = (rawProf && typeof rawProf === 'object') ? rawProf : {};
+  const explicitName = safeProf.voiceName || safeProf.voice_name || safeProf.voice || '';
+  const voiceName = explicitName ? String(explicitName).trim() : 'Brian - Relatable Everyman';
+  const explicitKey = safeProf.searchKey || safeProf.search_key || '';
+  const derivedKey = explicitName ? String(explicitName).split(/\s*[-–—]\s*/)[0].trim() : '';
+  const searchKey = explicitKey ? String(explicitKey).trim() : (derivedKey || 'Brian');
+  return {
+    ...safeProf,
+    voiceName,
+    searchKey
+  };
+}
+
+function resolveSafeAudioFile(outDir, filename) {
+  const target = path.resolve(outDir, filename);
+  if (!config.isPathContained(outDir, target)) {
+    throw new Error(`Unsafe audio output path outside audio directory: ${target}`);
+  }
+  return target;
 }
 
 function probeAudioDuration(filePath) {
@@ -659,10 +683,12 @@ function buildMasterClauseAudio(storyboardData, outDir, sbPath = null) {
   const clauseGroups = [];
   for (let i = 0; i < shots.length; i++) {
     const s = shots[i];
-    const shotId = s.id || `shot_${String(i + 1).padStart(2, '0')}`;
+    const rawShotId = s.id || `shot_${String(i + 1).padStart(2, '0')}`;
+    const shotId = config.sanitizeIdentifier(String(rawShotId), `shot_${String(i + 1).padStart(2, '0')}`);
     if (!isContinuationSubCut(s, i, shots) || clauseGroups.length === 0) {
       const clauseNum = clauseGroups.length + 1;
-      const clauseId = s.clause_id || (s.audio && s.audio.clause_id) || `clause_${String(clauseNum).padStart(3, '0')}`;
+      const rawClauseId = s.clause_id || (s.audio && s.audio.clause_id) || `clause_${String(clauseNum).padStart(3, '0')}`;
+      const clauseId = config.sanitizeIdentifier(String(rawClauseId), `clause_${String(clauseNum).padStart(3, '0')}`);
       clauseGroups.push({
         clauseId,
         primaryShot: s,
@@ -691,8 +717,8 @@ function buildMasterClauseAudio(storyboardData, outDir, sbPath = null) {
     const hasSpoken = !isNonSpokenMarker(text, storyboardData);
     if (!hasSpoken) continue;
 
-    const shotFile = path.join(outDir, `voice_${group.primaryShotId}.mp3`);
-    const clauseFile = path.join(outDir, `voice_${group.clauseId}.mp3`);
+    const shotFile = resolveSafeAudioFile(outDir, `voice_${group.primaryShotId}.mp3`);
+    const clauseFile = resolveSafeAudioFile(outDir, `voice_${group.clauseId}.mp3`);
 
     // Primary shot audio always takes precedence over legacy alias to avoid stale audio (A07)
     let activeAudio = null;
@@ -822,9 +848,10 @@ async function generateAllVoicesVieNeu(storyboardData, targetShotIds = null, sbP
   const pendingItems = [];
   for (let i = 0; i < shots.length; i++) {
     const s = shots[i];
-    const shotId = s.id || `shot_${String(i + 1).padStart(2, '0')}`;
+    const rawShotId = s.id || `shot_${String(i + 1).padStart(2, '0')}`;
+    const shotId = config.sanitizeIdentifier(String(rawShotId), `shot_${String(i + 1).padStart(2, '0')}`);
 
-    if (targetShotIds && targetShotIds.length > 0 && !targetShotIds.includes(shotId)) {
+    if (targetShotIds && targetShotIds.length > 0 && !targetShotIds.includes(rawShotId) && !targetShotIds.includes(shotId)) {
       continue;
     }
 
@@ -840,8 +867,9 @@ async function generateAllVoicesVieNeu(storyboardData, targetShotIds = null, sbP
       continue;
     }
 
-    const destFile = path.join(outDir, `voice_${shotId}.mp3`);
-    const clauseFile = s.clause_id ? path.join(outDir, `voice_${s.clause_id}.mp3`) : null;
+    const destFile = resolveSafeAudioFile(outDir, `voice_${shotId}.mp3`);
+    const safeClauseId = s.clause_id ? config.sanitizeIdentifier(String(s.clause_id), '') : '';
+    const clauseFile = safeClauseId ? resolveSafeAudioFile(outDir, `voice_${safeClauseId}.mp3`) : null;
     if (clauseFile && fs.existsSync(clauseFile) && fs.statSync(clauseFile).size > 2000 && !fs.existsSync(destFile)) {
       fs.copyFileSync(clauseFile, destFile);
     }
@@ -899,15 +927,19 @@ async function generateAllVoicesVieNeu(storyboardData, targetShotIds = null, sbP
 // Generate voices using F5-TTS local zero-shot cloning engine (English)
 async function generateAllVoicesF5(storyboardData, targetShotIds = null, sbPath = null) {
   const baseName = sbPath ? path.basename(sbPath, '.json') : '';
-  const episodeName = storyboardData.series_id ||
+  const rawEpisodeName = storyboardData.series_id ||
     (storyboardData.project && storyboardData.project.id ? storyboardData.project.id : '') ||
     storyboardData.project_name ||
     baseName ||
     (storyboardData.series ? `ep${String(storyboardData.episode || 1).padStart(2, '0')}` : '') ||
     'episode_01';
+  const episodeName = config.sanitizeIdentifier(String(rawEpisodeName), 'episode_01');
 
   const shots = storyboardData.shots || [];
-  const outDir = path.join(config.AUDIO_DIR, episodeName);
+  const outDir = path.resolve(config.AUDIO_DIR, episodeName);
+  if (!config.isPathContained(config.AUDIO_DIR, outDir)) {
+    throw new Error(`Unsafe audio output directory outside AUDIO_DIR: ${outDir}`);
+  }
   if (!fs.existsSync(outDir)) fs.mkdirSync(outDir, { recursive: true });
 
   const voiceConfig = storyboardData.voice || {};
@@ -928,15 +960,17 @@ async function generateAllVoicesF5(storyboardData, targetShotIds = null, sbPath 
   const pendingItems = [];
   for (let i = 0; i < shots.length; i++) {
     const s = shots[i];
-    const shotId = s.id || `shot_${String(i + 1).padStart(2, '0')}`;
-    if (targetShotIds && targetShotIds.length > 0 && !targetShotIds.includes(shotId)) continue;
+    const rawShotId = s.id || `shot_${String(i + 1).padStart(2, '0')}`;
+    const shotId = config.sanitizeIdentifier(String(rawShotId), `shot_${String(i + 1).padStart(2, '0')}`);
+    if (targetShotIds && targetShotIds.length > 0 && !targetShotIds.includes(rawShotId) && !targetShotIds.includes(shotId)) continue;
     if (isContinuationSubCut(s, i, shots)) continue;
 
     const voiceoverText = getShotVoiceoverText(s, i, shots, true);
     if (isNonSpokenMarker(voiceoverText, storyboardData)) continue;
 
-    const destFile = path.join(outDir, `voice_${shotId}.mp3`);
-    const clauseFile = s.clause_id ? path.join(outDir, `voice_${s.clause_id}.mp3`) : null;
+    const destFile = resolveSafeAudioFile(outDir, `voice_${shotId}.mp3`);
+    const safeClauseId = s.clause_id ? config.sanitizeIdentifier(String(s.clause_id), '') : '';
+    const clauseFile = safeClauseId ? resolveSafeAudioFile(outDir, `voice_${safeClauseId}.mp3`) : null;
     if (clauseFile && fs.existsSync(clauseFile) && fs.statSync(clauseFile).size > 2000 && !fs.existsSync(destFile)) {
       fs.copyFileSync(clauseFile, destFile);
     }
@@ -979,9 +1013,10 @@ async function generateAllVoicesF5(storyboardData, targetShotIds = null, sbPath 
 
   for (let i = 0; i < shots.length; i++) {
     const s = shots[i];
-    const shotId = s.id || `shot_${String(i + 1).padStart(2, '0')}`;
+    const rawShotId = s.id || `shot_${String(i + 1).padStart(2, '0')}`;
+    const shotId = config.sanitizeIdentifier(String(rawShotId), `shot_${String(i + 1).padStart(2, '0')}`);
 
-    if (targetShotIds && targetShotIds.length > 0 && !targetShotIds.includes(shotId)) {
+    if (targetShotIds && targetShotIds.length > 0 && !targetShotIds.includes(rawShotId) && !targetShotIds.includes(shotId)) {
       continue;
     }
 
@@ -997,8 +1032,9 @@ async function generateAllVoicesF5(storyboardData, targetShotIds = null, sbPath 
       continue;
     }
 
-    const destFile = path.join(outDir, `voice_${shotId}.mp3`);
-    const clauseFile = s.clause_id ? path.join(outDir, `voice_${s.clause_id}.mp3`) : null;
+    const destFile = resolveSafeAudioFile(outDir, `voice_${shotId}.mp3`);
+    const safeClauseId = s.clause_id ? config.sanitizeIdentifier(String(s.clause_id), '') : '';
+    const clauseFile = safeClauseId ? resolveSafeAudioFile(outDir, `voice_${safeClauseId}.mp3`) : null;
     if (clauseFile && fs.existsSync(clauseFile) && fs.statSync(clauseFile).size > 2000 && !fs.existsSync(destFile)) {
       fs.copyFileSync(clauseFile, destFile);
     }
@@ -1141,12 +1177,17 @@ async function generateAllVoices(storyboardData, targetShotIds = null, sbPath = 
   const shots = (storyboardData && storyboardData.shots) || [];
   const profiles = (storyboardData && storyboardData.voice_profiles) || {};
   const baseName = sbPath ? path.basename(sbPath, '.json') : '';
-  const episodeName = (storyboardData && storyboardData.series_id) ||
+  const rawEpisodeName = (storyboardData && storyboardData.series_id) ||
     (storyboardData && storyboardData.project && storyboardData.project.id ? storyboardData.project.id : '') ||
+    (storyboardData && storyboardData.project_name) ||
     baseName ||
     'shorts';
+  const episodeName = config.sanitizeIdentifier(String(rawEpisodeName), 'shorts');
 
-  const outDir = path.join(config.AUDIO_DIR, episodeName);
+  const outDir = path.resolve(config.AUDIO_DIR, episodeName);
+  if (!config.isPathContained(config.AUDIO_DIR, outDir)) {
+    throw new Error(`Unsafe audio output directory outside AUDIO_DIR: ${outDir}`);
+  }
   if (!fs.existsSync(outDir)) fs.mkdirSync(outDir, { recursive: true });
 
   console.log(`\n=== BẮT ĐẦU TỔNG HỢP VOICE TIẾNG VIỆT (ELEVEN V3): ${episodeName.toUpperCase()} ===`);
@@ -1156,12 +1197,13 @@ async function generateAllVoices(storyboardData, targetShotIds = null, sbPath = 
   const pendingShots = [];
   for (let i = 0; i < shots.length; i++) {
     const s = shots[i];
-    const shotId = s.id || `shot_${String(i + 1).padStart(2, '0')}`;
-    if (targetShotIds && targetShotIds.length > 0 && !targetShotIds.includes(shotId)) continue;
+    const rawShotId = s.id || `shot_${String(i + 1).padStart(2, '0')}`;
+    const shotId = config.sanitizeIdentifier(String(rawShotId), `shot_${String(i + 1).padStart(2, '0')}`);
+    if (targetShotIds && targetShotIds.length > 0 && !targetShotIds.includes(rawShotId) && !targetShotIds.includes(shotId)) continue;
     if (isContinuationSubCut(s, i, shots)) continue;
     const voiceoverText = getShotVoiceoverText(s, i, shots, false);
     if (isNonSpokenMarker(voiceoverText, storyboardData)) continue;
-    const destFile = path.join(outDir, `voice_${shotId}.mp3`);
+    const destFile = resolveSafeAudioFile(outDir, `voice_${shotId}.mp3`);
     if (fs.existsSync(destFile) && fs.statSync(destFile).size > 2000) continue;
     pendingShots.push({ shotId, text: voiceoverText });
   }
@@ -1180,8 +1222,9 @@ async function generateAllVoices(storyboardData, targetShotIds = null, sbPath = 
 
   // Track hashes of already existing files
   for (let i = 0; i < shots.length; i++) {
-    const sId = shots[i].id || `shot_${String(i + 1).padStart(2, '0')}`;
-    const existingFile = path.join(outDir, `voice_${sId}.mp3`);
+    const rawSId = shots[i].id || `shot_${String(i + 1).padStart(2, '0')}`;
+    const sId = config.sanitizeIdentifier(String(rawSId), `shot_${String(i + 1).padStart(2, '0')}`);
+    const existingFile = resolveSafeAudioFile(outDir, `voice_${sId}.mp3`);
     if (fs.existsSync(existingFile) && fs.statSync(existingFile).size > 2000) {
       const h = crypto.createHash('md5').update(fs.readFileSync(existingFile)).digest('hex');
       seenHashes.add(h);
@@ -1191,9 +1234,10 @@ async function generateAllVoices(storyboardData, targetShotIds = null, sbPath = 
   try {
     for (let i = 0; i < shots.length; i++) {
       const s = shots[i];
-      const shotId = s.id || `shot_${String(i + 1).padStart(2, '0')}`;
+      const rawShotId = s.id || `shot_${String(i + 1).padStart(2, '0')}`;
+      const shotId = config.sanitizeIdentifier(String(rawShotId), `shot_${String(i + 1).padStart(2, '0')}`);
 
-      if (targetShotIds && targetShotIds.length > 0 && !targetShotIds.includes(shotId)) {
+      if (targetShotIds && targetShotIds.length > 0 && !targetShotIds.includes(rawShotId) && !targetShotIds.includes(shotId)) {
         continue;
       }
 
@@ -1209,7 +1253,7 @@ async function generateAllVoices(storyboardData, targetShotIds = null, sbPath = 
         continue;
       }
 
-      const destFile = path.join(outDir, `voice_${shotId}.mp3`);
+      const destFile = resolveSafeAudioFile(outDir, `voice_${shotId}.mp3`);
       if (fs.existsSync(destFile) && fs.statSync(destFile).size > 2000) {
         console.log(`[✓] [${i + 1}/${shots.length}] ${shotId}: File đã tồn tại (${fs.statSync(destFile).size} bytes), bỏ qua.`);
         continue;
@@ -1221,11 +1265,7 @@ async function generateAllVoices(storyboardData, targetShotIds = null, sbPath = 
         || s.voice_model
         || 'narrator';
       const rawProf = profiles[speaker] || DEFAULT_PROFILES[speaker] || DEFAULT_PROFILES.narrator || DEFAULT_PROFILES.Hero;
-      const prof = {
-        ...rawProf,
-        voiceName: rawProf.voiceName || rawProf.voice_name || 'Brian - Relatable Everyman',
-        searchKey: rawProf.searchKey || rawProf.search_key || 'Brian'
-      };
+      const prof = resolveElevenLabsProfile(rawProf);
 
       console.log(`\n>>> [${i + 1}/${shots.length}] Tạo voice cho ${shotId} (Nhân vật: ${speaker} | Giọng: ${prof.voiceName})...`);
       const clipRes = await generateClip(cdp, voiceoverText, destFile, prof, seenHashes, lastHistoryId);
@@ -1254,6 +1294,8 @@ module.exports = {
   generateAllVoices,
   generateAllVoicesVieNeu,
   generateAllVoicesF5,
+  getShotVoiceoverText,
+  resolveElevenLabsProfile,
   isContinuationSubCut,
   isNonSpokenMarker,
   buildMasterClauseAudio,

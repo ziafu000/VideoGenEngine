@@ -3,7 +3,7 @@
 # Automatically blocks commits containing private directories, env files,
 # YouTube Channel IDs, secrets, private home paths, or custom .env blocklist tokens.
 
-printf '%s\n' "🔍 [Pre-Commit Guard] Đang quét toàn bộ file staged kiểm tra rò rỉ dữ liệu..."
+printf '%s\n' "[Pre-Commit Guard] Scanning staged files for sensitive data leaks..."
 
 REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
 
@@ -95,12 +95,12 @@ fi
 # Pre-validate pattern syntax fail-closed (A06)
 printf '' | grep -E -- "$CASE_SENSITIVE_PATTERN" >/dev/null 2>&1
 if [ $? -eq 2 ]; then
-  printf "❌ [BLOCK] Lỗi cú pháp regex trong Zero-Leak pattern!\n" >&2
+  printf "[BLOCK] Regex syntax error in Zero-Leak pattern.\n" >&2
   exit 1
 fi
 printf '' | grep -iE -- "$CASE_INSENSITIVE_PATTERN" >/dev/null 2>&1
 if [ $? -eq 2 ]; then
-  printf "❌ [BLOCK] Lỗi cú pháp regex trong Zero-Leak pattern hoặc cấu hình .env!\n" >&2
+  printf "[BLOCK] Regex syntax error in Zero-Leak pattern or .env blocklist.\n" >&2
   exit 1
 fi
 
@@ -120,7 +120,7 @@ git diff --cached --name-only -z --diff-filter=ACMRT | xargs -0 sh -c '
     case "$base" in
       .env.example) ;;
       .env|.env.*|*.env)
-        printf "  [✗] File bảo mật bị cấm commit trực tiếp: %s\n" "$file"
+        printf "  [✗] Secret env file cannot be committed: %s\n" "$file"
         LEAKS="yes"
         continue
         ;;
@@ -132,7 +132,7 @@ git diff --cached --name-only -z --diff-filter=ACMRT | xargs -0 sh -c '
         case "$base" in
           .gitkeep) ;;
           *)
-            printf "  [✗] File thuộc thư mục riêng tư bị cấm commit: %s\n" "$file"
+            printf "  [✗] Private workspace file cannot be committed: %s\n" "$file"
             LEAKS="yes"
             continue
             ;;
@@ -154,11 +154,11 @@ git diff --cached --name-only -z --diff-filter=ACMRT | xargs -0 sh -c '
     GREP_CS_STATUS=$?
 
     if [ "$GREP_CS_STATUS" -eq 2 ]; then
-      printf "  [✗] Lỗi cú pháp regex khi quét file %s\n" "$file" >&2
+      printf "  [✗] Regex syntax error while scanning %s\n" "$file" >&2
       LEAKS="yes"
       continue
     elif [ -n "$FILE_DIFF_CS" ]; then
-      printf "  [✗] Vi phạm bảo mật trong %s: Phát hiện mẫu dữ liệu nhạy cảm (Nội dung đã được che chắn an toàn)\n" "$file"
+      printf "  [✗] Security violation in %s: Sensitive token or key pattern detected (content redacted)\n" "$file"
       LEAKS="yes"
       continue
     fi
@@ -167,11 +167,11 @@ git diff --cached --name-only -z --diff-filter=ACMRT | xargs -0 sh -c '
     GREP_CI_STATUS=$?
 
     if [ "$GREP_CI_STATUS" -eq 2 ]; then
-      printf "  [✗] Lỗi cú pháp regex khi quét file %s\n" "$file" >&2
+      printf "  [✗] Regex syntax error while scanning %s\n" "$file" >&2
       LEAKS="yes"
       continue
     elif [ -n "$FILE_DIFF_CI" ]; then
-      printf "  [✗] Vi phạm bảo mật trong %s: Phát hiện mẫu dữ liệu nhạy cảm (Nội dung đã được che chắn an toàn)\n" "$file"
+      printf "  [✗] Security violation in %s: Sensitive identifier or blocklisted token detected (content redacted)\n" "$file"
       LEAKS="yes"
       continue
     fi
@@ -183,17 +183,17 @@ git diff --cached --name-only -z --diff-filter=ACMRT | xargs -0 sh -c '
       | grep -ivE "^(/home/|/Users/|[a-zA-Z]:(\\\\{1,2}|/)Users(\\\\{1,2}|/))(your[_a-z0-9-]*|user|username|example|sample|demo|test|testuser|synthetic|alice|bob|placeholder|default|public|guest|runner|runneradmin)$")
 
     if [ -n "$HOME_PATH_MATCHES" ]; then
-      printf "  [✗] Vi phạm bảo mật trong %s: Phát hiện đường dẫn thư mục cá nhân (home path)\n" "$file"
+      printf "  [✗] Security violation in %s: Private local home directory path detected\n" "$file"
       LEAKS="yes"
     fi
   done
 
   if [ -n "$LEAKS" ]; then
-    printf "\n%s\n" "❌ [BLOCK] PHÁT HIỆN DỮ LIỆU NỘI BỘ TRONG COMMIT!"
-    printf "%s\n" "👉 Vui lòng loại bỏ Channel ID, khóa bí mật, đường dẫn cá nhân hoặc file riêng tư trước khi commit."
+    printf "\n%s\n" "[BLOCK] SENSITIVE DATA DETECTED IN STAGED COMMIT!"
+    printf "%s\n" "Remove channel IDs, API keys, private home paths, or private workspace files before committing."
     exit 1
   fi
 ' sh "$CASE_SENSITIVE_PATTERN" "$CASE_INSENSITIVE_PATTERN" || exit 1
 
-printf '%s\n' "✅ [Pre-Commit Guard] Kiểm tra hoàn tất: Toàn bộ code staged đạt chuẩn Zero-Leak!"
+printf '%s\n' "[Pre-Commit Guard] Passed: All staged changes satisfy Zero-Leak checks."
 exit 0

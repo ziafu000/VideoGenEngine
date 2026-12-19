@@ -1,10 +1,15 @@
-# VideoGen Engine - Python Dependencies
-# For F5-TTS (Local Zero-Shot Voice Cloning for English Explainers)
+# VideoGen Engine - Optional Python Dependencies (Local Neural TTS)
+# Required only when using local Python TTS engines (f5-tts or vieneu).
+# Core CLI orchestration, HTTP gateway rendering, and FFmpeg assembly require zero Python packages.
+
+# For F5-TTS (Local Zero-Shot Voice Cloning for English narration)
 f5-tts>=0.1.0
 torch>=2.0.0
 torchaudio>=2.0.0
 soundfile>=0.12.1
 numpy>=1.24.0
 
-# Optional: For Vietnamese Voiceover via VieNeu-TTS v3 Turbo
-# vieneu
+# Optional: For local 48 kHz Vietnamese voiceover via VieNeu-TTS v3 Turbo
+# Install from upstream into your Python virtualenv and set VIENEU_PYTHON in .env:
+#   pip install git+https://github.com/pnnbao97/VieNeu-TTS.git
+#   (or follow https://github.com/pnnbao97/VieNeu-TTS for CUDA wheel installation)

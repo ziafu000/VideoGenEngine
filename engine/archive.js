@@ -3,7 +3,7 @@ const path = require('path');
 const config = require('./config');
 
 function cleanDirectory(dirPath) {
-  if (!fs.existsSync(dirPath)) return;
+  if (!dirPath || !fs.existsSync(dirPath)) return;
   const items = fs.readdirSync(dirPath);
   for (const it of items) {
     if (it === '.gitkeep') continue;
@@ -15,7 +15,7 @@ function cleanDirectory(dirPath) {
         fs.unlinkSync(p);
       }
     } catch (e) {
-      console.warn(`[!] Không thể xóa ${p}:`, e.message);
+      console.warn(`[!] Could not delete ${p}:`, e.message);
     }
   }
 }
@@ -28,11 +28,11 @@ async function archiveProject({
   assSubtitlePath
 }) {
   console.log(`\n============================================================`);
-  console.log(`        VIDEOGEN: ARCHIVE MATERIALS & REPO CLEANUP          `);
+  console.log(`        VIDEOGEN: ARCHIVE MATERIALS & WORKSPACE CLEANUP     `);
   console.log(`============================================================`);
 
-  if (!fs.existsSync(config.DEST_ORIGINAL) || !fs.existsSync(config.DEST_FINAL)) {
-    console.warn('[!] Cảnh báo: Thư mục ổ D: không tồn tại. Bỏ qua bước di chuyển sang D: drive.');
+  if (!config.DEST_ORIGINAL || !config.DEST_FINAL || !fs.existsSync(config.DEST_ORIGINAL) || !fs.existsSync(config.DEST_FINAL)) {
+    console.warn('[!] Warning: Configured archive directories (DEST_ORIGINAL / DEST_FINAL) do not exist. Skipping archive.');
     return false;
   }
 
@@ -40,17 +40,20 @@ async function archiveProject({
   if (storyboardPath && fs.existsSync(storyboardPath)) {
     try {
       const sb = JSON.parse(fs.readFileSync(storyboardPath, 'utf8'));
-      title = (sb.project && sb.project.title) || (sb.series && sb.series + ' - ' + sb.episode_title) || sb.title || 'video_project';
+      title = (sb.project && sb.project.title) || (sb.series && sb.series + ' - ' + sb.episode_title) || sb.title || sb.project_name || 'video_project';
     } catch {}
   }
 
-  const safeName = title.replace(/\s+/g, '_').replace(/[^a-zA-Z0-9_-]/g, '');
+  const safeName = config.sanitizeIdentifier(String(title).replace(/\s+/g, '_'), 'video_project');
   const timestamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 15);
 
-  const archiveMatDir = path.join(config.DEST_ORIGINAL, `${safeName}_materials_${timestamp}`);
+  const archiveMatDir = path.resolve(config.DEST_ORIGINAL, `${safeName}_materials_${timestamp}`);
+  if (!config.isPathContained(config.DEST_ORIGINAL, archiveMatDir)) {
+    throw new Error(`Unsafe archive destination path outside DEST_ORIGINAL: ${archiveMatDir}`);
+  }
   fs.mkdirSync(archiveMatDir, { recursive: true });
 
-  console.log(`[-] Thư mục lưu trữ nguyên liệu: ${archiveMatDir}`);
+  console.log(`[-] Raw materials archive directory: ${archiveMatDir}`);
 
   // 1. Copy raw video clips
   if (videoClipsDir && fs.existsSync(videoClipsDir)) {
@@ -58,7 +61,7 @@ async function archiveProject({
     for (const f of vFiles) {
       fs.copyFileSync(path.join(videoClipsDir, f), path.join(archiveMatDir, f));
     }
-    console.log(`  [✓] Đã sao lưu ${vFiles.length} video clip thô`);
+    console.log(`  [✓] Archived ${vFiles.length} raw video clip(s)`);
   }
 
   // 2. Copy audio files
@@ -69,39 +72,42 @@ async function archiveProject({
     for (const f of aFiles) {
       fs.copyFileSync(path.join(audioDir, f), path.join(destAudio, f));
     }
-    console.log(`  [✓] Đã sao lưu ${aFiles.length} file audio`);
+    console.log(`  [✓] Archived ${aFiles.length} audio file(s)`);
   }
 
   // 3. Copy ASS subtitle & Storyboard
   if (assSubtitlePath && fs.existsSync(assSubtitlePath)) {
     fs.copyFileSync(assSubtitlePath, path.join(archiveMatDir, path.basename(assSubtitlePath)));
-    console.log(`  [✓] Đã sao lưu file phụ đề ASS`);
+    console.log(`  [✓] Archived ASS subtitle file`);
   }
 
   if (storyboardPath && fs.existsSync(storyboardPath)) {
     fs.copyFileSync(storyboardPath, path.join(archiveMatDir, 'storyboard_backup.json'));
-    console.log(`  [✓] Đã sao lưu kịch bản storyboard_backup.json`);
+    console.log(`  [✓] Archived storyboard_backup.json`);
   }
 
   // 4. Copy Master Final Video to DEST_FINAL
   if (masterVideoPath && fs.existsSync(masterVideoPath)) {
-    const destMasterTimestamped = path.join(config.DEST_FINAL, `${safeName}_${timestamp}.mp4`);
-    const destMasterPrimary = path.join(config.DEST_FINAL, `${safeName}.mp4`);
+    const destMasterTimestamped = path.resolve(config.DEST_FINAL, `${safeName}_${timestamp}.mp4`);
+    const destMasterPrimary = path.resolve(config.DEST_FINAL, `${safeName}.mp4`);
+    if (!config.isPathContained(config.DEST_FINAL, destMasterTimestamped) || !config.isPathContained(config.DEST_FINAL, destMasterPrimary)) {
+      throw new Error(`Unsafe master archive destination outside DEST_FINAL`);
+    }
 
     fs.copyFileSync(masterVideoPath, destMasterTimestamped);
     fs.copyFileSync(masterVideoPath, destMasterPrimary);
 
-    console.log(`[✓] ĐÃ MIGRATE THÀNH PHẨM MASTER SANG WINDOWS D: DRIVE:`);
+    console.log(`[✓] Archived final master video to DEST_FINAL:`);
     console.log(`  -> ${destMasterPrimary}`);
   }
 
   // 5. Clean up repo working directories (keep only .gitkeep)
-  console.log(`[-] Dọn dẹp sạch repo VideoGen (renders/, audio/, output/)...`);
+  console.log(`[-] Cleaning ephemeral workspace directories (renders/, audio/, output/)...`);
   cleanDirectory(config.RENDERS_DIR);
   cleanDirectory(config.AUDIO_DIR);
   cleanDirectory(config.OUTPUT_DIR);
 
-  console.log(`✓ Dọn dẹp hoàn tất! Repo siêu nhẹ, sẵn sàng cho tập tiếp theo.`);
+  console.log(`✓ Archive and workspace cleanup complete.`);
   console.log(`============================================================\n`);
   return true;
 }

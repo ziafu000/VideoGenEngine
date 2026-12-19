@@ -41,7 +41,7 @@ VideoGenEngine supports three interchangeable TTS engines configured via `voice.
   - **Exact Audio Duration Measurement:** `engine/explainer.js` and `engine/tts.js` probe generated audio clips with `ffprobe` to synchronize visual cut durations to the millisecond.
 
 - **Mode C — Cloud Browser CDP (`elevenlabs`, `engine/tts.js`):**
-  - Operates directly on an authenticated ElevenLabs Text-to-Speech browser tab, reading inline per-speaker calibration maps (`voice`, `stability`, `similarity`, `style`, `speed`) from `storyboard.voice_profiles` (does not read `assets/voice_profiles.json`), with non-blocking `quota-axi` preflight telemetry.
+  - Operates directly on an authenticated ElevenLabs Text-to-Speech browser tab, reading inline per-speaker voice entries (`voice` / `voiceName` / `searchKey`) from `storyboard.voice_profiles` for CDP voice selection, ProseMirror text entry, generation, and `previousHistoryId` history polling with non-blocking `quota-axi` preflight telemetry (does not read `assets/voice_profiles.json` and does not automate ElevenLabs Radix sliders).
   - **Anti-Voice-Doubling Guard:** Guards against History API indexing latency by recording `previousHistoryId` before generation and waiting for a new matching history item before downloading. `engine/compositor.js` additionally enforces a strict MD5 uniqueness assertion across all voice files and halts assembly on any duplicate hash.
 
 ### 1.3. Post-Production & Audio Mixing (FFmpeg / HyperFrames)
@@ -106,7 +106,7 @@ You can also set top-level `resolution` or `project.resolution` in the storyboar
 
 ## 4. Storyboard Specification (SSOT)
 
-Every production is driven by a single declarative JSON storyboard inside your private `storyboards/<project_id>.json` directory (copy `examples/storyboards/universal_template.json` or `examples/storyboards/template_short_9x16.json` as a starting point):
+Every production is driven by a single declarative JSON storyboard validated against the canonical JSON Schema Draft 2020-12 (`examples/storyboards/schema_v2.json`) and zero-dependency runtime validator (`engine/storyboard_validator.js`). Start from `examples/storyboards/hello_world_offline.json` (runnable offline with zero API keys or Chrome), `examples/storyboards/universal_template.json`, or `examples/storyboards/template_short_9x16.json` inside your private `storyboards/<project_id>.json` directory:
 
 ```json
 {
@@ -160,7 +160,7 @@ Every production is driven by a single declarative JSON storyboard inside your p
 | `characters[]` | Optional character asset specs (`name`, `portrait_prompt`, `body_prompt`, `description`, `reference_character`) created via `./videogen character` |
 | `previz` | Optional storyboard-level 3D previz defaults (`style`, `environment`, `device`, `denoise`, `samples`, `fps`, `seed`, `backdrop_color`, `grade`, `timeout_ms`, `resume`, `export_keyframes`, `export_depth`, `camera`, `ground`) inherited by shots with a `previz` block |
 | `mode` / `tts` | Set `mode: "cinema_silent"` or `tts: false` to skip TTS and assemble with `xfade_duration`, SFX/BGM mix, and Unicode/logo `title_card` / `closing_card` overlays |
-| `voice` / `voice_profiles` | Provider (`vieneu`, `f5-tts`, `elevenlabs`); `vieneu` reads `voice.profile` from `assets/voice_profiles.json`, `f5-tts` reads `voice.ref_audio`/`ref_text`/`speed`/`studio_eq`, and `elevenlabs` reads inline `voice_profiles` per-speaker slider maps |
+| `voice` / `voice_profiles` | Provider (`vieneu`, `f5-tts`, `elevenlabs`); `vieneu` reads `voice.profile` from `assets/voice_profiles.json`, `f5-tts` reads `voice.ref_audio`/`ref_text`/`speed`/`studio_eq`, and `elevenlabs` reads inline `voice_profiles` per-speaker voice entries (`voice` / `voiceName` / `searchKey`) |
 | `subtitles` / `hardsub` | `hardsub: false` for clean footage, or `hardsub: true` with `bouncy_neon` / `dual_zone_cinema` presets |
 | `audio_mix` | Independent bus gains (`voice_volume`, `sfx_volume`, `bgm_path`, `bgm_volume`; set `bgm_volume: 0` to disable BGM) and optional 2-pass loudness normalization (`normalize`: `true` or `{ enabled, target_lufs, true_peak_dbtp, lra }`) |
 | `youtube` / `facebook` | Target channel alias/ID (`youtube.channel`), title, description, caption, visibility (defaults to `unlisted` in direct `./videogen upload`, `private` in `./videogen run` / `./videogen loop`), and schedule (`DD/MM/YYYY HH:mm`) |

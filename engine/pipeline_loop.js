@@ -17,6 +17,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const config = require('./config');
+const { assertValidStoryboard } = require('./storyboard_validator');
 const bridge = require('./bridge');
 const providers = require('./providers');
 const tts = require('./tts');
@@ -68,10 +69,12 @@ function isAlreadyPublished(episode, platform, artifactHash, channel) {
  * Resolve storyboard path and parse content.
  * Accepts full path, relative path, or filename under storyboards/ or examples/storyboards/.
  */
-function resolveStoryboard(storyboardPath) {
+function resolveStoryboard(storyboardPath, options = {}) {
   if (typeof storyboardPath === 'object' && storyboardPath !== null && !storyboardPath.trim) {
     // Already parsed storyboard object
-    return { path: storyboardPath._filePath || 'inline_storyboard.json', data: storyboardPath };
+    const ctx = storyboardPath._filePath || 'inline_storyboard.json';
+    assertValidStoryboard(storyboardPath, ctx, options);
+    return { path: ctx, data: storyboardPath };
   }
 
   const rawPath = String(storyboardPath || '').trim();
@@ -86,10 +89,14 @@ function resolveStoryboard(storyboardPath) {
 
   for (const c of candidates) {
     if (fs.existsSync(c) && !fs.statSync(c).isDirectory()) {
-      return { path: c, data: JSON.parse(fs.readFileSync(c, 'utf8')) };
+      const data = JSON.parse(fs.readFileSync(c, 'utf8'));
+      assertValidStoryboard(data, c, options);
+      return { path: c, data };
     }
     if (fs.existsSync(c + '.json') && !fs.statSync(c + '.json').isDirectory()) {
-      return { path: c + '.json', data: JSON.parse(fs.readFileSync(c + '.json', 'utf8')) };
+      const data = JSON.parse(fs.readFileSync(c + '.json', 'utf8'));
+      assertValidStoryboard(data, c + '.json', options);
+      return { path: c + '.json', data };
     }
   }
 

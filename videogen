@@ -3,19 +3,21 @@
 /**
  * ==============================================================================
  * VIDEOGEN UNIFIED CLI (v2.0)
- * Master automated video generation engine for Anime Series & YouTube Shorts.
- * 
+ * Modular headless video orchestration backend driven by Storyboard-as-Code.
+ *
  * Usage:
- *   ./videogen bridge                      Check or start Chrome CDP bridge
+ *   ./videogen bridge [status]             Check or start optional Chrome CDP bridge
+ *   ./videogen doctor                      Run system health & Zero-Leak security preflight
+ *   ./videogen providers                   List registered AI providers and capabilities
  *   ./videogen render <storyboard> [shots] Render visuals via Unified Provider Registry
- *   ./videogen voice <storyboard> [shots]  Generate ElevenLabs voiceovers
- *   ./videogen subs <storyboard>           Generate Dual-Zone or Shorts ASS subtitles
- *   ./videogen assemble <storyboard>       Stitch, pad, mix, and burn subtitles
- *   ./videogen verify <video> [timestamps] Extract keyframes for verification
- *   ./videogen archive <storyboard>        Archive materials & master to D: drive
+ *   ./videogen voice <storyboard> [shots]  Synthesize narration (VieNeu, F5-TTS, ElevenLabs)
+ *   ./videogen subs <storyboard>           Generate Dual-Zone or Kinetic Shorts ASS subtitles
+ *   ./videogen assemble <storyboard>       Composite clips/stills, mix audio, burn subtitles
+ *   ./videogen verify <video> [timestamps] Extract verification keyframes
+ *   ./videogen archive <storyboard>        Archive materials & master to configured storage
  *   ./videogen upload <storyboard>         Upload to YouTube Studio via CDP
  *   ./videogen facebook <storyboard>       Upload to Facebook Reels via CDP
- *   ./videogen run <storyboard>            Run complete end-to-end production loop
+ *   ./videogen run <storyboard>            Run complete end-to-end production pipeline
  *   ./videogen loop [storyboards...]       Continuous batch production & upload loop
  * ==============================================================================
  */
@@ -23,6 +25,7 @@
 const fs = require('fs');
 const path = require('path');
 const config = require('./engine/config');
+const { assertValidStoryboard } = require('./engine/storyboard_validator');
 const bridge = require('./engine/bridge');
 const providers = require('./engine/providers');
 const tts = require('./engine/tts');
@@ -35,7 +38,6 @@ const shorts = require('./engine/shorts');
 const tiktok = require('./engine/tiktok_uploader');
 const previz = require('./engine/previz');
 const forma = require('./engine/forma');
-const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 const facebook = require('./engine/facebook');
 const pipelineLoop = require('./engine/pipeline_loop');
 
@@ -77,8 +79,62 @@ function parseProviderCliFlags(argList = []) {
   return { provider, model, imageModel, remaining };
 }
 
-function loadStoryboard(storyboardPath) {
-  let candidates = [
+/**
+ * Validate CLI flags for a subcommand and reject any unrecognized options cleanly.
+ * @param {string} cmdName
+ * @param {string[]} argList
+ * @param {{ boolFlags?: string[], valueFlags?: string[] }} spec
+ * @returns {{ positional: string[], values: Record<string, string>, flags: Set<string> }}
+ */
+function parseAndValidateFlags(cmdName, argList = [], { boolFlags = [], valueFlags = [] } = {}) {
+  const boolSet = new Set(boolFlags);
+  const valueSet = new Set(valueFlags);
+  const positional = [];
+  const values = {};
+  const flags = new Set();
+  const stripQ = (v) => String(v || '').replace(/^["']|["']$/g, '').trim();
+
+  for (let i = 0; i < argList.length; i++) {
+    const tok = argList[i];
+    if (!tok.startsWith('-')) {
+      positional.push(tok);
+      continue;
+    }
+
+    if (boolSet.has(tok)) {
+      flags.add(tok);
+      continue;
+    }
+
+    const eqIdx = tok.indexOf('=');
+    if (eqIdx !== -1) {
+      const flagName = tok.slice(0, eqIdx);
+      if (valueSet.has(flagName)) {
+        values[flagName] = stripQ(tok.slice(eqIdx + 1));
+        continue;
+      }
+      console.error(`[!] Unknown flag for "${cmdName}": ${tok}. Run "./videogen --help" to see supported options.`);
+      process.exit(1);
+    }
+
+    if (valueSet.has(tok)) {
+      if (i + 1 >= argList.length || argList[i + 1].startsWith('--')) {
+        console.error(`[!] Missing value for flag "${tok}" on "${cmdName}". Run "./videogen --help" for usage.`);
+        process.exit(1);
+      }
+      values[tok] = stripQ(argList[++i]);
+      continue;
+    }
+
+    console.error(`[!] Unknown flag for "${cmdName}": ${tok}. Run "./videogen --help" to see supported options.`);
+    process.exit(1);
+  }
+
+  return { positional, values, flags };
+}
+
+function loadStoryboard(storyboardPath, options = {}) {
+  const candidates = [
     path.resolve(storyboardPath),
     path.join(config.PROJECT_DIR, storyboardPath),
     path.join(config.STORYBOARDS_DIR, storyboardPath),
@@ -88,21 +144,26 @@ function loadStoryboard(storyboardPath) {
   ];
 
   for (const c of candidates) {
-    if (fs.existsSync(c)) {
-      return { path: c, data: JSON.parse(fs.readFileSync(c, 'utf8')) };
+    if (fs.existsSync(c) && !fs.statSync(c).isDirectory()) {
+      const data = JSON.parse(fs.readFileSync(c, 'utf8'));
+      assertValidStoryboard(data, c, options);
+      return { path: c, data };
     }
-    if (fs.existsSync(c + '.json')) {
-      return { path: c + '.json', data: JSON.parse(fs.readFileSync(c + '.json', 'utf8')) };
+    if (fs.existsSync(c + '.json') && !fs.statSync(c + '.json').isDirectory()) {
+      const data = JSON.parse(fs.readFileSync(c + '.json', 'utf8'));
+      assertValidStoryboard(data, c + '.json', options);
+      return { path: c + '.json', data };
     }
   }
 
-  console.error(`[!] Lỗi: Không tìm thấy file kịch bản tại: ${storyboardPath}`);
+  console.error(`[!] Error: Storyboard file not found: ${storyboardPath}`);
   process.exit(1);
 }
 
 function findMasterVideoForStoryboard(sb, sbArg) {
-  const baseName = path.basename(sbArg || '', '.json');
-  const episodeName = sb.series_id || (sb.project && sb.project.id ? sb.project.id : '') || sb.project_name || baseName;
+  const baseName = config.sanitizeIdentifier(path.basename(sbArg || '', '.json'), '');
+  const rawEpisode = sb.series_id || (sb.project && sb.project.id ? sb.project.id : '') || sb.project_name || baseName;
+  const episodeName = config.sanitizeIdentifier(String(rawEpisode || ''), '');
   const safeTitle = config.sanitizeIdentifier(
     (sb.project && sb.project.id) || sb.project_name || sb.series_id || baseName || 'master',
     'master'
@@ -111,18 +172,18 @@ function findMasterVideoForStoryboard(sb, sbArg) {
   const candidates = [];
   for (const name of names) {
     candidates.push(
-      path.join(config.OUTPUT_DIR, `${name}_master_1080p.mp4`),
-      path.join(config.OUTPUT_DIR, `${name}_Master_1080p.mp4`),
-      path.join(config.OUTPUT_DIR, `${name}_master_720p.mp4`),
-      path.join(config.OUTPUT_DIR, `${name}_Master_720p.mp4`),
-      path.join(config.OUTPUT_DIR, `${name}_Master.mp4`),
-      path.join(config.OUTPUT_DIR, `${name}_master.mp4`)
+      path.resolve(config.OUTPUT_DIR, `${name}_master_1080p.mp4`),
+      path.resolve(config.OUTPUT_DIR, `${name}_Master_1080p.mp4`),
+      path.resolve(config.OUTPUT_DIR, `${name}_master_720p.mp4`),
+      path.resolve(config.OUTPUT_DIR, `${name}_Master_720p.mp4`),
+      path.resolve(config.OUTPUT_DIR, `${name}_Master.mp4`),
+      path.resolve(config.OUTPUT_DIR, `${name}_master.mp4`)
     );
   }
   if (baseName) {
-    candidates.push(path.join(config.OUTPUT_DIR, `${baseName}.mp4`));
+    candidates.push(path.resolve(config.OUTPUT_DIR, `${baseName}.mp4`));
   }
-  return candidates.find(c => fs.existsSync(c)) || null;
+  return candidates.find(c => config.isPathContained(config.OUTPUT_DIR, c) && fs.existsSync(c)) || null;
 }
 
 function printHelp() {
@@ -130,108 +191,105 @@ function printHelp() {
 ==============================================================================
                VIDEOGEN UNIFIED PRODUCTION ENGINE (v2.0)
 ==============================================================================
-Lệnh điều phối:
+Commands:
   ./videogen bridge [status]
-      Kiểm tra hoặc tự động kích hoạt Chrome CDP bridge trên Windows.
+      Check or launch the optional Chrome DevTools Protocol (CDP) bridge.
 
-  ./videogen explainer <transcript.txt | "text"> [--title="..."] [--series="..."] [--ep="..."] [--ratio=16:9|9:16] [--scenes=scenes.json] [--out=storyboard.json]
-      Tự động phân tích transcript thành các mệnh đề thị giác (semantic clauses 1.5s–2.5s),
-      phân loại chiến lược hình ảnh (LITERAL, METAPHOR, TITLE_CARD, SPLIT_SCREEN, POSE_CHURN),
-      và sinh storyboard hoàn chỉnh với prompt Nano Banana 3 chuẩn mực (0 API credit).
-
-  ./videogen doctor (hoặc check)
-      Kiểm định sức khỏe hệ thống, bảo mật IP/Gitignore, FFmpeg, Providers, và kết nối Chrome CDP.
+  ./videogen doctor (or check)
+      Run system health diagnostics, Zero-Leak IP/Gitignore checks, FFmpeg,
+      providers, optional 3D runtimes, and Chrome CDP bridge status.
 
   ./videogen providers
-      Liệt kê các AI Provider đã đăng ký (google-flow, gateway...), năng lực (image/video/llm/ingredients/character_sheet),
-      model mặc định (Nano Banana 3 / Omni 1.2 Flash), và trạng thái sẵn sàng (tuyệt đối không in API key).
+      List registered AI providers (google-flow, gateway, custom), capabilities
+      (image/video/llm/ingredients/character_sheet), default models (Nano Banana 3
+      / Omni 1.2 Flash), and readiness (never prints API keys).
+
+  ./videogen explainer <transcript.txt | "text"> [--title="..."] [--series="..."] [--ep="..."] [--ratio=16:9|9:16] [--scenes=scenes.json] [--out=storyboard.json]
+      Segment a transcript into timed visual clauses (1.5s-2.5s), assign visual
+      strategies (LITERAL, METAPHOR, TITLE_CARD, SPLIT_SCREEN, POSE_CHURN), and
+      generate a static-cut storyboard JSON.
 
   ./videogen asset3d <spec.pipe | "pipe expression"> [--out=assets/3d/model.glb] [--preview] [--view=quad] [--force]
-      Biên dịch mô hình 3D tham số từ cú pháp Forma-Pipe (forma-3d / sculta-3d) ra file .glb kín nước
-      (watertight) kèm ảnh preview tùy chọn và bộ nhớ đệm MD5 tự động tại assets/3d/_cache/.
+      Compile parametric 3D models from Forma-Pipe syntax (forma-3d / sculta-3d)
+      into watertight .glb meshes with optional preview PNG and MD5 cache.
 
   ./videogen previz <storyboard.json> [shot_01 shot_02...] [--style=clay|lit|wireframe|lookdev] [--fps=24] [--gpu | --device=auto|cuda|optix|cpu] [--denoise | --no-denoise] [--still=<N>] [--frames=<start:end>] [--resume] [--force]
-      Kết xuất video 3D Base Reference / Lookdev (clay / lit / wireframe / lookdev) bằng headless Blender từ block "previz"
-      trong storyboard (hỗ trợ Cycles GPU CUDA/OPTIX + OIDN, vật liệu PBR + part_materials, studio_light/dark_lookdev/grid,
-      camera tracks phân đoạn mượt, reveal part_in/build_z, kiểm tra frame đơn --still, cắt đoạn --frames, tiếp tục --resume,
-      ghép nền backdrop_color & color grade an toàn, tự động biên dịch asset Forma-Pipe).
-      Lưu tại renders/<episode>/previz/<shot_id>_previz.mp4 để dùng làm reference_video cho Google Flow.
+      Render 3D Base Reference / Lookdev clips (clay, lit, wireframe, lookdev)
+      via headless Blender from storyboard "previz" blocks (Cycles GPU CUDA/OPTIX
+      + OIDN, PBR materials, studio environments, eased camera tracks, reveals,
+      backdrop composite & color grading). Saves to renders/<episode>/previz/.
 
   ./videogen render <storyboard.json> [shot_01 shot_02...] [--provider=<name>] [--model=<id>] [--image-model=<id>] [--with-previz] [--720p] [--force] [--allow-partial]
-      Kết xuất hình ảnh/video qua Unified Provider Registry (mặc định google-flow với Nano Banana 3 / Omni 1.2 Flash,
-      hoặc --provider=gateway / cú pháp <provider>/<model>). Hỗ trợ Video -> Thành phần (Ingredients),
-      gắn chip nhân vật & tải lên media reference (video/image) qua CDP, kiểm duyệt Jev, và lưu vào renders/.
-      Cờ --with-previz: tự động chạy 3D Previz trước cho các shot có block "previz".
-      Tự động bỏ qua các shot đã tồn tại và đạt kiểm định ffprobe (dùng --force để render lại).
+      Render image or video shots through the Unified Provider Registry
+      (HTTP gateway, custom providers, or optional google-flow CDP adapter).
+      Supports --with-previz to render 3D previz references first, skips valid
+      cached shots unless --force is set, and fails closed by default
+      (--allow-partial continues past shot errors).
+
+      Resolution options (Google Flow video mode):
+        - 1080p (default): Cloud AI Super-Resolution with automatic 720p fallback.
+        - --720p: Direct CDN download for faster iteration.
 
   ./videogen character <storyboard.json> [--force] [--provider=<name>] [--image-model=<id>]
-      Tự động tạo bộ tài sản nhân vật (Character Assets) trên tuyến /character của Google Flow
-      từ mảng "characters" trong storyboard (mặc định Nano Banana 3; tương thích ngược Nano Banana Pro).
-      Tự động bỏ qua nhân vật đã tồn tại trùng tên chính xác trong dự án (dùng --force để tạo lại).
-
-      ⚠️  QUAN TRỌNG: Trước khi chạy lệnh này, hãy hỏi người dùng chọn chế độ tải:
-        [1] 1080p Full HD (Cloud AI Super-Resolution) — Mặc định, chất lượng cao nhất.
-            Rủi ro: Phụ thuộc hàng đợi AI đám mây của Google. Có thể bị crash / timeout
-            nếu Google Cloud quá tải hoặc phiên trình duyệt mất kết nối giữa chừng.
-            (Engine có fallback tự động về 720p qua TypeSafe Jev nếu phát hiện lỗi trong 70ms.)
-        [2] 720p (Direct CDN) — Nhanh hơn (~0.8s/clip), ổn định 100%.
-            Dùng: thêm cờ --720p vào lệnh.
+      Create character assets from storyboard "characters[]" (default Nano Banana 3;
+      skips existing exact-name matches unless --force is set).
 
   ./videogen voice <storyboard.json> [shot_01 shot_02...]
-      Đọc voice_profiles từ storyboard, tự động chỉnh slider Radix UI ElevenLabs,
-      tổng hợp giọng nói đa nhân vật và tải file MP3 về audio/<project>/.
+      Synthesize narration using the configured TTS provider (local VieNeu-TTS,
+      local F5-TTS zero-shot cloning, or optional ElevenLabs CDP) into
+      audio/<project>/.
 
   ./videogen subs <storyboard.json>
-      Tạo file phụ đề ASS chuẩn điện ảnh:
-      - Anime: Dual-Zone (Cạnh dưới: Thoại Arial 34 | Cạnh trên: HUD AI Consolas Neon 28)
-      - Shorts: Bouncy chữ lớn màu vàng Neon.
+      Generate ASS and SRT subtitles from storyboard timings:
+      - Dual-Zone Cinema ASS (bottom dialogue + top HUD)
+      - Kinetic Shorts ASS (high-visibility vertical captions)
 
   ./videogen assemble <storyboard.json> [--no-subs] [--allow-partial]
-      Hậu kỳ hoàn chỉnh: Nối video clips, padding khớp khẩu hình, hòa âm đa tầng
-      (Voice 100%, Ambient SFX 30%), burn phụ đề ASS và xuất video master.
+      Assemble final master video: single-pass FFmpeg Concat Filter, static-cut
+      ffconcat, or silent-cinema xfade with multi-bus audio mixing, optional
+      2-pass loudness normalization, and optional burned-in ASS subtitles.
 
-  ./videogen verify <video_file> [00:01:00 00:02:30...]
-      Trích xuất các khung hình then chốt (keyframes) để kiểm định chất lượng hình ảnh & phụ đề.
+  ./videogen verify <video_file | --shots> [00:01:00 00:02:30...]
+      Extract verification keyframes from a master video or QA snapshots for
+      rendered shot clips.
 
   ./videogen shorts <storyboard.json> [master_video_path]
-      Tự động cắt các clip highlight 9:16 dọc theo kịch bản (Option B - Cinematic Blur Overlay)
-      với font chữ lớn, viền neon và thanh kêu gọi CTA trọn bộ tập về kênh chính (0 Credit cost).
+      Extract vertical 9:16 highlight clips from a 16:9 master using cinematic
+      blur framing and ASS hook/CTA overlays.
 
   ./videogen podcast-short <clip_spec.json> [--style=both|clean|motion] [--voice=original|dub] [--out=file.mp4] [--out-dir=dir] [--work-dir=dir]
-      Cắt clip dọc 9:16 từ video nguồn theo tham số trong clip_spec.json: bản clean (crop 9:16 + phụ đề ASS)
-      và/hoặc bản motion (lớp overlay HyperFrames dựng từ spec.scenes). Mọi nội dung đều lấy từ spec.
+      Cut a vertical 9:16 clip from a source video driven by clip_spec.json:
+      clean variant (9:16 crop + ASS subtitles) and/or motion variant
+      (HyperFrames overlays built from spec.scenes).
 
-  ./videogen tiktok <video_path> [thumbnail_path] ["caption"] [--schedule "DD/MM/YYYY HH:mm"]
-      Tự động đăng hoặc lên lịch phát sóng clip Shorts lên TikTok Studio qua Chrome CDP kèm thumbnail và caption.
-
-  ./videogen facebook <storyboard.json> [video_file] [--draft]
-      Tự động đăng video ngắn 9:16 lên Facebook Reels qua Chrome CDP (0 API cost, không hết hạn token).
-      Cờ --draft: Lưu làm bản nháp trên Facebook thay vì đăng ngay.
-
-  ./videogen thumb <storyboard.json> ["custom prompt tùy chọn"] [--vertical] [--provider=<name>] [--model=<id>] [--image-model=<id>]
-      Tự động sinh ảnh Thumbnail (16:9 hoặc 9:16) qua Unified Provider Registry (mặc định google-flow / Nano Banana 3)
-      chuẩn Full HD (1920x1080 hoặc 1080x1920), tự động đồng bộ sang ổ lưu trữ và Windows Downloads.
+  ./videogen thumb <storyboard.json | "prompt"> [--vertical] [--count=<N>] [--provider=<name>] [--model=<id>] [--image-model=<id>]
+      Generate 16:9 or 9:16 thumbnails via the Unified Provider Registry and
+      scale outputs to 1080p.
 
   ./videogen archive <storyboard.json>
-      Sao lưu toàn bộ nguyên liệu (clips, audio, sub, kịch bản) sang ổ D: (File video original)
-      và lưu video hoàn chỉnh sang File video after edit, sau đó dọn dẹp sạch repo.
+      Archive raw materials (clips, audio, subtitles, storyboard backup) and
+      final master video to configured DEST_ORIGINAL / DEST_FINAL storage and
+      clean temporary workspace directories.
 
-  ./videogen upload <storyboard.json>
-      Tự động tải video thành phẩm lên YouTube Studio ở chế độ Không công khai (Unlisted).
+  ./videogen upload <storyboard.json | status> [--channel <id_or_alias>] [--schedule "DD/MM/YYYY HH:mm"]
+      Upload or schedule the master video on YouTube Studio via CDP (defaults to
+      unlisted unless visibility or --schedule is set; fail-closed channel lock).
 
-  ./videogen run <storyboard.json> [--provider=<name>] [--model=<id>] [--image-model=<id>] [--720p] [--draft] [--no-upload] [--allow-partial]
-      CHẾ ĐỘ TỰ ĐỘNG KHÉP KÍN (A -> Z): Chạy toàn bộ chuỗi sản xuất từ Render -> Voice
-      -> Assemble -> Verify -> Archive -> Upload! (Mặc định fail-closed khi shot/TTS lỗi; dùng --allow-partial để bỏ qua.)
+  ./videogen facebook <storyboard.json | status> [video_file] [--draft] [--schedule "DD/MM/YYYY HH:mm"]
+      Upload or schedule a 9:16 vertical video to Facebook Reels via CDP.
 
-  ./videogen loop [storyboard_files...] [--draft] [--no-upload] [--720p] [--allow-partial]
-      VÒNG LẶP SẢN XUẤT TỰ ĐỘNG LIÊN TỤC (BATCH & CONTINUOUS PRODUCTION):
-      Sản xuất hàng loạt theo danh sách storyboard hoặc tự động quét storyboards/*.json:
-        Flow Render -> ElevenLabs Voice -> FFmpeg Master Assembly -> Upload.
-      Tự động nhận diện cảnh/audio đã tạo để tránh làm trùng lặp.
-      Cờ:
-        --draft: Đăng video ở chế độ Nháp (Facebook Reels) hoặc Riêng tư (YouTube).
-        --no-upload: Chỉ render, lồng tiếng và ghép master hoàn chỉnh; bỏ qua upload.
-        --720p: Render độ phân giải 720p (Direct CDN) thay vì 1080p Cloud Super-Resolution.
+  ./videogen tiktok <storyboard.json | video.mp4> [thumbnail.jpg] ["caption"] [--schedule "DD/MM/YYYY HH:mm"]
+      Upload or schedule a vertical clip to TikTok Studio via CDP.
+
+  ./videogen run <storyboard.json> [--provider=<name>] [--model=<id>] [--image-model=<id>] [--720p] [--draft] [--public] [--visibility=<v>] [--platform=<p>] [--channel=<c>] [--no-upload] [--skip-render] [--skip-voice] [--force] [--allow-partial]
+      Run the end-to-end production pipeline: Render -> Voice -> Assemble ->
+      Upload. Skips Chrome CDP when no browser-backed step is needed, defaults
+      uploads to private, and fails closed on shot/TTS errors unless
+      --allow-partial is passed.
+
+  ./videogen loop [storyboard_files...] [--provider=<name>] [--model=<id>] [--image-model=<id>] [--draft] [--public] [--visibility=<v>] [--platform=<p>] [--channel=<c>] [--no-upload] [--skip-render] [--skip-voice] [--720p] [--force] [--allow-partial]
+      Run sequential batch production across specified storyboards or all
+      storyboards/*.json, skipping already-valid renders/audio automatically.
 ==============================================================================
 `);
 }
@@ -298,35 +356,30 @@ async function main() {
       }
 
       case 'explainer': {
-        const inputArg = args[1];
+        const parsed = parseAndValidateFlags('explainer', args.slice(1), {
+          valueFlags: ['--title', '--series', '--ep', '--ratio', '--scenes', '--out']
+        });
+        const inputArg = parsed.positional[0];
         if (!inputArg) {
-          console.error('[!] Vui lòng cung cấp file transcript hoặc nội dung: ./videogen explainer <transcript.txt> [--title="..."] [--series="..."] [--ep="..."] [--ratio=16:9|9:16] [--out=storyboards/ep.json]');
+          console.error('[!] Please provide a transcript file or inline text: ./videogen explainer <transcript.txt | "text"> [--title="..."] [--series="..."] [--ep="..."] [--ratio=16:9|9:16] [--scenes=scenes.json] [--out=storyboards/ep.json]');
           process.exit(1);
         }
 
         const explainer = require('./engine/explainer');
-        let textContent = '';
-        if (fs.existsSync(inputArg)) {
-          textContent = fs.readFileSync(inputArg, 'utf8');
-        } else {
-          textContent = inputArg;
-        }
+        const textContent = fs.existsSync(inputArg)
+          ? fs.readFileSync(inputArg, 'utf8')
+          : inputArg;
 
-        const titleArg = args.find(a => a.startsWith('--title='));
-        const seriesArg = args.find(a => a.startsWith('--series='));
-        const epArg = args.find(a => a.startsWith('--ep='));
-        const ratioArg = args.find(a => a.startsWith('--ratio='));
-        const scenesArg = args.find(a => a.startsWith('--scenes='));
-        const outArg = args.find(a => a.startsWith('--out='));
+        const title = parsed.values['--title'] || 'Explainer Episode';
+        const seriesId = parsed.values['--series'] || 'explainer_series';
+        const epId = parsed.values['--ep'] || 'ep01';
+        const aspectRatio = parsed.values['--ratio'] || '16:9';
+        const scenesPath = parsed.values['--scenes'] || null;
+        const outPath = parsed.values['--out']
+          ? path.resolve(parsed.values['--out'])
+          : path.join(config.STORYBOARDS_DIR, `${config.sanitizeIdentifier(seriesId, 'explainer_series')}_${config.sanitizeIdentifier(epId, 'ep01')}.json`);
 
-        const title = titleArg ? titleArg.split('=')[1].replace(/^["']|["']$/g, '') : 'Explainer Episode';
-        const seriesId = seriesArg ? seriesArg.split('=')[1].replace(/^["']|["']$/g, '') : 'explainer_series';
-        const epId = epArg ? epArg.split('=')[1].replace(/^["']|["']$/g, '') : 'ep01';
-        const aspectRatio = ratioArg ? ratioArg.split('=')[1].replace(/^["']|["']$/g, '') : '16:9';
-        const scenesPath = scenesArg ? scenesArg.split('=')[1].replace(/^["']|["']$/g, '') : null;
-        const outPath = outArg ? path.resolve(outArg.split('=')[1].replace(/^["']|["']$/g, '')) : path.join(config.STORYBOARDS_DIR, `${seriesId}_${epId}.json`);
-
-        console.log(`=== BẮT ĐẦU CHUYỂN ĐỔI TRANSCRIPT SANG STORYBOARD EXPLAINER TỐI GIẢN ===`);
+        console.log(`=== CONVERTING TRANSCRIPT TO STATIC-CUT EXPLAINER STORYBOARD ===`);
         const sb = explainer.createExplainerStoryboard({
           title,
           seriesId,
@@ -337,9 +390,9 @@ async function main() {
           scenesPath
         });
 
-        console.log(`[✓] Đã tạo thành công ${sb.shots.length} phân cảnh mệnh đề thị giác (visual clauses)!`);
-        console.log(`    File kịch bản: ${outPath}`);
-        console.log(`    Bước tiếp theo:`);
+        console.log(`[✓] Generated ${sb.shots.length} visual clause shots.`);
+        console.log(`    Storyboard file: ${outPath}`);
+        console.log(`    Next steps:`);
         console.log(`      1. ./videogen render ${outPath}`);
         console.log(`      2. ./videogen voice ${outPath}`);
         console.log(`      3. ./videogen assemble ${outPath}`);
@@ -351,7 +404,7 @@ async function main() {
         const parsedFlags = parseProviderCliFlags(args.slice(1));
         const sbArg = parsedFlags.remaining.find(a => !a.startsWith('--'));
         if (!sbArg) {
-          console.error('[!] Vui lòng cung cấp đường dẫn storyboard: ./videogen character <storyboard.json> [--force] [--provider=<name>] [--image-model=<id>]');
+          console.error('[!] Please provide a storyboard path: ./videogen character <storyboard.json> [--force] [--provider=<name>] [--image-model=<id>]');
           process.exit(1);
         }
         const { data: sb } = loadStoryboard(sbArg);
@@ -378,7 +431,7 @@ async function main() {
       case 'asset3d': {
         const inputArg = args[1];
         if (!inputArg || inputArg.startsWith('--')) {
-          console.error('[!] Vui lòng cung cấp file .pipe/.forma hoặc biểu thức Forma-Pipe:');
+          console.error('[!] Please provide a .pipe/.forma file or inline Forma-Pipe expression:');
           console.error('    ./videogen asset3d <spec.pipe | "pipe expression"> [--out=assets/3d/model.glb] [--preview] [--view=quad] [--force]');
           process.exit(1);
         }
@@ -427,7 +480,7 @@ async function main() {
       case 'previz': {
         const sbArg = args[1];
         if (!sbArg || sbArg.startsWith('--')) {
-          console.error('[!] Vui lòng cung cấp đường dẫn storyboard:');
+          console.error('[!] Please provide a storyboard path:');
           console.error('    ./videogen previz <storyboard.json> [shot_01 ...] [--style=clay|lit|wireframe|lookdev] [--fps=24] [--gpu|--device=auto|cuda|optix|cpu] [--denoise|--no-denoise] [--still=<N>] [--frames=<start:end>] [--resume] [--force]');
           process.exit(1);
         }
@@ -454,14 +507,14 @@ async function main() {
                 rawVal = tok.slice(prefix.length + 1);
               } else {
                 if (i + 1 >= rest.length) {
-                  console.error(`[!] Thiếu giá trị cho cờ ${prefix}`);
+                  console.error(`[!] Missing value for flag ${prefix}`);
                   process.exit(1);
                 }
                 rawVal = rest[++i];
               }
               const val = stripQuotes(rawVal).trim();
               if (!val || val.startsWith('--')) {
-                console.error(`[!] Giá trị không hợp lệ cho cờ ${prefix}: "${rawVal}"`);
+                console.error(`[!] Invalid value for flag ${prefix}: "${rawVal}"`);
                 process.exit(1);
               }
               return val;
@@ -480,7 +533,7 @@ async function main() {
           const vFps = takeVal('--fps');
           if (vFps !== null) {
             if (!/^\d+$/.test(vFps) || parseInt(vFps, 10) < 1) {
-              console.error(`[!] Giá trị không hợp lệ cho cờ --fps: "${vFps}"`);
+              console.error(`[!] Invalid value for flag --fps: "${vFps}"`);
               process.exit(1);
             }
             fps = parseInt(vFps, 10);
@@ -494,7 +547,7 @@ async function main() {
           if (vFrames !== null) { frames = vFrames; continue; }
 
           if (tok.startsWith('--')) {
-            console.error(`[!] Cờ không được hỗ trợ cho lệnh previz: ${tok}`);
+            console.error(`[!] Unknown flag for "previz": ${tok}. Run "./videogen --help" to see supported options.`);
             process.exit(1);
           }
           targetShots.push(tok);
@@ -518,20 +571,25 @@ async function main() {
       }
 
       case 'render': {
-        const parsedFlags = parseProviderCliFlags(args.slice(1));
-        const nonFlagArgs = parsedFlags.remaining.filter(a => !a.startsWith('--'));
-        const sbArg = nonFlagArgs[0];
+        const parsed = parseAndValidateFlags('render', args.slice(1), {
+          boolFlags: ['--with-previz', '--720p', '--force', '--allow-partial'],
+          valueFlags: ['--provider', '--model', '--image-model']
+        });
+        const sbArg = parsed.positional[0];
         if (!sbArg) {
-          console.error('[!] Vui lòng cung cấp đường dẫn storyboard: ./videogen render <storyboard.json> [shots...] [--provider=<name>] [--model=<id>] [--image-model=<id>] [--with-previz] [--720p] [--force]');
+          console.error('[!] Please provide a storyboard path: ./videogen render <storyboard.json> [shots...] [--provider=<name>] [--model=<id>] [--image-model=<id>] [--with-previz] [--720p] [--force] [--allow-partial]');
           process.exit(1);
         }
         const { path: sbPath, data: sb } = loadStoryboard(sbArg);
-        const withPreviz = args.includes('--with-previz');
-        const is720p = args.includes('--720p');
-        const force = args.includes('--force');
-        const allowPartial = args.includes('--allow-partial');
+        const withPreviz = parsed.flags.has('--with-previz');
+        const is720p = parsed.flags.has('--720p');
+        const force = parsed.flags.has('--force');
+        const allowPartial = parsed.flags.has('--allow-partial');
+        const provider = parsed.values['--provider'] || null;
+        const model = parsed.values['--model'] || null;
+        const imageModel = parsed.values['--image-model'] || null;
         const resolution = is720p ? '720p' : (sb.resolution || (sb.project && sb.project.resolution) || '1080p');
-        const targetShots = nonFlagArgs.slice(1);
+        const targetShots = parsed.positional.slice(1);
 
         if (withPreviz) {
           await previz.renderPrevizStoryboard(sb, {
@@ -543,9 +601,9 @@ async function main() {
 
         const renderBridgeOpts = {
           targetShots,
-          provider: parsedFlags.provider,
-          model: parsedFlags.model,
-          imageModel: parsedFlags.imageModel,
+          provider,
+          model,
+          imageModel,
           skipCharacters: true
         };
         if (providers.storyboardRequiresBridge(sb, renderBridgeOpts)) {
@@ -556,30 +614,34 @@ async function main() {
           targetShots,
           sbPath,
           force,
-          provider: parsedFlags.provider,
-          model: parsedFlags.model,
-          imageModel: parsedFlags.imageModel
+          provider,
+          model,
+          imageModel
         });
         if (renderSummary && renderSummary.failedCount > 0 && !allowPartial) {
           throw new Error(
-            `Render thất bại cho ${renderSummary.failedCount} shot(s): ${(renderSummary.failedShotIds || []).join(', ')}. ` +
-            `Dùng --allow-partial để bỏ qua lỗi.`
+            `Render failed for ${renderSummary.failedCount} shot(s): ${(renderSummary.failedShotIds || []).join(', ')}. ` +
+            `Pass --allow-partial to continue past shot errors.`
           );
         }
         break;
       }
 
       case 'voice': {
-        const sbArg = args[1];
+        const parsed = parseAndValidateFlags('voice', args.slice(1), {
+          boolFlags: [],
+          valueFlags: []
+        });
+        const sbArg = parsed.positional[0];
         if (!sbArg) {
-          console.error('[!] Vui lòng cung cấp đường dẫn storyboard: ./videogen voice <storyboard.json> [shots...]');
+          console.error('[!] Please provide a storyboard path: ./videogen voice <storyboard.json> [shots...]');
           process.exit(1);
         }
         const { data: sb } = loadStoryboard(sbArg);
         if (tts.ttsProviderRequiresBridge(sb)) {
           await bridge.ensureBridge({ tabs: ['elevenlabs'] });
         }
-        const targetShots = args.slice(2);
+        const targetShots = parsed.positional.slice(1);
         await tts.generateAllVoices(sb, targetShots, sbArg);
         break;
       }
@@ -587,43 +649,65 @@ async function main() {
       case 'subs': {
         const sbArg = args[1];
         if (!sbArg) {
-          console.error('[!] Vui lòng cung cấp đường dẫn storyboard: ./videogen subs <storyboard.json>');
+          console.error('[!] Please provide a storyboard path: ./videogen subs <storyboard.json>');
           process.exit(1);
         }
         const { data: sb } = loadStoryboard(sbArg);
         const shots = sb.shots || [];
 
         const baseName = path.basename(sbArg, '.json');
-        const episodeName = sb.series_id || (sb.project && sb.project.id ? sb.project.id : '') || baseName;
-        let epRenderDir = path.join(config.RENDERS_DIR, episodeName);
-        let audioDir = path.join(config.AUDIO_DIR, episodeName);
-        if (!fs.existsSync(audioDir) && fs.existsSync(path.join(config.AUDIO_DIR, baseName))) {
-          audioDir = path.join(config.AUDIO_DIR, baseName);
+        const safeBaseName = config.sanitizeIdentifier(baseName, 'storyboard');
+        const rawEpisodeName = sb.series_id || (sb.project && sb.project.id ? sb.project.id : '') || sb.project_name || baseName;
+        const episodeName = config.sanitizeIdentifier(String(rawEpisodeName), 'storyboard');
+
+        const epRenderDir = path.resolve(config.RENDERS_DIR, episodeName);
+        if (!config.isPathContained(config.RENDERS_DIR, epRenderDir)) {
+          throw new Error(`Unsafe render directory path outside RENDERS_DIR: ${epRenderDir}`);
+        }
+        let audioDir = path.resolve(config.AUDIO_DIR, episodeName);
+        if (!config.isPathContained(config.AUDIO_DIR, audioDir)) {
+          throw new Error(`Unsafe audio directory path outside AUDIO_DIR: ${audioDir}`);
+        }
+        const fallbackAudioDir = path.resolve(config.AUDIO_DIR, safeBaseName);
+        if (!fs.existsSync(audioDir) && config.isPathContained(config.AUDIO_DIR, fallbackAudioDir) && fs.existsSync(fallbackAudioDir)) {
+          audioDir = fallbackAudioDir;
         }
 
         // Build timelines from existing render files (checking episode folder first) or default 10s
         const timelines = shots.map((s, idx) => {
-          const shotId = s.id || `shot_${String(idx + 1).padStart(2, '0')}`;
-          let renderPath = path.join(epRenderDir, `${shotId}.mp4`);
-          if (!fs.existsSync(renderPath)) {
-            renderPath = path.join(config.RENDERS_DIR, `${shotId}.mp4`);
+          const rawShotId = (s && s.id) || `shot_${String(idx + 1).padStart(2, '0')}`;
+          const shotId = config.sanitizeIdentifier(String(rawShotId), `shot_${String(idx + 1).padStart(2, '0')}`);
+          let renderPath = path.resolve(epRenderDir, `${shotId}.mp4`);
+          if (!config.isPathContained(epRenderDir, renderPath)) {
+            throw new Error(`Unsafe shot clip path outside epRenderDir: ${renderPath}`);
           }
-          const dur = fs.existsSync(renderPath) ? compositor.getDuration(renderPath) : (s.duration_seconds || 10.0);
-          const aFile = path.join(audioDir, `voice_${shotId}.mp3`);
-          const audioDur = fs.existsSync(aFile) ? compositor.getDuration(aFile) : 0;
-          return { shotId, duration: dur, audioDuration: audioDur };
+          if (!fs.existsSync(renderPath)) {
+            const fallbackRender = path.resolve(config.RENDERS_DIR, `${shotId}.mp4`);
+            if (config.isPathContained(config.RENDERS_DIR, fallbackRender)) {
+              renderPath = fallbackRender;
+            }
+          }
+          const dur = fs.existsSync(renderPath) ? compositor.getDuration(renderPath) : (s.duration_seconds || s.duration_sec || s.duration || 10.0);
+          const aFile = path.resolve(audioDir, `voice_${shotId}.mp3`);
+          const audioDur = (config.isPathContained(audioDir, aFile) && fs.existsSync(aFile)) ? compositor.getDuration(aFile) : 0;
+          return { shotId: (s && s.id) || shotId, duration: dur, audioDuration: audioDur };
         });
 
-        const outAss = path.join(config.RENDERS_DIR, 'subtitles.ass');
+        const outAss = path.resolve(config.RENDERS_DIR, 'subtitles.ass');
+        if (!config.isPathContained(config.RENDERS_DIR, outAss)) {
+          throw new Error(`Unsafe subtitle output path outside RENDERS_DIR: ${outAss}`);
+        }
         subtitles.generateSubtitles(sb, timelines, outAss);
 
         // Also duplicate to episode directory if it exists
         if (fs.existsSync(epRenderDir)) {
-          const epAss = path.join(epRenderDir, 'subtitles.ass');
-          const epSrt = path.join(epRenderDir, 'subtitles.srt');
-          fs.copyFileSync(outAss, epAss);
-          const rootSrt = path.join(config.RENDERS_DIR, 'subtitles.srt');
-          if (fs.existsSync(rootSrt)) {
+          const epAss = path.resolve(epRenderDir, 'subtitles.ass');
+          const epSrt = path.resolve(epRenderDir, 'subtitles.srt');
+          if (config.isPathContained(epRenderDir, epAss)) {
+            fs.copyFileSync(outAss, epAss);
+          }
+          const rootSrt = path.resolve(config.RENDERS_DIR, 'subtitles.srt');
+          if (fs.existsSync(rootSrt) && config.isPathContained(epRenderDir, epSrt)) {
             fs.copyFileSync(rootSrt, epSrt);
           }
         }
@@ -631,13 +715,17 @@ async function main() {
       }
 
       case 'assemble': {
-        const sbArg = args[1];
+        const parsed = parseAndValidateFlags('assemble', args.slice(1), {
+          boolFlags: ['--no-subs', '--no-sub', '--allow-partial'],
+          valueFlags: []
+        });
+        const sbArg = parsed.positional[0];
         if (!sbArg) {
-          console.error('[!] Vui lòng cung cấp đường dẫn storyboard: ./videogen assemble <storyboard.json> [--no-subs]');
+          console.error('[!] Please provide a storyboard path: ./videogen assemble <storyboard.json> [--no-subs] [--allow-partial]');
           process.exit(1);
         }
-        const noSubsFlag = args.includes('--no-subs') || args.includes('--no-sub');
-        const allowPartial = args.includes('--allow-partial');
+        const noSubsFlag = parsed.flags.has('--no-subs') || parsed.flags.has('--no-sub');
+        const allowPartial = parsed.flags.has('--allow-partial');
         const { data: sb } = loadStoryboard(sbArg);
 
         await compositor.assembleStoryboard(sb, { noSubs: noSubsFlag, sbPath: sbArg, allowPartial });
@@ -648,7 +736,7 @@ async function main() {
         const target = args[1];
 
         if (target === '--shots' || target === 'shots') {
-          console.log(`[-] Bắt đầu kiểm định chất lượng toàn bộ video clips trong renders/...`);
+          console.log(`[-] Running QA verification on rendered clips in renders/...`);
           const results = compositor.verifyRenderedShots();
           let passCount = 0;
           for (const r of results) {
@@ -659,13 +747,13 @@ async function main() {
               console.warn(`  [QA WARN] ${r.shotId}: ${r.error || 'snapshot failed'}`);
             }
           }
-          console.log(`\n[✓] Hoàn tất kiểm định: ${passCount}/${results.length} clips đạt chuẩn QA.`);
+          console.log(`\n[✓] Verification complete: ${passCount}/${results.length} clips passed QA.`);
           break;
         }
 
         let videoPath = target;
         if (!videoPath || !fs.existsSync(videoPath)) {
-          // Tự động tìm video master gần nhất trong output/
+          // Automatically pick the most recent master video in output/
           const masters = fs.readdirSync(config.OUTPUT_DIR)
             .filter(f => f.endsWith('.mp4'))
             .map(f => path.join(config.OUTPUT_DIR, f))
@@ -673,9 +761,9 @@ async function main() {
 
           if (masters.length > 0) {
             videoPath = masters[0];
-            console.log(`[-] Tự động chọn video master mới nhất: ${videoPath}`);
+            console.log(`[-] Auto-selected latest master video: ${videoPath}`);
           } else {
-            console.error('[!] Vui lòng cung cấp đường dẫn video hoặc cờ --shots:');
+            console.error('[!] Please provide a video path or --shots:');
             console.error('    ./videogen verify <video_file> [timestamps...]');
             console.error('    ./videogen verify --shots');
             process.exit(1);
@@ -684,7 +772,7 @@ async function main() {
 
         const timestamps = args.slice(2).length > 0 ? args.slice(2) : ['00:00:05', '00:01:00', '00:02:00', '00:03:00', '00:04:00'];
         const verifyDir = path.join(config.RENDERS_DIR, 'verification_frames');
-        console.log(`[-] Trích xuất ${timestamps.length} khung hình kiểm định từ: ${videoPath}`);
+        console.log(`[-] Extracting ${timestamps.length} verification keyframes from: ${videoPath}`);
         const frames = compositor.extractVerificationFrames(videoPath, timestamps, verifyDir);
         for (const f of frames) {
           console.log(`  [✓] ${f.timestamp} -> ${f.path}`);
@@ -695,11 +783,11 @@ async function main() {
       case 'shorts': {
         const sbArg = args[1];
         if (!sbArg) {
-          console.error('[!] Vui lòng cung cấp storyboard: ./videogen shorts <storyboard.json> [master_video_path]');
+          console.error('[!] Please provide a storyboard path: ./videogen shorts <storyboard.json> [master_video_path]');
           process.exit(1);
         }
         const { data: sb } = loadStoryboard(sbArg);
-        
+
         let masterVideo = args[2];
         if (!masterVideo) {
           // Find latest master in output/ or DEST_FINAL
@@ -715,8 +803,8 @@ async function main() {
         }
 
         if (!masterVideo || !fs.existsSync(masterVideo)) {
-          console.error('[!] Không tìm thấy master video để cắt Shorts. Vui lòng truyền đường dẫn trực tiếp:');
-          console.error('    ./videogen shorts storyboards/my_ep01.json /path/to/master.mp4');
+          console.error('[!] Master video not found for Shorts extraction. Pass the path explicitly:');
+          console.error('    ./videogen shorts storyboards/my_project.json /path/to/master.mp4');
           process.exit(1);
         }
 
@@ -731,7 +819,7 @@ async function main() {
       case 'podcast': {
         const specArg = args[1];
         if (!specArg) {
-          console.error('[!] Vui lòng cung cấp file clip_spec.json: ./videogen podcast-short <clip_spec.json> [--style=both|clean|motion] [--voice=original|dub] [--out-dir=...]');
+          console.error('[!] Please provide a clip_spec.json file: ./videogen podcast-short <clip_spec.json> [--style=both|clean|motion] [--voice=original|dub] [--out-dir=...]');
           process.exit(1);
         }
         const getFlag = (name) => {
@@ -752,15 +840,15 @@ async function main() {
           outDir: getFlag('out-dir'),
           workDir: getFlag('work-dir')
         });
-        if (res.clean) console.log(`[✓] Bản clean 9:16: ${res.clean}`);
-        if (res.motion) console.log(`[✓] Bản motion 9:16: ${res.motion}`);
+        if (res.clean) console.log(`[✓] Clean 9:16 clip: ${res.clean}`);
+        if (res.motion) console.log(`[✓] Motion 9:16 clip: ${res.motion}`);
         break;
       }
 
       case 'tiktok': {
         const targetArg = args[1];
         if (!targetArg) {
-          console.error('[!] Vui lòng cung cấp đường dẫn video hoặc storyboard: ./videogen tiktok <storyboard.json | video.mp4> [thumbnail.jpg] ["caption"] [--schedule "DD/MM/YYYY HH:mm"]');
+          console.error('[!] Please provide a video or storyboard path: ./videogen tiktok <storyboard.json | video.mp4> [thumbnail.jpg] ["caption"] [--schedule "DD/MM/YYYY HH:mm"]');
           process.exit(1);
         }
         await bridge.ensureBridge({ tabs: [] });
@@ -809,9 +897,9 @@ async function main() {
         const filteredArgs = parsedFlags.remaining.filter(a => !['--vertical', '-v', '--shorts', '9:16'].includes(a) && !a.startsWith('--count='));
         const target = filteredArgs[0];
         if (!target) {
-          console.error('[!] Vui lòng cung cấp storyboard hoặc câu prompt:');
-          console.error('    ./videogen thumb storyboards/my_series_ep01.json [--vertical] [--provider=<name>] [--image-model=<id>]');
-          console.error('    ./videogen thumb "Anime key visual..." [--vertical] [--provider=<name>] [--image-model=<id>]');
+          console.error('[!] Please provide a storyboard path or prompt:');
+          console.error('    ./videogen thumb storyboards/my_project.json [--vertical] [--provider=<name>] [--image-model=<id>]');
+          console.error('    ./videogen thumb "Cinematic key visual..." [--vertical] [--provider=<name>] [--image-model=<id>]');
           process.exit(1);
         }
 
@@ -838,7 +926,7 @@ async function main() {
           await bridge.ensureBridge({ tabs: thumbProvider.bridgeTabs });
         }
 
-        console.log(`=== BẮT ĐẦU TẠO ${count} THUMBNAIL (${isVertical ? '9:16 VERTICAL' : '16:9 WIDESCREEN'}) QUA ${thumbTarget.qualifiedModel} ===`);
+        console.log(`=== GENERATING ${count} THUMBNAILS (${isVertical ? '9:16 VERTICAL' : '16:9 WIDESCREEN'}) VIA ${thumbTarget.qualifiedModel} ===`);
         await thumbnail.generateThumbnails({
           storyboard: sb,
           prompt: customPrompt,
@@ -853,47 +941,55 @@ async function main() {
 
       case 'archive': {
         const sbArg = args[1];
-        const { path: sbPath } = loadStoryboard(sbArg || 'storyboards/example_anime_series.json');
-        const latestMaster = fs.readdirSync(config.OUTPUT_DIR)
-          .filter(f => f.endsWith('.mp4'))
-          .map(f => path.join(config.OUTPUT_DIR, f))[0] || null;
+        if (!sbArg || sbArg.startsWith('--')) {
+          console.error('[!] Please provide a storyboard path: ./videogen archive <storyboard.json>');
+          process.exit(1);
+        }
+        const { path: sbPath, data: sb } = loadStoryboard(sbArg);
+        const latestMaster = findMasterVideoForStoryboard(sb, sbArg);
 
         await archive.archiveProject({
           storyboardPath: sbPath,
           masterVideoPath: latestMaster,
           videoClipsDir: config.RENDERS_DIR,
           audioDir: config.AUDIO_DIR,
-          assSubtitlePath: path.join(config.RENDERS_DIR, 'master_subtitles.ass')
+          assSubtitlePath: path.join(config.RENDERS_DIR, 'subtitles.ass')
         });
         break;
       }
 
       case 'upload': {
-        const sbArg = args[1];
+        const parsed = parseAndValidateFlags('upload', args.slice(1), {
+          boolFlags: [],
+          valueFlags: ['--schedule', '--channel']
+        });
+        const sbArg = parsed.positional[0];
         if (sbArg === 'status') {
           await youtube.getStatus();
           break;
         }
-        const { data: sb } = loadStoryboard(sbArg || 'storyboards/example_anime_series.json');
-        
-        const baseName = path.basename(sbArg || '', '.json');
-        const episodeName = sb.series_id || (sb.project && sb.project.id ? sb.project.id : '') || baseName;
-        const latestMaster = findMasterVideoForStoryboard(sb, sbArg || '');
+        if (!sbArg) {
+          console.error('[!] Please provide a storyboard path or "status": ./videogen upload <storyboard.json | status> [--channel <id_or_alias>] [--schedule "DD/MM/YYYY HH:mm"]');
+          process.exit(1);
+        }
+        const { data: sb } = loadStoryboard(sbArg);
+
+        const baseName = path.basename(sbArg, '.json');
+        const episodeName = sb.series_id || (sb.project && sb.project.id ? sb.project.id : '') || sb.project_name || baseName;
+        const latestMaster = findMasterVideoForStoryboard(sb, sbArg);
 
         if (!latestMaster || !fs.existsSync(latestMaster)) {
-          console.error(`[!] Không tìm thấy video thành phẩm của tập "${episodeName}" trong output/ để tải lên!`);
-          console.error(`    Cần chạy ./videogen assemble trước khi upload. Không tự ý chọn video tập khác.`);
+          console.error(`[!] Master video for "${episodeName}" not found in output/.`);
+          console.error(`    Run ./videogen assemble before uploading. Refusing to fall back to another video.`);
           process.exit(1);
         }
 
         const yt = sb.youtube || {};
         const title = yt.title || (sb.project && sb.project.title) || (sb.series_title ? `${sb.series_title} - ${sb.episode_title}` : sb.title) || 'Video Project';
         const desc = yt.description || sb.description || (sb.project && sb.project.series) || 'Original AI Video Production';
-        const schedIdx = args.indexOf('--schedule');
-        const schedArg = schedIdx !== -1 && args[schedIdx + 1] ? args[schedIdx + 1] : (yt.schedule || sb.schedule || null);
+        const schedArg = parsed.values['--schedule'] || yt.schedule || sb.schedule || null;
         const visibility = schedArg ? 'scheduled' : (yt.visibility || 'unlisted');
-        const channelIdx = args.indexOf('--channel');
-        const channelArg = channelIdx !== -1 && args[channelIdx + 1] ? args[channelIdx + 1] : (yt.channel_id || yt.channel || sb.channel || null);
+        const channelArg = parsed.values['--channel'] || yt.channel_id || yt.channel || sb.channel || null;
 
         await youtube.uploadVideo({
           videoPath: latestMaster,
@@ -923,7 +1019,7 @@ async function main() {
         const sbArg = nonFlagArgs[1];
 
         if (!sbArg) {
-          console.error('[!] Vui lòng cung cấp storyboard hoặc lệnh: ./videogen facebook <storyboard.json> [video_file] [--draft]');
+          console.error('[!] Please provide a storyboard path or "status": ./videogen facebook <storyboard.json | status> [video_file] [--draft] [--schedule "DD/MM/YYYY HH:mm"]');
           process.exit(1);
         }
 
@@ -939,24 +1035,24 @@ async function main() {
 
         let videoToUpload = explicitVideo;
         if (videoToUpload && !fs.existsSync(videoToUpload)) {
-          console.error(`[!] Không tìm thấy file video chỉ định tại: ${videoToUpload}`);
+          console.error(`[!] Specified video file not found: ${videoToUpload}`);
           process.exit(1);
         }
 
         if (!videoToUpload) {
           const baseName = path.basename(sbArg, '.json');
-          const episodeName = sb.series_id || (sb.project && sb.project.id ? sb.project.id : '') || baseName;
+          const episodeName = sb.series_id || (sb.project && sb.project.id ? sb.project.id : '') || sb.project_name || baseName;
           videoToUpload = findMasterVideoForStoryboard(sb, sbArg);
 
           if (!videoToUpload) {
-            console.error(`[!] Không tìm thấy file video phù hợp của tập "${episodeName}" trong output/!`);
+            console.error(`[!] Matching master video for "${episodeName}" not found in output/.`);
             process.exit(1);
           }
         }
 
         if (!videoToUpload || !fs.existsSync(videoToUpload)) {
-          console.error('[!] Không tìm thấy file video phù hợp để đăng lên Facebook Reels!');
-          console.error('    Vui lòng cung cấp đường dẫn: ./videogen facebook <storyboard.json> <video_path>');
+          console.error('[!] Video file not found for Facebook Reels upload.');
+          console.error('    Provide the video path explicitly: ./videogen facebook <storyboard.json> <video_path>');
           process.exit(1);
         }
 
@@ -970,36 +1066,43 @@ async function main() {
       }
 
       case 'run': {
-        const parsedFlags = parseProviderCliFlags(args.slice(1));
-        const sbArg = parsedFlags.remaining.find(a => !a.startsWith('--'));
+        const parsed = parseAndValidateFlags('run', args.slice(1), {
+          boolFlags: [
+            '--draft', '--public', '--no-upload', '--no-up',
+            '--skip-render', '--no-render', '--skip-voice', '--no-voice',
+            '--720p', '--force', '--allow-partial'
+          ],
+          valueFlags: ['--provider', '--model', '--image-model', '--visibility', '--platform', '--channel']
+        });
+        const sbArg = parsed.positional[0];
         if (!sbArg) {
-          console.error('[!] Vui lòng cung cấp đường dẫn storyboard: ./videogen run <storyboard.json> [--provider=<name>] [--model=<id>] [--image-model=<id>] [--720p] [--draft] [--no-upload] [--skip-render] [--skip-voice]');
+          console.error('[!] Please provide a storyboard path: ./videogen run <storyboard.json> [--provider=<name>] [--model=<id>] [--image-model=<id>] [--720p] [--draft] [--no-upload] [--skip-render] [--skip-voice] [--allow-partial]');
           process.exit(1);
         }
 
-        const isDraft = args.includes('--draft');
-        const isPublic = args.includes('--public');
-        const visArg = args.find(a => a.startsWith('--visibility='));
-        const visibility = isDraft ? 'private' : (isPublic ? 'public' : (visArg ? visArg.split('=')[1] : null));
-        const noUpload = args.includes('--no-upload') || args.includes('--no-up');
-        const skipRender = args.includes('--skip-render') || args.includes('--no-render');
-        const skipVoice = args.includes('--skip-voice') || args.includes('--no-voice');
-        const is720p = args.includes('--720p');
-        const force = args.includes('--force');
-        const allowPartial = args.includes('--allow-partial');
+        const isDraft = parsed.flags.has('--draft');
+        const isPublic = parsed.flags.has('--public');
+        const visibility = isDraft ? 'private' : (isPublic ? 'public' : (parsed.values['--visibility'] || null));
+        const noUpload = parsed.flags.has('--no-upload') || parsed.flags.has('--no-up');
+        const skipRender = parsed.flags.has('--skip-render') || parsed.flags.has('--no-render');
+        const skipVoice = parsed.flags.has('--skip-voice') || parsed.flags.has('--no-voice');
+        const is720p = parsed.flags.has('--720p');
+        const force = parsed.flags.has('--force');
+        const allowPartial = parsed.flags.has('--allow-partial');
         const resolution = is720p ? '720p' : null;
-        const platformArg = args.find(a => a.startsWith('--platform='));
-        const targetPlatform = platformArg ? platformArg.split('=')[1] : 'both';
-        const channelArg = args.find(a => a.startsWith('--channel='));
-        const channel = channelArg ? channelArg.split('=')[1] : null;
+        const targetPlatform = parsed.values['--platform'] || 'both';
+        const channel = parsed.values['--channel'] || null;
+        const provider = parsed.values['--provider'] || null;
+        const model = parsed.values['--model'] || null;
+        const imageModel = parsed.values['--image-model'] || null;
 
         const { data: loadedSb } = loadStoryboard(sbArg);
         const isSilentCinema = compositor.isSilentCinemaStoryboard(loadedSb);
         const effectiveSkipVoice = skipVoice || isSilentCinema;
         const renderBridgeOpts = {
-          provider: parsedFlags.provider,
-          model: parsedFlags.model,
-          imageModel: parsedFlags.imageModel
+          provider,
+          model,
+          imageModel
         };
         const renderNeedsBridge = !skipRender && providers.storyboardRequiresBridge(loadedSb, renderBridgeOpts);
         const voiceNeedsBridge = !effectiveSkipVoice && tts.ttsProviderRequiresBridge(loadedSb);
@@ -1029,47 +1132,54 @@ async function main() {
           allowPartial,
           targetPlatform,
           channel,
-          provider: parsedFlags.provider,
-          model: parsedFlags.model,
-          imageModel: parsedFlags.imageModel
+          provider,
+          model,
+          imageModel
         });
 
         if (!runReport.publicationSuccess) {
-          console.error(`\n[!] Pipeline run chưa hoàn tất xuất bản trên các nền tảng yêu cầu.`);
+          console.error(`\n[!] Pipeline run did not complete publication across all required platforms.`);
           process.exit(1);
         }
         break;
       }
 
       case 'loop': {
-        const parsedFlags = parseProviderCliFlags(args.slice(1));
-        const isDraft = args.includes('--draft');
-        const isPublic = args.includes('--public');
-        const visArg = args.find(a => a.startsWith('--visibility='));
-        const visibility = isDraft ? 'private' : (isPublic ? 'public' : (visArg ? visArg.split('=')[1] : null));
-        const noUpload = args.includes('--no-upload') || args.includes('--no-up');
-        const skipRender = args.includes('--skip-render') || args.includes('--no-render');
-        const skipVoice = args.includes('--skip-voice') || args.includes('--no-voice');
-        const is720p = args.includes('--720p');
-        const force = args.includes('--force');
-        const allowPartial = args.includes('--allow-partial');
+        const parsed = parseAndValidateFlags('loop', args.slice(1), {
+          boolFlags: [
+            '--draft', '--public', '--no-upload', '--no-up',
+            '--skip-render', '--no-render', '--skip-voice', '--no-voice',
+            '--720p', '--force', '--allow-partial'
+          ],
+          valueFlags: ['--provider', '--model', '--image-model', '--visibility', '--platform', '--channel']
+        });
+        const isDraft = parsed.flags.has('--draft');
+        const isPublic = parsed.flags.has('--public');
+        const visibility = isDraft ? 'private' : (isPublic ? 'public' : (parsed.values['--visibility'] || null));
+        const noUpload = parsed.flags.has('--no-upload') || parsed.flags.has('--no-up');
+        const skipRender = parsed.flags.has('--skip-render') || parsed.flags.has('--no-render');
+        const skipVoice = parsed.flags.has('--skip-voice') || parsed.flags.has('--no-voice');
+        const is720p = parsed.flags.has('--720p');
+        const force = parsed.flags.has('--force');
+        const allowPartial = parsed.flags.has('--allow-partial');
         const resolution = is720p ? '720p' : null;
-        const platformArg = args.find(a => a.startsWith('--platform='));
-        const targetPlatform = platformArg ? platformArg.split('=')[1] : 'both';
-        const channelArg = args.find(a => a.startsWith('--channel='));
-        const channel = channelArg ? channelArg.split('=')[1] : null;
+        const targetPlatform = parsed.values['--platform'] || 'both';
+        const channel = parsed.values['--channel'] || null;
+        const provider = parsed.values['--provider'] || null;
+        const model = parsed.values['--model'] || null;
+        const imageModel = parsed.values['--image-model'] || null;
 
-        // Storyboard paths are non-flag arguments after 'loop'
-        const sbArgs = parsedFlags.remaining.filter(a => !a.startsWith('--'));
+        // Storyboard paths are positional arguments after 'loop'
+        const sbArgs = parsed.positional;
 
         // When explicit sbArgs are passed, preflight bridge tabs across them once;
         // when sbArgs is empty (auto-discovery via discoverStoryboards()), defer bridge checks per storyboard inside pipeline_loop.js.
         let skipBridgeForLoop = false;
         if (sbArgs.length > 0) {
           const renderBridgeOpts = {
-            provider: parsedFlags.provider,
-            model: parsedFlags.model,
-            imageModel: parsedFlags.imageModel
+            provider,
+            model,
+            imageModel
           };
           let renderNeedsBridge = false;
           let voiceNeedsBridge = false;
@@ -1110,24 +1220,24 @@ async function main() {
           allowPartial,
           targetPlatform,
           channel,
-          provider: parsedFlags.provider,
-          model: parsedFlags.model,
-          imageModel: parsedFlags.imageModel
+          provider,
+          model,
+          imageModel
         });
 
         if (!loopReport.success) {
-          console.error(`\n[!] Batch loop có ${loopReport.failed.length} tập thất bại hoặc chưa xuất bản thành công.`);
+          console.error(`\n[!] Batch loop finished with ${loopReport.failed.length} failed or unverified item(s).`);
           process.exit(1);
         }
         break;
       }
 
       default:
-        console.error(`[!] Lệnh không xác định: "${command}". Chạy ./videogen help để xem hướng dẫn.`);
+        console.error(`[!] Unknown command: "${command}". Run "./videogen --help" to see available commands.`);
         process.exit(1);
     }
   } catch (err) {
-    console.error(`\n[!] LỖI THỰC THI:`, err.message);
+    console.error(`\n[!] EXECUTION ERROR:`, err.message);
     process.exit(1);
   }
 }

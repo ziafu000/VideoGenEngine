@@ -1,0 +1,73 @@
+{
+  "$schema": "https://raw.githubusercontent.com/ziafu000/VideoGenEngine/main/examples/storyboards/schema_v2.json",
+  "project_name": "hello_world_offline",
+  "title": "Hello World — VideoGenEngine Offline Demo",
+  "version": "2.0",
+  "mode": "cinema_silent",
+  "tts": false,
+  "hardsub": false,
+  "fps": 24,
+  "xfade_duration": 0.25,
+  "output_resolution": {
+    "width": 1280,
+    "height": 720
+  },
+  "project": {
+    "id": "hello_world_offline",
+    "title": "Hello World — VideoGenEngine Offline Demo",
+    "aspect_ratio": "16:9",
+    "resolution": "720p",
+    "mode": "cinema_silent",
+    "tts": false,
+    "hardsub": false
+  },
+  "geometry": {
+    "aspect_ratio": "16:9",
+    "resolution": "720p",
+    "fps": 24
+  },
+  "timeline": {
+    "shots_count": 2,
+    "duration_per_shot_sec": 2,
+    "total_duration_sec": 4
+  },
+  "subtitles": {
+    "enabled": false,
+    "hardsub": false
+  },
+  "audio_mix": {
+    "voice_volume": 0,
+    "sfx_volume": 0.35,
+    "bgm_volume": 0
+  },
+  "title_card": {
+    "title": "VideoGenEngine",
+    "subtitle": "Offline Storyboard-as-Code Quickstart",
+    "start": 0.2,
+    "end": 1.6,
+    "fade": 0.3,
+    "scrim": true
+  },
+  "closing_card": {
+    "text": "Deterministic FFmpeg Assembly — Zero Cloud APIs Required",
+    "duration": 1.4,
+    "fade": 0.3,
+    "position": "bottom"
+  },
+  "shots": [
+    {
+      "id": "shot_01",
+      "duration": 2,
+      "duration_sec": 2,
+      "motion_effect": "zoom_in",
+      "prompt": "Minimalist geometric studio backdrop in deep slate blue with subtle soft lighting. CLEAN FOOTAGE ONLY. STRICTLY NO ON-SCREEN TEXT. AUDIO: SFX ONLY."
+    },
+    {
+      "id": "shot_02",
+      "duration": 2,
+      "duration_sec": 2,
+      "motion_effect": "pan_right",
+      "prompt": "Minimalist warm amber architectural horizon with crisp studio gradient lighting. CLEAN FOOTAGE ONLY. STRICTLY NO ON-SCREEN TEXT. AUDIO: SFX ONLY."
+    }
+  ]
+}

@@ -1390,8 +1390,11 @@ function extractVerificationFrames(videoPath, timestamps, outputDir) {
   const winVideoPath = config.toWinPath(videoPath);
 
   for (const t of timestamps) {
-    const cleanT = String(t).replace(/:/g, '_');
-    const outFile = path.join(outputDir, `frame_${cleanT}.jpg`);
+    const cleanT = config.sanitizeIdentifier(String(t).replace(/:/g, '_'), 'frame');
+    const outFile = path.resolve(outputDir, `frame_${cleanT}.jpg`);
+    if (!config.isPathContained(outputDir, outFile)) {
+      throw new Error(`Unsafe verification frame path outside outputDir: ${outFile}`);
+    }
     const winOutFile = config.toWinPath(outFile);
     try {
       execFileSync('ffmpeg', [
@@ -1914,7 +1917,7 @@ async function assembleStoryboard(sb, options = {}) {
     if (fs.existsSync(vFile)) {
       videoFiles.push(vFile);
 
-      const hasSubOrVo = !!(s.vietnamese_subtitles || s.japanese_voiceover || s.voice || s.text || (s.audio && (s.audio.voiceover || s.audio.japanese_voiceover)));
+      const hasSubOrVo = !!(s.dialogue || s.vietnamese_subtitles || s.japanese_voiceover || s.voice || s.text || (s.audio && (s.audio.voiceover || s.audio.japanese_voiceover)));
       const hasAudioFile = hasSubOrVo && fs.existsSync(aFile);
 
       if (hasAudioFile) {
@@ -1959,8 +1962,11 @@ async function assembleStoryboard(sb, options = {}) {
   }
 
   console.log(`[-] Tìm thấy ${videoFiles.length} video clips (${count11LabsVoice} shots có file voiceover).`);
-  let assPath = path.join(epRenderDir, 'subtitles.ass');
-  if (!fs.existsSync(epRenderDir)) assPath = path.join(config.RENDERS_DIR, 'subtitles.ass');
+  const assTargetDir = fs.existsSync(epRenderDir) ? epRenderDir : config.RENDERS_DIR;
+  const assPath = path.resolve(assTargetDir, 'subtitles.ass');
+  if (!config.isPathContained(config.RENDERS_DIR, assPath)) {
+    throw new Error(`Unsafe subtitle output path outside RENDERS_DIR: ${assPath}`);
+  }
 
   if (!noHardsub) {
     const subtitlesModule = require('./subtitles');

@@ -1,0 +1,585 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/ziafu000/VideoGenEngine/main/examples/storyboards/schema_v2.json",
+  "title": "VideoGenEngine Storyboard Specification (v2)",
+  "description": "Canonical declarative JSON Schema (Draft 2020-12) for VideoGenEngine v2 storyboards covering geometry, timeline, voice, visuals, subtitles, audio_mix, 3D previz, characters, cards, distribution metadata, shorts, and ordered shots.",
+  "type": "object",
+  "additionalProperties": true,
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "Optional URI reference to this JSON Schema document."
+    },
+    "version": {
+      "type": "string",
+      "description": "Storyboard schema version (e.g. \"2.0\")."
+    },
+    "project_name": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Project slug used for render, audio, and output directory naming."
+    },
+    "series_id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional series or episode identifier."
+    },
+    "series": {
+      "type": "string"
+    },
+    "series_title": {
+      "type": "string"
+    },
+    "episode": {
+      "type": ["integer", "string"]
+    },
+    "episode_title": {
+      "type": "string"
+    },
+    "title": {
+      "type": "string",
+      "description": "Human-readable title of the video production."
+    },
+    "description": {
+      "type": "string"
+    },
+    "channel": {
+      "type": "string",
+      "description": "Optional target channel alias or ID resolved via local .env."
+    },
+    "aspect_ratio": {
+      "$ref": "#/$defs/aspectRatio"
+    },
+    "ratio": {
+      "$ref": "#/$defs/aspectRatio"
+    },
+    "resolution": {
+      "$ref": "#/$defs/resolution"
+    },
+    "format": {
+      "type": "string",
+      "description": "Optional format hint (e.g. \"shorts_40s\", \"minimalist_explainer\")."
+    },
+    "render_mode": {
+      "type": "string",
+      "enum": ["video", "image"]
+    },
+    "mode": {
+      "type": "string",
+      "description": "Execution mode (e.g. \"standard\", \"cinema_silent\", \"shorts\")."
+    },
+    "tts": {
+      "type": "boolean",
+      "description": "Set false to skip TTS synthesis (silent-cinema / music-driven mode)."
+    },
+    "tts_provider": {
+      "$ref": "#/$defs/ttsProvider"
+    },
+    "pacing": {
+      "type": "string",
+      "enum": ["motion_video", "static_cuts", "hard_cuts"]
+    },
+    "motion": {
+      "type": "string"
+    },
+    "fps": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "maximum": 240
+    },
+    "clip_duration": {
+      "type": "number",
+      "exclusiveMinimum": 0
+    },
+    "xfade_duration": {
+      "type": "number",
+      "minimum": 0
+    },
+    "hardsub": {
+      "type": "boolean"
+    },
+    "flow_mode": {
+      "type": "string",
+      "enum": ["text", "ingredients", "frames"]
+    },
+    "flow_project_url": {
+      "type": "string"
+    },
+    "provider": {
+      "type": "string",
+      "minLength": 1
+    },
+    "model": {
+      "type": "string",
+      "minLength": 1
+    },
+    "image_model": {
+      "type": "string",
+      "minLength": 1
+    },
+    "video_model": {
+      "type": "string",
+      "minLength": 1
+    },
+    "voice_profile": {
+      "type": "string"
+    },
+    "audio_master": {
+      "type": "string"
+    },
+    "bgm": {
+      "type": "string"
+    },
+    "bgm_path": {
+      "type": "string"
+    },
+    "bgm_volume": {
+      "$ref": "#/$defs/volumeGain"
+    },
+    "bgm_start_sec": {
+      "type": "number",
+      "minimum": 0
+    },
+    "sfx_volume": {
+      "$ref": "#/$defs/volumeGain"
+    },
+    "schedule": {
+      "type": "string"
+    },
+    "output_resolution": {
+      "$ref": "#/$defs/outputResolution"
+    },
+    "subtitle_style": {
+      "type": "object",
+      "additionalProperties": true
+    },
+    "project": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "title": { "type": "string" },
+        "series": { "type": "string" },
+        "aspect_ratio": { "$ref": "#/$defs/aspectRatio" },
+        "resolution": { "$ref": "#/$defs/resolution" },
+        "provider": { "type": "string", "minLength": 1 },
+        "model": { "type": "string", "minLength": 1 },
+        "image_model": { "type": "string", "minLength": 1 },
+        "video_model": { "type": "string", "minLength": 1 },
+        "duration_per_clip": { "type": "number", "exclusiveMinimum": 0 },
+        "mode": { "type": "string" },
+        "tts": { "type": "boolean" },
+        "hardsub": { "type": "boolean" },
+        "subtitle_style": { "type": "object", "additionalProperties": true }
+      }
+    },
+    "geometry": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "aspect_ratio": { "$ref": "#/$defs/aspectRatio" },
+        "resolution": { "$ref": "#/$defs/resolution" },
+        "fps": { "type": "number", "exclusiveMinimum": 0, "maximum": 240 },
+        "output_resolution": { "$ref": "#/$defs/outputResolution" }
+      }
+    },
+    "timeline": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "shots_count": { "type": "integer", "minimum": 0 },
+        "duration_per_shot_sec": { "type": "number", "exclusiveMinimum": 0 },
+        "total_duration_sec": { "type": "number", "exclusiveMinimum": 0 }
+      }
+    },
+    "voice": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "provider": { "$ref": "#/$defs/ttsProvider" },
+        "profile": { "type": "string" },
+        "voice": { "type": "string" },
+        "language": { "type": "string" },
+        "target_density_wps": { "type": "number", "exclusiveMinimum": 0 },
+        "ref_audio": { "type": ["string", "null"] },
+        "ref_text": { "type": ["string", "null"] },
+        "speed": { "type": "number", "exclusiveMinimum": 0, "maximum": 4 },
+        "temperature": { "type": "number", "minimum": 0, "maximum": 2 },
+        "watermark": { "type": "boolean" },
+        "apply_watermark": { "type": "boolean" },
+        "studio_eq": { "type": "boolean" },
+        "skip_markers": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "settings": {
+          "type": "object",
+          "additionalProperties": true,
+          "properties": {
+            "temperature": { "type": "number", "minimum": 0, "maximum": 2 },
+            "watermark": { "type": "boolean" },
+            "speed": { "type": "number", "exclusiveMinimum": 0, "maximum": 4 },
+            "de_nasal_eq": { "type": "boolean" }
+          }
+        }
+      }
+    },
+    "voice_profiles": {
+      "type": "object",
+      "description": "Inline per-speaker voice profile map (used by ElevenLabs CDP synthesis).",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": true,
+        "properties": {
+          "voice": { "type": "string", "minLength": 1 },
+          "voiceName": { "type": "string", "minLength": 1 },
+          "voice_name": { "type": "string", "minLength": 1 },
+          "searchKey": { "type": "string", "minLength": 1 },
+          "search_key": { "type": "string", "minLength": 1 },
+          "model": { "type": "string" },
+          "speed": { "type": "number", "exclusiveMinimum": 0, "maximum": 4 },
+          "stability": { "type": "number", "minimum": 0, "maximum": 100 },
+          "similarity": { "type": "number", "minimum": 0, "maximum": 100 },
+          "style": { "type": "number", "minimum": 0, "maximum": 100 }
+        }
+      }
+    },
+    "visuals": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "provider": { "type": "string", "minLength": 1 },
+        "model": { "type": "string", "minLength": 1 },
+        "image_model": { "type": "string", "minLength": 1 },
+        "video_model": { "type": "string", "minLength": 1 },
+        "engine": { "type": "string" },
+        "pacing": { "type": "string" },
+        "style": { "type": "string" }
+      }
+    },
+    "subtitles": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "hardsub": { "type": "boolean" },
+        "style": { "type": "string" },
+        "dialogueFontSize": { "type": "number", "exclusiveMinimum": 0 },
+        "protocolFontSize": { "type": "number", "exclusiveMinimum": 0 },
+        "dialogueMarginV": { "type": "number", "minimum": 0 },
+        "protocolMarginV": { "type": "number", "minimum": 0 }
+      }
+    },
+    "audio_mix": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "voice_volume": { "$ref": "#/$defs/volumeGain" },
+        "sfx_volume": { "$ref": "#/$defs/volumeGain" },
+        "ambient_volume": { "$ref": "#/$defs/volumeGain" },
+        "sfx_lowpass_hz": { "type": "number", "minimum": 0 },
+        "bgm_path": { "type": ["string", "null"] },
+        "bgm_volume": { "$ref": "#/$defs/volumeGain" },
+        "bgm_start_sec": { "type": "number", "minimum": 0 },
+        "bgm_fade_in": { "type": "number", "minimum": 0 },
+        "bgm_fade_out": { "type": "number", "minimum": 0 },
+        "normalize": {
+          "oneOf": [
+            { "type": "boolean" },
+            {
+              "type": "object",
+              "additionalProperties": true,
+              "properties": {
+                "enabled": { "type": "boolean" },
+                "target_lufs": { "type": "number", "minimum": -70, "maximum": -5 },
+                "true_peak_dbtp": { "type": "number", "minimum": -9, "maximum": 0 },
+                "lra": { "type": "number", "minimum": 1, "maximum": 50 }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "previz": {
+      "$ref": "#/$defs/previzSpec"
+    },
+    "characters": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": ["name"],
+        "properties": {
+          "name": { "type": "string", "minLength": 1 },
+          "portrait_prompt": { "type": "string" },
+          "body_prompt": { "type": "string" },
+          "description": { "type": "string" },
+          "reference_character": { "type": "string" }
+        }
+      }
+    },
+    "title_card": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "title": { "type": "string" },
+        "subtitle": { "type": "string" },
+        "start": { "type": "number", "minimum": 0 },
+        "end": { "type": "number", "exclusiveMinimum": 0 },
+        "fade": { "type": "number", "minimum": 0 },
+        "font_size": { "type": "number", "exclusiveMinimum": 0 },
+        "subtitle_font_size": { "type": "number", "exclusiveMinimum": 0 },
+        "font_path": { "type": "string" },
+        "subtitle_font_path": { "type": "string" },
+        "logo_path": { "type": "string" },
+        "logo_height": { "type": "number", "exclusiveMinimum": 0 },
+        "logo_gap": { "type": "number", "minimum": 0 },
+        "scrim": { "type": "boolean" },
+        "scrim_opacity": { "type": "number", "minimum": 0, "maximum": 1 }
+      }
+    },
+    "closing_card": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "text": { "type": "string" },
+        "start": { "type": "number", "minimum": 0 },
+        "end": { "type": "number", "exclusiveMinimum": 0 },
+        "duration": { "type": "number", "exclusiveMinimum": 0 },
+        "fade": { "type": "number", "minimum": 0 },
+        "font_size": { "type": "number", "exclusiveMinimum": 0 },
+        "font_path": { "type": "string" },
+        "position": { "type": "string", "enum": ["center", "bottom"] },
+        "box": { "type": "boolean" },
+        "max_chars_per_line": { "type": "integer", "minimum": 8 }
+      }
+    },
+    "thumbnail": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "hook": { "type": "string" },
+        "prompt": { "type": "string" }
+      }
+    },
+    "distribution": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "targets": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "schedule": { "type": "string" }
+      }
+    },
+    "youtube": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "channel": { "type": "string" },
+        "channel_id": { "type": "string" },
+        "title": { "type": "string" },
+        "description": { "type": "string" },
+        "visibility": {
+          "type": "string",
+          "enum": ["public", "unlisted", "private", "scheduled"]
+        },
+        "schedule": { "type": "string" },
+        "tags": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "facebook": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "caption": { "type": "string" },
+        "schedule": { "type": "string" },
+        "draft": { "type": "boolean" }
+      }
+    },
+    "tiktok": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "caption": { "type": "string" },
+        "schedule": { "type": "string" }
+      }
+    },
+    "shorts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "title": { "type": "string" },
+          "start_time": { "type": "string" },
+          "duration": { "type": "number", "exclusiveMinimum": 0 },
+          "badge": { "type": "string" },
+          "hook_main": { "type": "string" },
+          "hook_accent": { "type": "string" },
+          "cta_button": { "type": "string" },
+          "cta_sub": { "type": "string" }
+        }
+      }
+    },
+    "shots": {
+      "type": "array",
+      "description": "Ordered sequence of visual and narration shots in the production.",
+      "items": {
+        "$ref": "#/$defs/shot"
+      }
+    }
+  },
+  "$defs": {
+    "aspectRatio": {
+      "type": "string",
+      "enum": ["16:9", "9:16", "1:1", "4:5"]
+    },
+    "resolution": {
+      "type": "string",
+      "enum": ["720p", "1080p", "4k", "4K"]
+    },
+    "ttsProvider": {
+      "type": "string",
+      "enum": ["vieneu", "f5-tts", "f5", "f5tts", "kokoro", "elevenlabs"]
+    },
+    "volumeGain": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 5
+    },
+    "outputResolution": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["width", "height"],
+      "properties": {
+        "width": { "type": "integer", "minimum": 64 },
+        "height": { "type": "integer", "minimum": 64 }
+      }
+    },
+    "ingredientItem": {
+      "oneOf": [
+        { "type": "string", "minLength": 1 },
+        {
+          "type": "object",
+          "additionalProperties": true,
+          "properties": {
+            "type": { "type": "string", "enum": ["character", "video", "image"] },
+            "name": { "type": "string", "minLength": 1 },
+            "path": { "type": "string", "minLength": 1 }
+          }
+        }
+      ]
+    },
+    "previzSpec": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "style": { "type": "string", "enum": ["clay", "lit", "wireframe", "lookdev"] },
+        "environment": { "type": "string", "enum": ["default", "studio_light", "dark_lookdev", "grid"] },
+        "device": { "type": "string", "enum": ["auto", "cuda", "optix", "cpu"] },
+        "denoise": { "type": "boolean" },
+        "samples": { "type": "integer", "minimum": 1 },
+        "fps": { "type": "number", "exclusiveMinimum": 0, "maximum": 240 },
+        "duration_seconds": { "type": "number", "exclusiveMinimum": 0 },
+        "width": { "type": "integer", "minimum": 64 },
+        "height": { "type": "integer", "minimum": 64 },
+        "seed": { "type": "integer" },
+        "backdrop_color": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
+        "grade": { "type": ["string", "object"] },
+        "timeout_ms": { "type": "integer", "minimum": 1000 },
+        "resume": { "type": "boolean" },
+        "export_keyframes": { "type": "boolean" },
+        "export_depth": { "type": "boolean" },
+        "camera": { "type": "object", "additionalProperties": true },
+        "ground": { "type": ["boolean", "object"] },
+        "assets": {
+          "type": "array",
+          "items": { "type": "object", "additionalProperties": true }
+        }
+      }
+    },
+    "shot": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "duration": { "type": "number", "exclusiveMinimum": 0 },
+        "duration_sec": { "type": "number", "exclusiveMinimum": 0 },
+        "duration_seconds": { "type": "number", "exclusiveMinimum": 0 },
+        "hook_type": { "type": "string" },
+        "strategy": { "type": "string" },
+        "palette": { "type": "string" },
+        "provider": { "type": "string", "minLength": 1 },
+        "model": { "type": "string", "minLength": 1 },
+        "image_model": { "type": "string", "minLength": 1 },
+        "video_model": { "type": "string", "minLength": 1 },
+        "characters": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "dialogue_tier": { "type": "string" },
+        "speaker": { "type": "string" },
+        "voice_model": { "type": "string" },
+        "dialogue": { "type": ["string", "null"] },
+        "text": { "type": ["string", "null"] },
+        "subtitles": { "type": ["string", "null"] },
+        "vietnamese_subtitles": { "type": ["string", "null"] },
+        "subtitle_layer": { "type": "string", "enum": ["bottom", "top", "dual"] },
+        "system_vietnamese": { "type": ["string", "null"] },
+        "prompt": { "type": ["string", "null"] },
+        "flow_prompt": { "type": ["string", "null"] },
+        "image_prompt": { "type": ["string", "null"] },
+        "image": { "type": ["string", "null"] },
+        "motion_effect": {
+          "type": "string",
+          "enum": ["zoom_in", "zoom_out", "pan_left", "pan_right"]
+        },
+        "clause": { "type": "string" },
+        "clause_id": { "type": "string" },
+        "sub_clause": { "type": "string" },
+        "is_clause_start": { "type": "boolean" },
+        "sub_cut_index": { "type": "integer", "minimum": 1 },
+        "voice": {
+          "type": ["object", "null"],
+          "additionalProperties": true,
+          "properties": {
+            "speaker": { "type": "string" },
+            "voice": { "type": "string" },
+            "voice_model": { "type": "string" },
+            "text": { "type": ["string", "null"] },
+            "voice_delay_sec": { "type": "number", "minimum": 0 }
+          }
+        },
+        "audio": {
+          "type": ["object", "null"],
+          "additionalProperties": true,
+          "properties": {
+            "voiceover": { "type": ["string", "null"] },
+            "sub_text": { "type": ["string", "null"] },
+            "sys_sub": { "type": ["string", "null"] },
+            "sub_layer": { "type": "string", "enum": ["bottom", "top", "dual"] },
+            "speaker": { "type": "string" },
+            "voice_model": { "type": "string" },
+            "voice_delay_sec": { "type": "number", "minimum": 0 },
+            "clause_id": { "type": "string" },
+            "shared_from": { "type": "string" },
+            "file": { "type": "string" },
+            "voice_duration": { "type": "number", "minimum": 0 }
+          }
+        },
+        "ingredients": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/ingredientItem" }
+        },
+        "reference_video": { "type": ["string", "null"] },
+        "previz": { "$ref": "#/$defs/previzSpec" }
+      }
+    }
+  }
+}

@@ -3,12 +3,66 @@ const os = require('os');
 const path = require('path');
 const { execFileSync } = require('child_process');
 
+/**
+ * Parse a single .env line supporting \r\n, # comments, optional `export ` prefix,
+ * and matching outer double or single quotes.
+ * @param {string} rawLine
+ * @returns {{ key: string, value: string } | null}
+ */
+function parseEnvLine(rawLine) {
+  if (typeof rawLine !== 'string') return null;
+  let line = rawLine.replace(/\r$/, '').trim();
+  if (!line || line.startsWith('#')) return null;
+
+  if (/^export\s+/.test(line)) {
+    line = line.replace(/^export\s+/, '').trim();
+  }
+
+  const m = line.match(/^([A-Z_][A-Z0-9_]*)\s*=\s*(.*)$/);
+  if (!m) return null;
+
+  const key = m[1];
+  let val = m[2].trim();
+
+  if (val.length >= 2 && val.startsWith('"')) {
+    // Find matching closing double quote (ignoring escaped \")
+    let endIdx = -1;
+    for (let i = 1; i < val.length; i++) {
+      if (val[i] === '"' && val[i - 1] !== '\\') {
+        endIdx = i;
+        break;
+      }
+    }
+    if (endIdx !== -1) {
+      const trailing = val.slice(endIdx + 1).trim();
+      if (trailing === '' || trailing.startsWith('#')) {
+        val = val.slice(1, endIdx).replace(/\\"/g, '"');
+      }
+    }
+  } else if (val.length >= 2 && val.startsWith("'")) {
+    const endIdx = val.indexOf("'", 1);
+    if (endIdx !== -1) {
+      const trailing = val.slice(endIdx + 1).trim();
+      if (trailing === '' || trailing.startsWith('#')) {
+        val = val.slice(1, endIdx);
+      }
+    }
+  } else {
+    // Strip unquoted inline comment preceded by whitespace (preserving # inside URLs/hex)
+    val = val.replace(/\s+#.*$/, '').trim();
+  }
+
+  return { key, value: val };
+}
+
 // Load .env from project root (gitignored — contains user-specific paths)
 const envPath = path.resolve(__dirname, '..', '.env');
 if (fs.existsSync(envPath)) {
-  fs.readFileSync(envPath, 'utf8').split('\n').forEach(line => {
-    const m = line.match(/^([A-Z_][A-Z0-9_]*)=(.*)$/);
-    if (m && !process.env[m[1]]) process.env[m[1]] = m[2].trim();
+  fs.readFileSync(envPath, 'utf8').split(/\r?\n/).forEach(line => {
+    const parsed = parseEnvLine(line);
+    if (parsed && !process.env[parsed.key]) {
+      process.env[parsed.key] = parsed.value;
+    }
   });
 }
 
@@ -510,6 +564,7 @@ module.exports = {
   getWinHost,
   getWslGuestIp,
   toWinPath,
+  parseEnvLine,
   sanitizeIdentifier,
   isPathContained
 };
