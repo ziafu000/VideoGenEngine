@@ -25,18 +25,23 @@ function parseEnvLine(rawLine) {
   let val = m[2].trim();
 
   if (val.length >= 2 && val.startsWith('"')) {
-    // Find matching closing double quote (ignoring escaped \")
     let endIdx = -1;
     for (let i = 1; i < val.length; i++) {
-      if (val[i] === '"' && val[i - 1] !== '\\') {
-        endIdx = i;
-        break;
+      if (val[i] === '"') {
+        let backslashes = 0;
+        for (let j = i - 1; j >= 1 && val[j] === '\\'; j--) {
+          backslashes++;
+        }
+        if (backslashes % 2 === 0) {
+          endIdx = i;
+          break;
+        }
       }
     }
     if (endIdx !== -1) {
       const trailing = val.slice(endIdx + 1).trim();
       if (trailing === '' || trailing.startsWith('#')) {
-        val = val.slice(1, endIdx).replace(/\\"/g, '"');
+        val = val.slice(1, endIdx).replace(/\\(["\\])/g, '$1');
       }
     }
   } else if (val.length >= 2 && val.startsWith("'")) {

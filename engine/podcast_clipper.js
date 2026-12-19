@@ -554,18 +554,32 @@ async function buildPodcastShorts(specPathOrObj, options = {}) {
   fs.mkdirSync(outDir, { recursive: true });
 
   const resolveSafeSpecOutput = (rawFilename, fallbackName) => {
-    const candidate = rawFilename ? String(rawFilename).trim() : fallbackName;
-    if (candidate.includes('\0') || /(?:^|[\\/])\.\.(?:$|[\\/])/.test(candidate) || candidate.includes('/') || candidate.includes('\\')) {
-      throw new Error(`Unsafe output filename rejected (must stay inside output directory): ${candidate}`);
+    const candidate = (rawFilename === undefined || rawFilename === null)
+      ? fallbackName
+      : String(rawFilename).trim();
+    if (
+      !candidate ||
+      candidate === '.' ||
+      candidate === '..' ||
+      candidate.includes('\0') ||
+      /(?:^|[\\/])\.\.(?:$|[\\/])/.test(candidate) ||
+      candidate.includes('/') ||
+      candidate.includes('\\')
+    ) {
+      throw new Error(`Unsafe output filename rejected (must stay inside output directory): ${rawFilename}`);
     }
     const resolved = path.resolve(outDir, candidate);
-    if (!config.isPathContained(outDir, resolved)) {
+    if (!config.isPathContained(outDir, resolved) || resolved === path.resolve(outDir)) {
       throw new Error(`Unsafe output path outside output directory: ${resolved}`);
     }
     return resolved;
   };
 
-  if (spec.project_id && typeof spec.project_id === 'string' && (spec.project_id.includes('..') || spec.project_id.includes('/') || spec.project_id.includes('\\') || spec.project_id.includes('\0'))) {
+  if (
+    spec.project_id &&
+    typeof spec.project_id === 'string' &&
+    (spec.project_id.trim() === '.' || spec.project_id.includes('..') || spec.project_id.includes('/') || spec.project_id.includes('\\') || spec.project_id.includes('\0'))
+  ) {
     throw new Error(`Unsafe project_id rejected: ${spec.project_id}`);
   }
   const base = config.sanitizeIdentifier(String(spec.project_id || 'clip'), 'clip');

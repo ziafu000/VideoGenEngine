@@ -41,44 +41,6 @@ const forma = require('./engine/forma');
 const facebook = require('./engine/facebook');
 const pipelineLoop = require('./engine/pipeline_loop');
 
-function parseProviderCliFlags(argList = []) {
-  let provider = null;
-  let model = null;
-  let imageModel = null;
-  const remaining = [];
-  const stripQ = (v) => String(v || '').replace(/^["']|["']$/g, '').trim();
-
-  for (let i = 0; i < argList.length; i++) {
-    const tok = argList[i];
-    if (tok.startsWith('--provider=')) {
-      provider = stripQ(tok.slice('--provider='.length));
-      continue;
-    }
-    if (tok === '--provider' && i + 1 < argList.length && !argList[i + 1].startsWith('--')) {
-      provider = stripQ(argList[++i]);
-      continue;
-    }
-    if (tok.startsWith('--model=')) {
-      model = stripQ(tok.slice('--model='.length));
-      continue;
-    }
-    if (tok === '--model' && i + 1 < argList.length && !argList[i + 1].startsWith('--')) {
-      model = stripQ(argList[++i]);
-      continue;
-    }
-    if (tok.startsWith('--image-model=')) {
-      imageModel = stripQ(tok.slice('--image-model='.length));
-      continue;
-    }
-    if (tok === '--image-model' && i + 1 < argList.length && !argList[i + 1].startsWith('--')) {
-      imageModel = stripQ(argList[++i]);
-      continue;
-    }
-    remaining.push(tok);
-  }
-  return { provider, model, imageModel, remaining };
-}
-
 /**
  * Validate CLI flags for a subcommand and reject any unrecognized options cleanly.
  * @param {string} cmdName
@@ -110,7 +72,12 @@ function parseAndValidateFlags(cmdName, argList = [], { boolFlags = [], valueFla
     if (eqIdx !== -1) {
       const flagName = tok.slice(0, eqIdx);
       if (valueSet.has(flagName)) {
-        values[flagName] = stripQ(tok.slice(eqIdx + 1));
+        const parsedVal = stripQ(tok.slice(eqIdx + 1));
+        if (!parsedVal) {
+          console.error(`[!] Missing value for flag "${flagName}" on "${cmdName}". Run "./videogen --help" for usage.`);
+          process.exit(1);
+        }
+        values[flagName] = parsedVal;
         continue;
       }
       console.error(`[!] Unknown flag for "${cmdName}": ${tok}. Run "./videogen --help" to see supported options.`);
@@ -118,11 +85,17 @@ function parseAndValidateFlags(cmdName, argList = [], { boolFlags = [], valueFla
     }
 
     if (valueSet.has(tok)) {
-      if (i + 1 >= argList.length || argList[i + 1].startsWith('--')) {
+      const nextTok = argList[i + 1];
+      if (i + 1 >= argList.length || nextTok.startsWith('--') || /^-[a-zA-Z]/.test(nextTok)) {
         console.error(`[!] Missing value for flag "${tok}" on "${cmdName}". Run "./videogen --help" for usage.`);
         process.exit(1);
       }
-      values[tok] = stripQ(argList[++i]);
+      const parsedVal = stripQ(argList[++i]);
+      if (!parsedVal) {
+        console.error(`[!] Missing value for flag "${tok}" on "${cmdName}". Run "./videogen --help" for usage.`);
+        process.exit(1);
+      }
+      values[tok] = parsedVal;
       continue;
     }
 
@@ -306,7 +279,8 @@ async function main() {
   try {
     switch (command) {
       case 'bridge': {
-        const sub = args[1];
+        const parsed = parseAndValidateFlags('bridge', args.slice(1));
+        const sub = parsed.positional[0];
         if (sub === 'status') {
           await bridge.status();
         } else {
@@ -317,6 +291,7 @@ async function main() {
 
       case 'doctor':
       case 'check': {
+        parseAndValidateFlags(command, args.slice(1));
         const doctor = require('./engine/doctor');
         const ok = await doctor.runDoctor();
         if (!ok) process.exit(1);
@@ -324,6 +299,7 @@ async function main() {
       }
 
       case 'providers': {
+        parseAndValidateFlags('providers', args.slice(1));
         const registered = providers.listProviders();
         const health = await providers.healthCheck();
         const defaults = {
@@ -401,18 +377,24 @@ async function main() {
 
       case 'character':
       case 'characters': {
-        const parsedFlags = parseProviderCliFlags(args.slice(1));
-        const sbArg = parsedFlags.remaining.find(a => !a.startsWith('--'));
+        const parsed = parseAndValidateFlags(command, args.slice(1), {
+          boolFlags: ['--force'],
+          valueFlags: ['--provider', '--model', '--image-model']
+        });
+        const sbArg = parsed.positional[0];
         if (!sbArg) {
           console.error('[!] Please provide a storyboard path: ./videogen character <storyboard.json> [--force] [--provider=<name>] [--image-model=<id>]');
           process.exit(1);
         }
         const { data: sb } = loadStoryboard(sbArg);
-        const force = args.includes('--force');
+        const force = parsed.flags.has('--force');
+        const provider = parsed.values['--provider'] || null;
+        const model = parsed.values['--model'] || null;
+        const imageModel = parsed.values['--image-model'] || null;
         const charTarget = providers.resolveGenerationTarget({}, sb, {
-          provider: parsedFlags.provider,
-          model: parsedFlags.model,
-          imageModel: parsedFlags.imageModel,
+          provider,
+          model,
+          imageModel,
           modality: 'image'
         });
         const charProvider = providers.getProvider(charTarget.provider);
@@ -421,34 +403,32 @@ async function main() {
         }
         await providers.createCharacterAssets(sb, {
           force,
-          provider: parsedFlags.provider,
-          model: parsedFlags.model,
-          imageModel: parsedFlags.imageModel
+          provider,
+          model,
+          imageModel
         });
         break;
       }
 
       case 'asset3d': {
-        const inputArg = args[1];
-        if (!inputArg || inputArg.startsWith('--')) {
+        const parsed = parseAndValidateFlags('asset3d', args.slice(1), {
+          boolFlags: ['--preview', '--force'],
+          valueFlags: ['--out', '--preview', '--view', '--size', '--unit', '--name']
+        });
+        const inputArg = parsed.positional[0];
+        if (!inputArg) {
           console.error('[!] Please provide a .pipe/.forma file or inline Forma-Pipe expression:');
           console.error('    ./videogen asset3d <spec.pipe | "pipe expression"> [--out=assets/3d/model.glb] [--preview] [--view=quad] [--force]');
           process.exit(1);
         }
 
-        const getOpt = (prefix) => {
-          const hit = args.find(a => a.startsWith(`--${prefix}=`));
-          return hit ? hit.slice(prefix.length + 3).replace(/^["']|["']$/g, '') : null;
-        };
-
-        const outOpt = getOpt('out');
-        const previewEq = getOpt('preview');
-        const previewFlag = previewEq || args.includes('--preview');
-        const viewOpt = getOpt('view') || 'quad';
-        const sizeOpt = getOpt('size') ? parseInt(getOpt('size'), 10) : 512;
-        const unitOpt = getOpt('unit') || 'm';
-        const nameOpt = getOpt('name') || undefined;
-        const force = args.includes('--force');
+        const outOpt = parsed.values['--out'] || null;
+        const previewFlag = parsed.values['--preview'] || parsed.flags.has('--preview');
+        const viewOpt = parsed.values['--view'] || 'quad';
+        const sizeOpt = parsed.values['--size'] ? parseInt(parsed.values['--size'], 10) : 512;
+        const unitOpt = parsed.values['--unit'] || 'm';
+        const nameOpt = parsed.values['--name'] || undefined;
+        const force = parsed.flags.has('--force');
 
         const isFile = fs.existsSync(inputArg) && fs.statSync(inputArg).isFile();
         const result = forma.generateAssetFromPipe({
@@ -478,80 +458,37 @@ async function main() {
       }
 
       case 'previz': {
-        const sbArg = args[1];
-        if (!sbArg || sbArg.startsWith('--')) {
+        const parsed = parseAndValidateFlags('previz', args.slice(1), {
+          boolFlags: ['--force', '--gpu', '--denoise', '--no-denoise', '--resume'],
+          valueFlags: ['--style', '--fps', '--device', '--still', '--frames']
+        });
+        const sbArg = parsed.positional[0];
+        if (!sbArg) {
           console.error('[!] Please provide a storyboard path:');
           console.error('    ./videogen previz <storyboard.json> [shot_01 ...] [--style=clay|lit|wireframe|lookdev] [--fps=24] [--gpu|--device=auto|cuda|optix|cpu] [--denoise|--no-denoise] [--still=<N>] [--frames=<start:end>] [--resume] [--force]');
           process.exit(1);
         }
 
-        let style = null;
+        const style = parsed.values['--style'] || null;
         let fps = null;
-        let device = undefined;
-        let gpu = undefined;
-        let denoise = undefined;
-        let still = undefined;
-        let frames = undefined;
-        let resume = undefined;
-        let force = false;
-        const targetShots = [];
-
-        const stripQuotes = (v) => String(v || '').replace(/^["']|["']$/g, '');
-        const rest = args.slice(2);
-        for (let i = 0; i < rest.length; i++) {
-          const tok = rest[i];
-          const takeVal = (prefix) => {
-            if (tok === prefix || tok.startsWith(`${prefix}=`)) {
-              let rawVal;
-              if (tok.startsWith(`${prefix}=`)) {
-                rawVal = tok.slice(prefix.length + 1);
-              } else {
-                if (i + 1 >= rest.length) {
-                  console.error(`[!] Missing value for flag ${prefix}`);
-                  process.exit(1);
-                }
-                rawVal = rest[++i];
-              }
-              const val = stripQuotes(rawVal).trim();
-              if (!val || val.startsWith('--')) {
-                console.error(`[!] Invalid value for flag ${prefix}: "${rawVal}"`);
-                process.exit(1);
-              }
-              return val;
-            }
-            return null;
-          };
-
-          if (tok === '--force') { force = true; continue; }
-          if (tok === '--gpu') { gpu = true; continue; }
-          if (tok === '--denoise') { denoise = true; continue; }
-          if (tok === '--no-denoise') { denoise = false; continue; }
-          if (tok === '--resume') { resume = true; continue; }
-
-          const vStyle = takeVal('--style');
-          if (vStyle !== null) { style = vStyle; continue; }
-          const vFps = takeVal('--fps');
-          if (vFps !== null) {
-            if (!/^\d+$/.test(vFps) || parseInt(vFps, 10) < 1) {
-              console.error(`[!] Invalid value for flag --fps: "${vFps}"`);
-              process.exit(1);
-            }
-            fps = parseInt(vFps, 10);
-            continue;
-          }
-          const vDevice = takeVal('--device');
-          if (vDevice !== null) { device = vDevice; continue; }
-          const vStill = takeVal('--still');
-          if (vStill !== null) { still = vStill; continue; }
-          const vFrames = takeVal('--frames');
-          if (vFrames !== null) { frames = vFrames; continue; }
-
-          if (tok.startsWith('--')) {
-            console.error(`[!] Unknown flag for "previz": ${tok}. Run "./videogen --help" to see supported options.`);
+        if (parsed.values['--fps'] !== undefined) {
+          const vFps = parsed.values['--fps'];
+          if (!/^\d+$/.test(vFps) || parseInt(vFps, 10) < 1) {
+            console.error(`[!] Invalid value for flag --fps: "${vFps}"`);
             process.exit(1);
           }
-          targetShots.push(tok);
+          fps = parseInt(vFps, 10);
         }
+        const device = parsed.values['--device'];
+        const gpu = parsed.flags.has('--gpu') ? true : undefined;
+        const denoise = parsed.flags.has('--no-denoise')
+          ? false
+          : (parsed.flags.has('--denoise') ? true : undefined);
+        const still = parsed.values['--still'];
+        const frames = parsed.values['--frames'];
+        const resume = parsed.flags.has('--resume') ? true : undefined;
+        const force = parsed.flags.has('--force');
+        const targetShots = parsed.positional.slice(1);
 
         const { path: sbPath, data: sb } = loadStoryboard(sbArg);
         await previz.renderPrevizStoryboard(sb, {
@@ -647,7 +584,8 @@ async function main() {
       }
 
       case 'subs': {
-        const sbArg = args[1];
+        const parsed = parseAndValidateFlags('subs', args.slice(1));
+        const sbArg = parsed.positional[0];
         if (!sbArg) {
           console.error('[!] Please provide a storyboard path: ./videogen subs <storyboard.json>');
           process.exit(1);
@@ -733,9 +671,12 @@ async function main() {
       }
 
       case 'verify': {
-        const target = args[1];
+        const parsed = parseAndValidateFlags('verify', args.slice(1), {
+          boolFlags: ['--shots']
+        });
+        const target = parsed.positional[0];
 
-        if (target === '--shots' || target === 'shots') {
+        if (parsed.flags.has('--shots') || target === 'shots') {
           console.log(`[-] Running QA verification on rendered clips in renders/...`);
           const results = compositor.verifyRenderedShots();
           let passCount = 0;
@@ -770,7 +711,9 @@ async function main() {
           }
         }
 
-        const timestamps = args.slice(2).length > 0 ? args.slice(2) : ['00:00:05', '00:01:00', '00:02:00', '00:03:00', '00:04:00'];
+        const timestamps = parsed.positional.slice(1).length > 0
+          ? parsed.positional.slice(1)
+          : ['00:00:05', '00:01:00', '00:02:00', '00:03:00', '00:04:00'];
         const verifyDir = path.join(config.RENDERS_DIR, 'verification_frames');
         console.log(`[-] Extracting ${timestamps.length} verification keyframes from: ${videoPath}`);
         const frames = compositor.extractVerificationFrames(videoPath, timestamps, verifyDir);
@@ -781,14 +724,15 @@ async function main() {
       }
 
       case 'shorts': {
-        const sbArg = args[1];
+        const parsed = parseAndValidateFlags('shorts', args.slice(1));
+        const sbArg = parsed.positional[0];
         if (!sbArg) {
           console.error('[!] Please provide a storyboard path: ./videogen shorts <storyboard.json> [master_video_path]');
           process.exit(1);
         }
         const { data: sb } = loadStoryboard(sbArg);
 
-        let masterVideo = args[2];
+        let masterVideo = parsed.positional[1];
         if (!masterVideo) {
           // Find latest master in output/ or DEST_FINAL
           const outFiles = fs.existsSync(config.OUTPUT_DIR)
@@ -817,28 +761,22 @@ async function main() {
 
       case 'podcast-short':
       case 'podcast': {
-        const specArg = args[1];
+        const parsed = parseAndValidateFlags(command, args.slice(1), {
+          valueFlags: ['--style', '--mode', '--voice', '--out', '--out-dir', '--work-dir']
+        });
+        const specArg = parsed.positional[0];
         if (!specArg) {
           console.error('[!] Please provide a clip_spec.json file: ./videogen podcast-short <clip_spec.json> [--style=both|clean|motion] [--voice=original|dub] [--out-dir=...]');
           process.exit(1);
         }
-        const getFlag = (name) => {
-          const eq = args.find(a => a.startsWith(`--${name}=`));
-          if (eq) return eq.slice(name.length + 3).replace(/^["']|["']$/g, '');
-          const idx = args.findIndex(a => a === `--${name}`);
-          if (idx !== -1 && args[idx + 1] && !args[idx + 1].startsWith('--')) {
-            return args[idx + 1].replace(/^["']|["']$/g, '');
-          }
-          return null;
-        };
-        const style = getFlag('style') || getFlag('mode') || null;
+        const style = parsed.values['--style'] || parsed.values['--mode'] || null;
         const podcastClipper = require('./engine/podcast_clipper');
         const res = await podcastClipper.buildPodcastShorts(specArg, {
           style,
-          voice: getFlag('voice'),
-          out: getFlag('out'),
-          outDir: getFlag('out-dir'),
-          workDir: getFlag('work-dir')
+          voice: parsed.values['--voice'] || null,
+          out: parsed.values['--out'] || null,
+          outDir: parsed.values['--out-dir'] || null,
+          workDir: parsed.values['--work-dir'] || null
         });
         if (res.clean) console.log(`[✓] Clean 9:16 clip: ${res.clean}`);
         if (res.motion) console.log(`[✓] Motion 9:16 clip: ${res.motion}`);
@@ -846,20 +784,17 @@ async function main() {
       }
 
       case 'tiktok': {
-        const targetArg = args[1];
+        const parsed = parseAndValidateFlags('tiktok', args.slice(1), {
+          valueFlags: ['--schedule', '-s']
+        });
+        const targetArg = parsed.positional[0];
         if (!targetArg) {
           console.error('[!] Please provide a video or storyboard path: ./videogen tiktok <storyboard.json | video.mp4> [thumbnail.jpg] ["caption"] [--schedule "DD/MM/YYYY HH:mm"]');
           process.exit(1);
         }
         await bridge.ensureBridge({ tabs: [] });
 
-        let scheduleArg = null;
-        const schedIdx = args.findIndex(a => a === '--schedule' || a === '-s');
-        if (schedIdx !== -1 && args[schedIdx + 1]) {
-          scheduleArg = args[schedIdx + 1];
-          args.splice(schedIdx, 2);
-        }
-
+        let scheduleArg = parsed.values['--schedule'] || parsed.values['-s'] || null;
         let videoArg = targetArg;
         let storyboardPath = null;
         let autoCaption = null;
@@ -875,8 +810,10 @@ async function main() {
           scheduleArg = scheduleArg || sb.tiktok?.schedule || sb.schedule || null;
         }
 
-        const thumbArg = args[2] && (args[2].endsWith('.jpg') || args[2].endsWith('.png') || args[2].endsWith('.jpeg')) ? args[2] : null;
-        const captionArg = thumbArg ? args.slice(3).join(' ') : (args.length > 2 ? args.slice(2).join(' ') : autoCaption);
+        const secondPos = parsed.positional[1];
+        const thumbArg = secondPos && (secondPos.endsWith('.jpg') || secondPos.endsWith('.png') || secondPos.endsWith('.jpeg')) ? secondPos : null;
+        const explicitCaption = thumbArg ? parsed.positional.slice(2).join(' ') : parsed.positional.slice(1).join(' ');
+        const captionArg = explicitCaption || autoCaption;
 
         await tiktok.uploadSingleShortToTikTok({
           videoPath: videoArg,
@@ -890,11 +827,13 @@ async function main() {
 
       case 'thumb':
       case 'thumbnail': {
-        const parsedFlags = parseProviderCliFlags(args.slice(1));
-        const isVertical = args.includes('--vertical') || args.includes('-v') || args.includes('--shorts') || args.includes('9:16');
-        const countFlag = args.find(a => a.startsWith('--count='));
-        const count = countFlag ? Math.max(1, parseInt(countFlag.split('=')[1], 10) || 4) : 4;
-        const filteredArgs = parsedFlags.remaining.filter(a => !['--vertical', '-v', '--shorts', '9:16'].includes(a) && !a.startsWith('--count='));
+        const parsed = parseAndValidateFlags(command, args.slice(1), {
+          boolFlags: ['--vertical', '-v', '--shorts'],
+          valueFlags: ['--count', '--provider', '--model', '--image-model']
+        });
+        const isVertical = parsed.flags.has('--vertical') || parsed.flags.has('-v') || parsed.flags.has('--shorts') || parsed.positional.includes('9:16');
+        const count = parsed.values['--count'] ? Math.max(1, parseInt(parsed.values['--count'], 10) || 4) : 4;
+        const filteredArgs = parsed.positional.filter(a => a !== '9:16');
         const target = filteredArgs[0];
         if (!target) {
           console.error('[!] Please provide a storyboard path or prompt:');
@@ -915,10 +854,13 @@ async function main() {
           customPrompt = filteredArgs.join(' ');
         }
 
+        const provider = parsed.values['--provider'] || null;
+        const model = parsed.values['--model'] || null;
+        const imageModel = parsed.values['--image-model'] || null;
         const thumbTarget = providers.resolveGenerationTarget({}, sb || {}, {
-          provider: parsedFlags.provider,
-          model: parsedFlags.model,
-          imageModel: parsedFlags.imageModel,
+          provider,
+          model,
+          imageModel,
           modality: 'image'
         });
         const thumbProvider = providers.getProvider(thumbTarget.provider);
@@ -932,16 +874,17 @@ async function main() {
           prompt: customPrompt,
           isVertical,
           count,
-          provider: parsedFlags.provider,
-          model: parsedFlags.model,
-          imageModel: parsedFlags.imageModel
+          provider,
+          model,
+          imageModel
         });
         break;
       }
 
       case 'archive': {
-        const sbArg = args[1];
-        if (!sbArg || sbArg.startsWith('--')) {
+        const parsed = parseAndValidateFlags('archive', args.slice(1));
+        const sbArg = parsed.positional[0];
+        if (!sbArg) {
           console.error('[!] Please provide a storyboard path: ./videogen archive <storyboard.json>');
           process.exit(1);
         }
@@ -1003,20 +946,13 @@ async function main() {
       }
 
       case 'facebook': {
-        const isDraft = args.includes('--draft');
-        const schedIdx = args.indexOf('--schedule');
-        let scheduleVal = null;
-        if (schedIdx !== -1 && args[schedIdx + 1] && !args[schedIdx + 1].startsWith('--')) {
-          scheduleVal = args[schedIdx + 1];
-        }
-
-        const nonFlagArgs = args.filter((a, idx) => {
-          if (a === '--draft') return false;
-          if (a === '--schedule') return false;
-          if (schedIdx !== -1 && idx === schedIdx + 1) return false;
-          return true;
+        const parsed = parseAndValidateFlags('facebook', args.slice(1), {
+          boolFlags: ['--draft'],
+          valueFlags: ['--schedule']
         });
-        const sbArg = nonFlagArgs[1];
+        const isDraft = parsed.flags.has('--draft');
+        const scheduleVal = parsed.values['--schedule'] || null;
+        const sbArg = parsed.positional[0];
 
         if (!sbArg) {
           console.error('[!] Please provide a storyboard path or "status": ./videogen facebook <storyboard.json | status> [video_file] [--draft] [--schedule "DD/MM/YYYY HH:mm"]');
@@ -1031,7 +967,7 @@ async function main() {
         await bridge.ensureBridge({ tabs: [] });
 
         const { data: sb } = loadStoryboard(sbArg);
-        const explicitVideo = nonFlagArgs[2] || null;
+        const explicitVideo = parsed.positional[1] || null;
 
         let videoToUpload = explicitVideo;
         if (videoToUpload && !fs.existsSync(videoToUpload)) {

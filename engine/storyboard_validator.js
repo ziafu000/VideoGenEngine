@@ -19,8 +19,11 @@ const ALLOWED_PACING = Object.freeze(['motion_video', 'static_cuts', 'hard_cuts'
 const ALLOWED_FLOW_MODES = Object.freeze(['text', 'ingredients', 'frames']);
 const ALLOWED_INGREDIENT_TYPES = Object.freeze(['character', 'video', 'image']);
 const ALLOWED_PREVIZ_STYLES = Object.freeze(['clay', 'lit', 'wireframe', 'lookdev']);
+const ALLOWED_PREVIZ_ENVIRONMENTS = Object.freeze(['default', 'studio_light', 'dark_lookdev', 'grid']);
 const ALLOWED_PREVIZ_DEVICES = Object.freeze(['auto', 'cuda', 'optix', 'cpu']);
 const ALLOWED_MOTION_EFFECTS = Object.freeze(['zoom_in', 'zoom_out', 'pan_left', 'pan_right']);
+const ALLOWED_CLOSING_CARD_POSITIONS = Object.freeze(['center', 'bottom']);
+const ALLOWED_SUBTITLE_LAYERS = Object.freeze(['bottom', 'top', 'dual']);
 
 const PLACEHOLDER_REGEX = /\$\{[^}]+\}/;
 const PATH_TRAVERSAL_SEGMENT_REGEX = /(?:^|[\\/])\.\.(?:$|[\\/])/;
@@ -96,8 +99,7 @@ function validateStoryboard(sb, options = {}) {
       pushErr(jsonPath, 'must be a non-empty string');
       return;
     }
-    if (allowPlaceholders && isPlaceholder(val)) return;
-    if (IDENTIFIER_UNSAFE_REGEX.test(val)) {
+    if (val.trim() === '.' || IDENTIFIER_UNSAFE_REGEX.test(val)) {
       pushErr(jsonPath, `contains unsafe path traversal or separator ("${val}")`);
     }
   }
@@ -108,7 +110,6 @@ function validateStoryboard(sb, options = {}) {
       pushErr(jsonPath, 'must be a string path');
       return;
     }
-    if (allowPlaceholders && isPlaceholder(val)) return;
     if (PATH_TRAVERSAL_SEGMENT_REGEX.test(val)) {
       pushErr(jsonPath, `contains unsafe path traversal ("${val}")`);
     }
@@ -155,7 +156,7 @@ function validateStoryboard(sb, options = {}) {
     }
   }
 
-  function checkString(val, jsonPath, { allowNull = true } = {}) {
+  function checkString(val, jsonPath, { allowNull = true, nonEmpty = false } = {}) {
     if (val === undefined) return;
     if (val === null) {
       if (!allowNull) pushErr(jsonPath, 'must be a string (got null)');
@@ -163,6 +164,33 @@ function validateStoryboard(sb, options = {}) {
     }
     if (typeof val !== 'string') {
       pushErr(jsonPath, `must be a string (got ${typeof val})`);
+      return;
+    }
+    if (nonEmpty && val.trim().length === 0) {
+      pushErr(jsonPath, 'must be a non-empty string');
+    }
+  }
+
+  function checkOutputResolution(resObj, jsonPath) {
+    if (resObj === undefined || resObj === null) return;
+    if (!isPlainObject(resObj)) {
+      pushErr(jsonPath, 'must be an object');
+      return;
+    }
+    if (resObj.width === undefined || resObj.width === null) {
+      pushErr(`${jsonPath}.width`, 'required integer >= 64');
+    } else {
+      checkNumberRange(resObj.width, `${jsonPath}.width`, { min: 64, integer: true });
+    }
+    if (resObj.height === undefined || resObj.height === null) {
+      pushErr(`${jsonPath}.height`, 'required integer >= 64');
+    } else {
+      checkNumberRange(resObj.height, `${jsonPath}.height`, { min: 64, integer: true });
+    }
+    for (const k of Object.keys(resObj)) {
+      if (k !== 'width' && k !== 'height') {
+        pushErr(`${jsonPath}.${k}`, 'additionalProperties not allowed');
+      }
     }
   }
 
@@ -173,13 +201,19 @@ function validateStoryboard(sb, options = {}) {
       return;
     }
     checkEnum(previzObj.style, ALLOWED_PREVIZ_STYLES, `${jsonPath}.style`, true);
+    checkEnum(previzObj.environment, ALLOWED_PREVIZ_ENVIRONMENTS, `${jsonPath}.environment`, true);
     checkEnum(previzObj.device, ALLOWED_PREVIZ_DEVICES, `${jsonPath}.device`, true);
     checkNumberRange(previzObj.fps, `${jsonPath}.fps`, { min: 0, max: 240, exclusiveMin: true });
     checkNumberRange(previzObj.duration_seconds, `${jsonPath}.duration_seconds`, { min: 0, exclusiveMin: true });
     checkNumberRange(previzObj.samples, `${jsonPath}.samples`, { min: 1, integer: true });
     checkNumberRange(previzObj.width, `${jsonPath}.width`, { min: 64, integer: true });
     checkNumberRange(previzObj.height, `${jsonPath}.height`, { min: 64, integer: true });
+    checkNumberRange(previzObj.seed, `${jsonPath}.seed`, { integer: true });
+    checkNumberRange(previzObj.timeout_ms, `${jsonPath}.timeout_ms`, { min: 1000, integer: true });
     checkBoolean(previzObj.denoise, `${jsonPath}.denoise`);
+    checkBoolean(previzObj.resume, `${jsonPath}.resume`);
+    checkBoolean(previzObj.export_keyframes, `${jsonPath}.export_keyframes`);
+    checkBoolean(previzObj.export_depth, `${jsonPath}.export_depth`);
     if (previzObj.backdrop_color !== undefined && previzObj.backdrop_color !== null) {
       if (typeof previzObj.backdrop_color !== 'string') {
         pushErr(`${jsonPath}.backdrop_color`, 'must be a #RRGGBB hex string');
@@ -187,8 +221,21 @@ function validateStoryboard(sb, options = {}) {
         pushErr(`${jsonPath}.backdrop_color`, `invalid hex color "${previzObj.backdrop_color}" (expected #RRGGBB)`);
       }
     }
-    if (previzObj.assets !== undefined && !Array.isArray(previzObj.assets)) {
-      pushErr(`${jsonPath}.assets`, 'must be an array');
+    if (previzObj.assets !== undefined) {
+      if (!Array.isArray(previzObj.assets)) {
+        pushErr(`${jsonPath}.assets`, 'must be an array');
+      } else {
+        for (let i = 0; i < previzObj.assets.length; i++) {
+          const asset = previzObj.assets[i];
+          const aPath = `${jsonPath}.assets[${i}]`;
+          if (!isPlainObject(asset)) {
+            pushErr(aPath, 'must be an object');
+            continue;
+          }
+          checkFilePath(asset.path, `${aPath}.path`);
+          checkFilePath(asset.forma_file, `${aPath}.forma_file`);
+        }
+      }
     }
   }
 
@@ -239,8 +286,7 @@ function validateStoryboard(sb, options = {}) {
   checkFilePath(sb.audio_master, '$.audio_master');
 
   if (isPlainObject(sb.output_resolution)) {
-    checkNumberRange(sb.output_resolution.width, '$.output_resolution.width', { min: 64, integer: true });
-    checkNumberRange(sb.output_resolution.height, '$.output_resolution.height', { min: 64, integer: true });
+    checkOutputResolution(sb.output_resolution, '$.output_resolution');
   }
 
   // 4. Section validations
@@ -257,14 +303,7 @@ function validateStoryboard(sb, options = {}) {
     checkEnum(sb.geometry.aspect_ratio, ALLOWED_ASPECT_RATIOS, '$.geometry.aspect_ratio');
     checkEnum(sb.geometry.resolution, ALLOWED_RESOLUTIONS, '$.geometry.resolution', true);
     checkNumberRange(sb.geometry.fps, '$.geometry.fps', { min: 0, max: 240, exclusiveMin: true });
-    if (sb.geometry.output_resolution !== undefined && sb.geometry.output_resolution !== null) {
-      if (!isPlainObject(sb.geometry.output_resolution)) {
-        pushErr('$.geometry.output_resolution', 'must be an object');
-      } else {
-        checkNumberRange(sb.geometry.output_resolution.width, '$.geometry.output_resolution.width', { min: 64, integer: true });
-        checkNumberRange(sb.geometry.output_resolution.height, '$.geometry.output_resolution.height', { min: 64, integer: true });
-      }
-    }
+    checkOutputResolution(sb.geometry.output_resolution, '$.geometry.output_resolution');
   }
 
   if (isPlainObject(sb.timeline)) {
@@ -300,11 +339,11 @@ function validateStoryboard(sb, options = {}) {
         pushErr(pPath, 'must be an object');
         continue;
       }
-      checkString(prof.voice, `${pPath}.voice`, { allowNull: false });
-      checkString(prof.voiceName, `${pPath}.voiceName`, { allowNull: false });
-      checkString(prof.voice_name, `${pPath}.voice_name`, { allowNull: false });
-      checkString(prof.searchKey, `${pPath}.searchKey`, { allowNull: false });
-      checkString(prof.search_key, `${pPath}.search_key`, { allowNull: false });
+      checkString(prof.voice, `${pPath}.voice`, { allowNull: false, nonEmpty: true });
+      checkString(prof.voiceName, `${pPath}.voiceName`, { allowNull: false, nonEmpty: true });
+      checkString(prof.voice_name, `${pPath}.voice_name`, { allowNull: false, nonEmpty: true });
+      checkString(prof.searchKey, `${pPath}.searchKey`, { allowNull: false, nonEmpty: true });
+      checkString(prof.search_key, `${pPath}.search_key`, { allowNull: false, nonEmpty: true });
       checkNumberRange(prof.speed, `${pPath}.speed`, { min: 0, max: 4, exclusiveMin: true });
       checkNumberRange(prof.stability, `${pPath}.stability`, { min: 0, max: 100 });
       checkNumberRange(prof.similarity, `${pPath}.similarity`, { min: 0, max: 100 });
@@ -315,6 +354,10 @@ function validateStoryboard(sb, options = {}) {
   if (isPlainObject(sb.subtitles)) {
     checkBoolean(sb.subtitles.enabled, '$.subtitles.enabled');
     checkBoolean(sb.subtitles.hardsub, '$.subtitles.hardsub');
+    checkNumberRange(sb.subtitles.dialogueFontSize, '$.subtitles.dialogueFontSize', { min: 0, exclusiveMin: true });
+    checkNumberRange(sb.subtitles.protocolFontSize, '$.subtitles.protocolFontSize', { min: 0, exclusiveMin: true });
+    checkNumberRange(sb.subtitles.dialogueMarginV, '$.subtitles.dialogueMarginV', { min: 0 });
+    checkNumberRange(sb.subtitles.protocolMarginV, '$.subtitles.protocolMarginV', { min: 0 });
   }
 
   if (isPlainObject(sb.audio_mix)) {
@@ -360,19 +403,31 @@ function validateStoryboard(sb, options = {}) {
   }
 
   if (isPlainObject(sb.title_card)) {
+    checkFilePath(sb.title_card.font_path, '$.title_card.font_path');
+    checkFilePath(sb.title_card.subtitle_font_path, '$.title_card.subtitle_font_path');
     checkFilePath(sb.title_card.logo_path, '$.title_card.logo_path');
     checkFilePath(sb.title_card.logoPath, '$.title_card.logoPath');
     checkNumberRange(sb.title_card.start, '$.title_card.start', { min: 0 });
     checkNumberRange(sb.title_card.end, '$.title_card.end', { min: 0, exclusiveMin: true });
     checkNumberRange(sb.title_card.fade, '$.title_card.fade', { min: 0 });
+    checkNumberRange(sb.title_card.font_size, '$.title_card.font_size', { min: 0, exclusiveMin: true });
+    checkNumberRange(sb.title_card.subtitle_font_size, '$.title_card.subtitle_font_size', { min: 0, exclusiveMin: true });
+    checkNumberRange(sb.title_card.logo_height, '$.title_card.logo_height', { min: 0, exclusiveMin: true });
+    checkNumberRange(sb.title_card.logo_gap, '$.title_card.logo_gap', { min: 0 });
+    checkBoolean(sb.title_card.scrim, '$.title_card.scrim');
     checkNumberRange(sb.title_card.scrim_opacity, '$.title_card.scrim_opacity', { min: 0, max: 1 });
   }
 
   if (isPlainObject(sb.closing_card)) {
+    checkFilePath(sb.closing_card.font_path, '$.closing_card.font_path');
     checkNumberRange(sb.closing_card.start, '$.closing_card.start', { min: 0 });
     checkNumberRange(sb.closing_card.end, '$.closing_card.end', { min: 0, exclusiveMin: true });
     checkNumberRange(sb.closing_card.duration, '$.closing_card.duration', { min: 0, exclusiveMin: true });
     checkNumberRange(sb.closing_card.fade, '$.closing_card.fade', { min: 0 });
+    checkNumberRange(sb.closing_card.font_size, '$.closing_card.font_size', { min: 0, exclusiveMin: true });
+    checkEnum(sb.closing_card.position, ALLOWED_CLOSING_CARD_POSITIONS, '$.closing_card.position', true);
+    checkBoolean(sb.closing_card.box, '$.closing_card.box');
+    checkNumberRange(sb.closing_card.max_chars_per_line, '$.closing_card.max_chars_per_line', { min: 8, integer: true });
   }
 
   if (isPlainObject(sb.youtube)) {
@@ -433,7 +488,11 @@ function validateStoryboard(sb, options = {}) {
       checkString(shot.text, `${sPath}.text`);
       checkString(shot.subtitles, `${sPath}.subtitles`);
       checkString(shot.vietnamese_subtitles, `${sPath}.vietnamese_subtitles`);
+      checkEnum(shot.subtitle_layer, ALLOWED_SUBTITLE_LAYERS, `${sPath}.subtitle_layer`, true);
       checkEnum(shot.motion_effect, ALLOWED_MOTION_EFFECTS, `${sPath}.motion_effect`, true);
+      checkIdentifier(shot.clause_id, `${sPath}.clause_id`);
+      checkBoolean(shot.is_clause_start, `${sPath}.is_clause_start`);
+      checkNumberRange(shot.sub_cut_index, `${sPath}.sub_cut_index`, { min: 1, integer: true });
 
       checkFilePath(shot.image, `${sPath}.image`);
       checkFilePath(shot.reference_video, `${sPath}.reference_video`);
@@ -454,7 +513,12 @@ function validateStoryboard(sb, options = {}) {
         } else {
           checkString(shot.audio.voiceover, `${sPath}.audio.voiceover`);
           checkString(shot.audio.sub_text, `${sPath}.audio.sub_text`);
+          checkEnum(shot.audio.sub_layer, ALLOWED_SUBTITLE_LAYERS, `${sPath}.audio.sub_layer`, true);
+          checkIdentifier(shot.audio.clause_id, `${sPath}.audio.clause_id`);
+          checkIdentifier(shot.audio.shared_from, `${sPath}.audio.shared_from`);
+          checkFilePath(shot.audio.file, `${sPath}.audio.file`);
           checkNumberRange(shot.audio.voice_delay_sec, `${sPath}.audio.voice_delay_sec`, { min: 0 });
+          checkNumberRange(shot.audio.voice_duration, `${sPath}.audio.voice_duration`, { min: 0 });
         }
       }
 
@@ -482,7 +546,7 @@ function validateStoryboard(sb, options = {}) {
             } else if (isPlainObject(ing)) {
               checkEnum(ing.type, ALLOWED_INGREDIENT_TYPES, `${iPath}.type`, true);
               checkFilePath(ing.path, `${iPath}.path`);
-              checkString(ing.name, `${iPath}.name`, { allowNull: false });
+              checkString(ing.name, `${iPath}.name`, { allowNull: false, nonEmpty: true });
             } else {
               pushErr(iPath, 'must be a string or an ingredient object');
             }

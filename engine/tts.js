@@ -612,11 +612,17 @@ function getShotVoiceoverText(s, index, shots, allowNonAsciiFallback = true) {
 
 function resolveElevenLabsProfile(rawProf = {}) {
   const safeProf = (rawProf && typeof rawProf === 'object') ? rawProf : {};
-  const explicitName = safeProf.voiceName || safeProf.voice_name || safeProf.voice || '';
-  const voiceName = explicitName ? String(explicitName).trim() : 'Brian - Relatable Everyman';
-  const explicitKey = safeProf.searchKey || safeProf.search_key || '';
-  const derivedKey = explicitName ? String(explicitName).split(/\s*[-–—]\s*/)[0].trim() : '';
-  const searchKey = explicitKey ? String(explicitKey).trim() : (derivedKey || 'Brian');
+  const pickNonEmpty = (...candidates) => {
+    for (const c of candidates) {
+      if (typeof c === 'string' && c.trim().length > 0) return c.trim();
+    }
+    return '';
+  };
+  const explicitName = pickNonEmpty(safeProf.voiceName, safeProf.voice_name, safeProf.voice);
+  const voiceName = explicitName || 'Brian - Relatable Everyman';
+  const explicitKey = pickNonEmpty(safeProf.searchKey, safeProf.search_key);
+  const derivedKey = explicitName ? explicitName.split(/\s*[-–—]\s*/)[0].trim() : '';
+  const searchKey = explicitKey || derivedKey || 'Brian';
   return {
     ...safeProf,
     voiceName,
@@ -822,6 +828,7 @@ async function generateAllVoicesVieNeu(storyboardData, targetShotIds = null, sbP
   const baseName = sbPath ? path.basename(sbPath, '.json') : '';
   const rawEpisodeName = storyboardData.series_id ||
     (storyboardData.project && storyboardData.project.id ? storyboardData.project.id : '') ||
+    storyboardData.project_name ||
     baseName ||
     'shorts';
   const episodeName = config.sanitizeIdentifier(rawEpisodeName, 'shorts');

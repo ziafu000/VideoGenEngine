@@ -285,15 +285,20 @@ function buildLeakPatterns(projectDir = config.PROJECT_DIR) {
     try {
       const lines = fs.readFileSync(envFile, 'utf8').split(/\r?\n/);
       for (const line of lines) {
-        const m = line.match(/^(ZERO_LEAK_BLOCKLIST|PRIVATE_BLOCKLIST|LEAK_BLOCKLIST|YOUTUBE_CHANNEL_ID|YOUTUBE_CHANNELS_JSON|VIDEOGEN_GATEWAY_API_KEY|TYPESAFE_API_KEY|FACEBOOK_ASSET_ID|FACEBOOK_BUSINESS_ID)=(.*)$/);
-        if (!m) continue;
-        const key = m[1];
-        const val = m[2];
+        const parsed = config.parseEnvLine(line);
+        if (!parsed) continue;
+        const { key, value: val } = parsed;
         if (key === 'YOUTUBE_CHANNELS_JSON') {
           addTokensFromChannelsJson(val);
         } else if (key === 'ZERO_LEAK_BLOCKLIST' || key === 'PRIVATE_BLOCKLIST' || key === 'LEAK_BLOCKLIST') {
           addTokensFromList(val);
-        } else {
+        } else if (
+          key === 'YOUTUBE_CHANNEL_ID' ||
+          key === 'VIDEOGEN_GATEWAY_API_KEY' ||
+          key === 'TYPESAFE_API_KEY' ||
+          key === 'FACEBOOK_ASSET_ID' ||
+          key === 'FACEBOOK_BUSINESS_ID'
+        ) {
           addSingleToken(val);
         }
       }

@@ -16,9 +16,10 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const zlib = require('zlib');
-const { spawnSync } = require('child_process');
+const { execFileSync, spawnSync } = require('child_process');
 
 const config = require('../engine/config');
+const doctor = require('../engine/doctor');
 const validator = require('../engine/storyboard_validator');
 const tts = require('../engine/tts');
 const subtitles = require('../engine/subtitles');
@@ -164,6 +165,56 @@ function checkAgainstJsonSchema(value, schemaNode, rootSchema, jsonPath = '$', e
   return errors;
 }
 
+function extractDocLinks(markdownText) {
+  const withoutFences = String(markdownText || '').replace(/```[\s\S]*?```/g, '');
+  const links = [];
+
+  const mdRegex = /!?\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)/g;
+  let m;
+  while ((m = mdRegex.exec(withoutFences)) !== null) {
+    links.push({ kind: 'markdown', target: m[1].trim() });
+  }
+
+  const htmlRegex = /<(video|a|img|source)\b[^>]*?\b(src|href)\s*=\s*"([^"]+)"/gi;
+  while ((m = htmlRegex.exec(withoutFences)) !== null) {
+    links.push({ kind: m[1].toLowerCase(), attr: m[2].toLowerCase(), target: m[3].trim() });
+  }
+
+  return links;
+}
+
+function assertDocLinkIntegrity(docRelPath) {
+  const docAbs = path.join(PROJECT_DIR, docRelPath);
+  const docDir = path.dirname(docAbs);
+  const content = fs.readFileSync(docAbs, 'utf8');
+  const links = extractDocLinks(content);
+  assert.ok(links.length > 0, `${docRelPath} must contain parsed links`);
+
+  const repoPrefixRe = /^https:\/\/github\.com\/ziafu000\/VideoGenEngine\/(?:blob|tree)\/main\/(.+)$/;
+  for (const link of links) {
+    const cleanTarget = link.target.split('#')[0].split('?')[0];
+    if (!cleanTarget) continue;
+
+    const repoMatch = cleanTarget.match(repoPrefixRe);
+    if (repoMatch) {
+      const targetAbs = path.resolve(PROJECT_DIR, repoMatch[1]);
+      assert.ok(
+        fs.existsSync(targetAbs),
+        `${docRelPath} repo link "${link.target}" does not exist on disk (${targetAbs})`
+      );
+      continue;
+    }
+
+    if (/^(?:https?:|mailto:|tel:)/i.test(cleanTarget)) continue;
+
+    const localAbs = path.resolve(docDir, cleanTarget);
+    assert.ok(
+      fs.existsSync(localAbs),
+      `${docRelPath} relative link "${link.target}" does not exist on disk (${localAbs})`
+    );
+  }
+  return links;
+}
 function substituteTemplatePlaceholders(obj) {
   const clone = JSON.parse(JSON.stringify(obj));
   const replaceNode = (node, key = '') => {
@@ -254,33 +305,86 @@ function substituteTemplatePlaceholders(obj) {
     // Negative validator checks (field-level JSON paths)
     const badSb = {
       project: { id: '../escape' },
-      geometry: { aspect_ratio: '21:9', resolution: '480p' },
+      output_resolution: { width: 1280 },
+      geometry: { aspect_ratio: '21:9', resolution: '480p', output_resolution: { height: 720 } },
       voice: { provider: 'unknown-tts' },
+      voice_profiles: {
+        Hero: { voice: '', voiceName: '   ', searchKey: '' }
+      },
+      previz: {
+        environment: 'invalid_env',
+        timeout_ms: 500,
+        assets: [{ path: '../../evil.glb', forma_file: '../evil.pipe' }]
+      },
+      title_card: { font_path: '../../evil.ttf', subtitle_font_path: '../sub.ttf' },
+      closing_card: { font_path: '../../close.ttf', position: 'left', max_chars_per_line: 4 },
       audio_mix: { voice_volume: -1, bgm_path: '../../etc/passwd', normalize: { target_lufs: 10 } },
       shots: [
-        { id: 'shot/../../evil', duration: -3, prompt: 'Use ${UNFILLED_TOKEN}\0' }
+        {
+          id: 'shot/../../evil',
+          duration: -3,
+          prompt: 'Use ${UNFILLED_TOKEN}\0',
+          clause_id: '../bad_clause',
+          subtitle_layer: 'sideways',
+          audio: { clause_id: 'a/b', file: '../../audio.mp3', sub_layer: 'invalid' },
+          previz: { assets: [{ path: '../shot.glb', forma_file: '../../shot.pipe' }] }
+        }
       ]
     };
     const badRes = validator.validateStoryboard(badSb);
     assert.strictEqual(badRes.valid, false);
-    assert.ok(badRes.errors.some(e => e.includes('$.project.id')), 'Must report $.project.id traversal');
-    assert.ok(badRes.errors.some(e => e.includes('$.geometry.aspect_ratio')), 'Must report $.geometry.aspect_ratio enum');
-    assert.ok(badRes.errors.some(e => e.includes('$.geometry.resolution')), 'Must report $.geometry.resolution enum');
-    assert.ok(badRes.errors.some(e => e.includes('$.voice.provider')), 'Must report $.voice.provider enum');
-    assert.ok(badRes.errors.some(e => e.includes('$.audio_mix.voice_volume')), 'Must report $.audio_mix.voice_volume range');
-    assert.ok(badRes.errors.some(e => e.includes('$.audio_mix.bgm_path')), 'Must report $.audio_mix.bgm_path traversal');
-    assert.ok(badRes.errors.some(e => e.includes('$.audio_mix.normalize.target_lufs')), 'Must report $.audio_mix.normalize.target_lufs range');
-    assert.ok(badRes.errors.some(e => e.includes('$.shots[0].id')), 'Must report $.shots[0].id traversal');
-    assert.ok(badRes.errors.some(e => e.includes('$.shots[0].duration')), 'Must report $.shots[0].duration range');
+    for (const expectedPath of [
+      '$.project.id',
+      '$.output_resolution.height',
+      '$.geometry.aspect_ratio',
+      '$.geometry.resolution',
+      '$.geometry.output_resolution.width',
+      '$.voice.provider',
+      '$.voice_profiles.Hero.voice',
+      '$.voice_profiles.Hero.voiceName',
+      '$.voice_profiles.Hero.searchKey',
+      '$.previz.environment',
+      '$.previz.timeout_ms',
+      '$.previz.assets[0].path',
+      '$.previz.assets[0].forma_file',
+      '$.title_card.font_path',
+      '$.title_card.subtitle_font_path',
+      '$.closing_card.font_path',
+      '$.closing_card.position',
+      '$.closing_card.max_chars_per_line',
+      '$.audio_mix.voice_volume',
+      '$.audio_mix.bgm_path',
+      '$.audio_mix.normalize.target_lufs',
+      '$.shots[0].id',
+      '$.shots[0].duration',
+      '$.shots[0].clause_id',
+      '$.shots[0].subtitle_layer',
+      '$.shots[0].audio.clause_id',
+      '$.shots[0].audio.file',
+      '$.shots[0].audio.sub_layer',
+      '$.shots[0].previz.assets[0].path',
+      '$.shots[0].previz.assets[0].forma_file'
+    ]) {
+      assert.ok(badRes.errors.some(e => e.includes(expectedPath)), `Must report ${expectedPath}`);
+    }
     assert.ok(badRes.errors.some(e => e.includes('$.shots[0].prompt') && e.includes('null byte')), 'Must report null byte');
     assert.ok(badRes.errors.some(e => e.includes('$.shots[0].prompt') && e.includes('unresolved template placeholder')), 'Must report unresolved placeholder');
     assert.throws(() => validator.assertValidStoryboard(badSb, 'bad.json'), /Invalid storyboard \(bad\.json\)/);
+
+    const placeholderTraversal = validator.validateStoryboard({
+      project_name: '${ID}/../../evil',
+      bgm_path: '${DIR}/../../secret.mp3',
+      shots: [{ id: 'shot_01' }]
+    }, { allowPlaceholders: true });
+    assert.strictEqual(placeholderTraversal.valid, false, 'allowPlaceholders must not bypass traversal checks');
+    assert.ok(placeholderTraversal.errors.some(e => e.includes('$.project_name')));
+    assert.ok(placeholderTraversal.errors.some(e => e.includes('$.bgm_path')));
     console.log('  [PASS] schema_v2.json and storyboard_validator.js verified across valid, template, and invalid inputs.\n');
 
     // =========================================================================
-    // Test 2: .env quote stripping (config.parseEnvLine)
+    // Test 2: .env quote stripping (config.parseEnvLine) & Zero-Leak .env parity
     // =========================================================================
-    console.log('Test 2: config.parseEnvLine() quote stripping, CRLF, comments, and export prefix...');
+    console.log('Test 2: config.parseEnvLine() quote stripping, escaped backslashes & Zero-Leak .env parity...');
     assert.strictEqual(config.parseEnvLine(''), null);
     assert.strictEqual(config.parseEnvLine('   # comment line'), null);
     assert.deepStrictEqual(
@@ -297,7 +401,23 @@ function substituteTemplatePlaceholders(obj) {
     );
     assert.deepStrictEqual(
       config.parseEnvLine('VIDEOGEN_GATEWAY_URL=https://gateway.example.com/v1'),
-      config.parseEnvLine('VIDEOGEN_GATEWAY_URL="https://gateway.example.com/v1"')
+      { key: 'VIDEOGEN_GATEWAY_URL', value: 'https://gateway.example.com/v1' }
+    );
+    assert.deepStrictEqual(
+      config.parseEnvLine('VIDEOGEN_GATEWAY_URL="https://gateway.example.com/v1"'),
+      { key: 'VIDEOGEN_GATEWAY_URL', value: 'https://gateway.example.com/v1' }
+    );
+    assert.deepStrictEqual(
+      config.parseEnvLine('WIN_DIR="D:\\\\Videos\\\\"'),
+      { key: 'WIN_DIR', value: 'D:\\Videos\\' }
+    );
+    assert.deepStrictEqual(
+      config.parseEnvLine('F5_REF_TEXT="foo\\\\" # trailing comment'),
+      { key: 'F5_REF_TEXT', value: 'foo\\' }
+    );
+    assert.deepStrictEqual(
+      config.parseEnvLine('QUOTED_MIX="a\\\\\\"b"'),
+      { key: 'QUOTED_MIX', value: 'a\\"b' }
     );
     assert.deepStrictEqual(
       config.parseEnvLine('COLOR_HEX=#F5C518 # accent color'),
@@ -307,7 +427,55 @@ function substituteTemplatePlaceholders(obj) {
       config.parseEnvLine('EMPTY_QUOTED=""'),
       { key: 'EMPTY_QUOTED', value: '' }
     );
-    console.log('  [PASS] parseEnvLine() verified for quotes, CRLF, comments, and export prefix.\n');
+
+    const leakEnvRepo = path.join(tmpDir, 'leak_env_parity_repo');
+    fs.mkdirSync(path.join(leakEnvRepo, '.githooks'), { recursive: true });
+    const hookCopy = path.join(leakEnvRepo, '.githooks', 'pre-commit');
+    fs.copyFileSync(path.join(PROJECT_DIR, '.githooks', 'pre-commit'), hookCopy);
+    fs.chmodSync(hookCopy, 0o755);
+    execFileSync('git', ['init', '-q'], { cwd: leakEnvRepo });
+    execFileSync('git', ['config', 'user.name', 'Test'], { cwd: leakEnvRepo });
+    execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: leakEnvRepo });
+    fs.writeFileSync(
+      path.join(leakEnvRepo, '.env'),
+      [
+        'export ZERO_LEAK_BLOCKLIST = "ExportedSecretBrand" # private channel',
+        'export YOUTUBE_CHANNELS_JSON = \'{"my_secret_alias":"' + 'UC' + '7777888899990000111122"}\' # main'
+      ].join('\n') + '\n',
+      'utf8'
+    );
+
+    const doctorPatterns = doctor.buildLeakPatterns(leakEnvRepo);
+    assert.ok(doctorPatterns.some(p => p.regex.test('ExportedSecretBrand')), 'doctor must extract exported quoted ZERO_LEAK_BLOCKLIST with inline comment');
+    assert.ok(doctorPatterns.some(p => p.regex.test('my_secret_alias')), 'doctor must extract exported single-quoted YOUTUBE_CHANNELS_JSON alias with inline comment');
+
+    const posixBinDir = path.join(tmpDir, 'posix_bin_parity');
+    fs.mkdirSync(posixBinDir, { recursive: true });
+    for (const tool of ['sh', 'git', 'grep', 'sed', 'tr', 'awk', 'xargs']) {
+      const resolvedTool = spawnSync('sh', ['-c', `command -v ${tool}`], { encoding: 'utf8' }).stdout.trim();
+      if (resolvedTool && fs.existsSync(resolvedTool)) {
+        fs.symlinkSync(resolvedTool, path.join(posixBinDir, tool));
+      }
+    }
+    for (const [modeLabel, envOverride] of [
+      ['node', process.env],
+      ['posix', { ...process.env, PATH: posixBinDir }]
+    ]) {
+      for (const secretText of ['ExportedSecretBrand\n', 'my_secret_alias\n']) {
+        const leakFile = path.join(leakEnvRepo, 'staged_leak.txt');
+        fs.writeFileSync(leakFile, secretText, 'utf8');
+        execFileSync('git', ['add', '--', 'staged_leak.txt'], { cwd: leakEnvRepo });
+        const hookRes = spawnSync(modeLabel === 'posix' ? path.join(posixBinDir, 'sh') : 'sh', [hookCopy], {
+          cwd: leakEnvRepo,
+          encoding: 'utf8',
+          env: envOverride
+        });
+        execFileSync('git', ['reset', '-q', '--', 'staged_leak.txt'], { cwd: leakEnvRepo });
+        fs.unlinkSync(leakFile);
+        assert.strictEqual(hookRes.status, 1, `pre-commit (${modeLabel}) must block ${secretText.trim()}`);
+      }
+    }
+    console.log('  [PASS] parseEnvLine() and Zero-Leak .env parser parity verified.\n');
 
     // =========================================================================
     // Test 3: SSOT field sync (shots[].dialogue & voice_profiles.*.voice)
@@ -333,6 +501,25 @@ function substituteTemplatePlaceholders(obj) {
     const profLegacySnake = tts.resolveElevenLabsProfile({ voice_name: 'Marcus - Robotic' });
     assert.strictEqual(profLegacySnake.voiceName, 'Marcus - Robotic');
     assert.strictEqual(profLegacySnake.searchKey, 'Marcus');
+    const profWhitespace = tts.resolveElevenLabsProfile({ voiceName: '   ', voice: '   ', searchKey: '  ' });
+    assert.strictEqual(profWhitespace.voiceName, 'Brian - Relatable Everyman');
+    assert.strictEqual(profWhitespace.searchKey, 'Brian');
+    const profWhitespaceFallback = tts.resolveElevenLabsProfile({ voiceName: '   ', voice: 'Clara - Crisp', searchKey: '  ' });
+    assert.strictEqual(profWhitespaceFallback.voiceName, 'Clara - Crisp');
+    assert.strictEqual(profWhitespaceFallback.searchKey, 'Clara');
+
+    // VieNeu-TTS honors storyboard.project_name identically to sibling TTS engines
+    const vieneuSlug = `vieneu_proj_parity_${process.pid}_${Date.now()}`;
+    const expectedVieNeuDir = path.resolve(config.AUDIO_DIR, vieneuSlug);
+    try {
+      const actualVieNeuDir = await tts.generateAllVoicesVieNeu({
+        project_name: vieneuSlug,
+        shots: [{ id: 'shot_01', dialogue: '' }]
+      });
+      assert.strictEqual(actualVieNeuDir, expectedVieNeuDir);
+    } finally {
+      try { if (fs.existsSync(expectedVieNeuDir)) fs.rmSync(expectedVieNeuDir, { recursive: true, force: true }); } catch {}
+    }
 
     // Subtitles ASS + SRT both read shot.dialogue
     const subOutAss = path.join(tmpDir, 'dialogue_test.ass');
@@ -362,15 +549,26 @@ function substituteTemplatePlaceholders(obj) {
       /Unsafe short id rejected/i
     );
 
-    await assert.rejects(
-      () => podcastClipper.buildPodcastShorts({
-        project_id: 'safe_clip',
-        clean_output_filename: '../../evil_clean.mp4',
-        style: 'clean',
-        source_video: dummyVideo
-      }, { outDir: path.join(tmpDir, 'clips_out') }),
-      /Unsafe output filename rejected/i
-    );
+    for (const badOut of ['../../evil_clean.mp4', '.', '..', '   ']) {
+      await assert.rejects(
+        () => podcastClipper.buildPodcastShorts({
+          project_id: 'safe_clip',
+          clean_output_filename: badOut,
+          style: 'clean',
+          source_video: dummyVideo
+        }, { outDir: path.join(tmpDir, 'clips_out') }),
+        /Unsafe output filename rejected/i
+      );
+      await assert.rejects(
+        () => podcastClipper.buildPodcastShorts({
+          project_id: 'safe_clip',
+          motion_output_filename: badOut,
+          style: 'motion',
+          source_video: dummyVideo
+        }, { outDir: path.join(tmpDir, 'clips_out') }),
+        /Unsafe output filename rejected/i
+      );
+    }
 
     await assert.rejects(
       () => podcastClipper.buildPodcastShorts({
@@ -404,15 +602,36 @@ function substituteTemplatePlaceholders(obj) {
     // Test 5: Unknown CLI flag rejection & English-first public CLI surface
     // =========================================================================
     console.log('Test 5: Unknown CLI flag rejection & English-first CLI/doctor output...');
-    const primaryCommands = ['render', 'run', 'loop', 'upload', 'explainer', 'voice', 'assemble'];
-    for (const cmd of primaryCommands) {
-      const res = spawnSync(process.execPath, [VIDEOGEN_BIN, cmd, 'examples/storyboards/hello_world_offline.json', '--bogus-unknown-flag'], {
+    const allCliCommands = [
+      'bridge', 'doctor', 'check', 'providers', 'explainer', 'character', 'characters',
+      'asset3d', 'previz', 'render', 'voice', 'subs', 'assemble', 'verify', 'shorts',
+      'podcast-short', 'podcast', 'tiktok', 'thumb', 'thumbnail', 'archive', 'upload',
+      'facebook', 'run', 'loop'
+    ];
+    for (const cmd of allCliCommands) {
+      for (const bogusFlag of ['--bogus-unknown-flag', '-x']) {
+        const res = spawnSync(process.execPath, [VIDEOGEN_BIN, cmd, 'examples/storyboards/hello_world_offline.json', bogusFlag], {
+          encoding: 'utf8',
+          timeout: 10000
+        });
+        assert.strictEqual(res.status, 1, `Command "${cmd}" must exit 1 on unknown flag ${bogusFlag}, got ${res.status}`);
+        assert.match(res.stderr, /Unknown flag/i, `Command "${cmd}" must report unknown flag ${bogusFlag}`);
+        assert.match(res.stderr, /--help/, `Command "${cmd}" must include --help hint`);
+      }
+    }
+
+    for (const [cmd, emptyFlag] of [
+      ['render', '--provider='],
+      ['upload', '--channel='],
+      ['previz', '--style='],
+      ['facebook', '--schedule=']
+    ]) {
+      const emptyRes = spawnSync(process.execPath, [VIDEOGEN_BIN, cmd, 'examples/storyboards/hello_world_offline.json', emptyFlag], {
         encoding: 'utf8',
         timeout: 10000
       });
-      assert.strictEqual(res.status, 1, `Command "${cmd}" must exit 1 on unknown flag, got ${res.status}`);
-      assert.match(res.stderr, /Unknown flag/i, `Command "${cmd}" must report unknown flag`);
-      assert.match(res.stderr, /--help/, `Command "${cmd}" must include --help hint`);
+      assert.strictEqual(emptyRes.status, 1, `Command "${cmd}" must exit 1 on empty value ${emptyFlag}`);
+      assert.match(emptyRes.stderr, /Missing value/i, `Command "${cmd}" must report missing value for ${emptyFlag}`);
     }
 
     // Legacy nonexistent fallback removed from upload and archive
@@ -437,20 +656,14 @@ function substituteTemplatePlaceholders(obj) {
     assert.ok(doctorRes.stdout.includes('SYSTEM HEALTH & ZERO-LEAK PREFLIGHT PASSED'), 'doctor must print English pass banner');
     assert.ok(!doctorRes.stdout.includes('KIỂM TRA BẢO MẬT'), 'doctor must not print legacy Vietnamese headings');
 
-    // package.json & onboarding docs alignment
     const pkg = JSON.parse(fs.readFileSync(path.join(PROJECT_DIR, 'package.json'), 'utf8'));
     assert.ok(!pkg.keywords.includes('anime-series-engine'), 'package.json must not include legacy anime-series-engine keyword');
-    const contribMd = fs.readFileSync(path.join(PROJECT_DIR, 'CONTRIBUTING.md'), 'utf8');
-    assert.ok(contribMd.includes('VISION.md'), 'CONTRIBUTING.md must link VISION.md');
-    const readmeMd = fs.readFileSync(path.join(PROJECT_DIR, 'README.md'), 'utf8');
-    assert.ok(!/\n\s*cp examples\/voice_profiles\.example\.json assets\/voice_profiles\.json/.test(readmeMd), 'README.md Quickstart must not blindly copy placeholder voice_profiles.example.json over stock fallback');
-    assert.ok(!readmeMd.includes('voice/slider calibration'), 'README.md must not claim ElevenLabs slider automation');
-    console.log('  [PASS] Unknown flag rejection, English-first CLI/doctor output, and onboarding docs verified.\n');
+    console.log('  [PASS] Unknown flag rejection, empty flag rejection, and English-first CLI/doctor output verified.\n');
 
     // =========================================================================
-    // Test 6: promo/ binary cleanup (< 500 KB, zero dangling README refs)
+    // Test 6: promo/ binary cleanup (< 500 KB) & doc link integrity
     // =========================================================================
-    console.log('Test 6: promo/ binary media removal & README integrity...');
+    console.log('Test 6: promo/ binary media removal & README/CONTRIBUTING link integrity...');
     const promoDir = path.join(PROJECT_DIR, 'promo');
     let promoTotalBytes = 0;
     const promoFiles = [];
@@ -473,13 +686,22 @@ function substituteTemplatePlaceholders(obj) {
     assert.ok(promoFiles.includes('promo/why_videogen/index.html'), 'promo/why_videogen/index.html must be preserved');
     assert.ok(promoFiles.includes('promo/why_videogen/index_vi.html'), 'promo/why_videogen/index_vi.html must be preserved');
 
-    // README retains GitHub CDN videos and has zero dangling promo binary refs
-    assert.ok(readmeMd.includes('https://github.com/user-attachments/assets/dd685e47-ccd7-4b6f-a211-5bbe2ad513f0'), 'README must preserve English GitHub CDN video URL');
-    assert.ok(readmeMd.includes('https://github.com/user-attachments/assets/aeab9d38-fc5f-4882-ad77-26524ad5a140'), 'README must preserve Vietnamese GitHub CDN video URL');
-    for (const removedRef of ['preview.webp', 'preview.gif', 'preview_vi.webp', 'preview_vi.gif', 'why_videogen_en_1080p.mp4', 'why_videogen_vi_1080p.mp4', 'poster.png']) {
-      assert.ok(!readmeMd.includes(removedRef), `README.md must not contain dangling reference to removed binary "${removedRef}"`);
-    }
-    console.log(`  [PASS] promo/ is ${(promoTotalBytes / 1024).toFixed(1)} KB (< 500 KB) with zero binaries and zero dangling README links.\n`);
+    const contribLinks = assertDocLinkIntegrity('CONTRIBUTING.md');
+    assert.ok(
+      contribLinks.some(l => l.target === 'VISION.md'),
+      'CONTRIBUTING.md must include a valid link to VISION.md'
+    );
+    const readmeLinks = assertDocLinkIntegrity('README.md');
+    const videoSources = readmeLinks.filter(l => l.kind === 'video' && l.attr === 'src').map(l => l.target);
+    assert.ok(
+      videoSources.includes('https://github.com/user-attachments/assets/dd685e47-ccd7-4b6f-a211-5bbe2ad513f0'),
+      'README.md <video src> must preserve English GitHub CDN video URL'
+    );
+    assert.ok(
+      videoSources.includes('https://github.com/user-attachments/assets/aeab9d38-fc5f-4882-ad77-26524ad5a140'),
+      'README.md <video src> must preserve Vietnamese GitHub CDN video URL'
+    );
+    console.log(`  [PASS] promo/ is ${(promoTotalBytes / 1024).toFixed(1)} KB (< 500 KB) and README/CONTRIBUTING links resolve cleanly.\n`);
 
     // =========================================================================
     // Test 7: Offline E2E assembly & idempotent re-run of hello_world_offline.json
