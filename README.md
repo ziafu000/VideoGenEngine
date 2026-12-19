@@ -326,6 +326,7 @@ VideoGen/
 ├── videogen                  # Unified Central Executable CLI
 ├── engine/                   # Modular Core Backend (Zero Hardcoded Channel Data)
 │   ├── config.js             # Cross-platform paths, quoted .env parsing, channel routing & sanitization
+│   ├── lifecycle.js          # Subprocess/CDP signal lifecycle, bounded timeouts, atomic I/O & streaming SHA-256
 │   ├── storyboard_validator.js # Zero-dependency runtime validator matching schema_v2.json
 │   ├── cdp.js                # WebSocket & HTTP Chrome DevTools client + screenshot helpers
 │   ├── bridge.js             # Chrome & WSL2 proxy health verification
@@ -406,6 +407,7 @@ npm test
 - `tests/test_audit_remediation.js` — Synthetic regression suite covering batch publication failure propagation, CDP proxy/origin/path security, and pipeline hardening (A01–A14).
 - `tests/test_zero_leak_and_explainer_security.js` — JSON-only `explainer.js` scene loading (RCE rejection), neutral default placeholders, Zero-Leak guard parity across `engine/doctor.js` and `.githooks/pre-commit`, binary-file safety, regex escaping, and redacted Meta test IDs.
 - `tests/test_storyboard_schema_and_onboarding.js` — `schema_v2.json` & runtime `storyboard_validator.js` checks across all `examples/storyboards/*.json`, `.env` quote stripping (`parseEnvLine`), SSOT `shots[].dialogue` & `voice_profiles.*.voice` sync, path traversal rejection, unknown CLI flag rejection, English CLI/doctor output, `promo/` binary cleanup verification, and offline E2E assembly of `examples/storyboards/hello_world_offline.json`.
+- `tests/test_lifecycle_and_cache.js` — Centralized signal/timeout lifecycle (`engine/lifecycle.js`), expanded render & TTS content-hash caching with required sidecar `.hash` validation, atomic writes, non-mutating `clause_timings.json` timings, streaming master SHA-256, and opt-in `VIDEOGEN_SYNC_DOWNLOADS`.
 
 ---
 

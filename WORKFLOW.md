@@ -184,7 +184,7 @@ See the [CLI Command Reference in README.md](README.md#-cli-command-reference-vi
 ### Phase 2: Visual Rendering (`./videogen previz` / `./videogen render` / `./videogen character`)
 - Optionally compiles Forma 3D props and renders headless Blender 3D previz clips (`./videogen previz`, or inline via `./videogen render --with-previz`; see [§8.6](#86-opt-in-3d-base-reference-engine--forma-parametric-assets-videogen-asset3d-videogen-previz)).
 - Auto-creates `characters[]` on Flow `/character` if declared.
-- Locks Flow UI settings, attaches `@Character` chips and local `video`/`image` references, runs Jev safety screening, and downloads verified media atomically (`.tmp` -> `ffprobe` validation -> rename) into `renders/<project>/` with sidecar `.hash` files incorporating prompt, resolution, aspect ratio, clip duration, flow mode, provider, model, and ingredient fingerprints.
+- Locks Flow UI settings, attaches `@Character` chips and local `video`/`image` references, runs Jev safety screening, and downloads verified media atomically (`.tmp` -> `ffprobe` validation -> rename) into `renders/<project>/` with required sidecar `.hash` validation incorporating prompt, resolution, aspect ratio, clip duration, flow mode, provider, model, and ingredient fingerprints.
 
 ### Phase 3: Voiceover Synthesis (`./videogen voice`)
 - Runs configured provider (`vieneu`, `f5-tts`, or `elevenlabs`), applies silence trimming/EQ where configured, caches outputs deterministically via SHA-256 sidecars (`.voice_<shotId>.hash`), writes audio atomically, and outputs per-shot or clause audio plus `audio/<project>/clause_timings.json` (input storyboard JSON is never mutated on disk unless `--write-back-durations` is explicitly passed).
