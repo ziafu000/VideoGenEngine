@@ -66,8 +66,10 @@ function isAlreadyPublished(episode, platform, artifactHash, channel) {
 }
 
 /**
- * Resolve storyboard path and parse content.
- * Accepts full path, relative path, or filename under storyboards/ or examples/storyboards/.
+ * Resolve storyboard path, parse JSON, and validate against schema_v2 via assertValidStoryboard().
+ * Accepts an inline storyboard object, full path, relative path, or filename under storyboards/ or examples/storyboards/.
+ * @param {string|object} storyboardPath
+ * @param {{ allowPlaceholders?: boolean }} [options]
  */
 function resolveStoryboard(storyboardPath, options = {}) {
   if (typeof storyboardPath === 'object' && storyboardPath !== null && !storyboardPath.trim) {

@@ -256,7 +256,7 @@ A parameter-driven compositor turning any source video into a vertical 9:16 clip
 
 ## 📖 Storyboard Specification (SSOT)
 
-Every production is declared in a private JSON storyboard inside `storyboards/` (copy `examples/storyboards/universal_template.json` or `examples/storyboards/template_short_9x16.json` to start):
+Every production is declared in a private JSON storyboard inside `storyboards/` validated against [`examples/storyboards/schema_v2.json`](examples/storyboards/schema_v2.json) by `engine/storyboard_validator.js` (start from `examples/storyboards/hello_world_offline.json`, `examples/storyboards/universal_template.json`, or `examples/storyboards/template_short_9x16.json`; see [WORKFLOW.md §4](WORKFLOW.md#4-storyboard-specification-ssot) for the full field reference):
 
 ```json
 {

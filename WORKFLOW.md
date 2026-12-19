@@ -164,7 +164,7 @@ Every production is driven by a single declarative JSON storyboard validated aga
 | `subtitles` / `hardsub` | `hardsub: false` for clean footage, or `hardsub: true` with `bouncy_neon` / `dual_zone_cinema` presets |
 | `audio_mix` | Independent bus gains (`voice_volume`, `sfx_volume`, `bgm_path`, `bgm_volume`; set `bgm_volume: 0` to disable BGM) and optional 2-pass loudness normalization (`normalize`: `true` or `{ enabled, target_lufs, true_peak_dbtp, lra }`) |
 | `youtube` / `facebook` | Target channel alias/ID (`youtube.channel`), title, description, caption, visibility (defaults to `unlisted` in direct `./videogen upload`, `private` in `./videogen run` / `./videogen loop`), and schedule (`DD/MM/YYYY HH:mm`) |
-| `shots[]` | Ordered shot definitions (`id`, `duration`, `provider`, `model`, `image_model`, `video_model`, `characters`, `ingredients`, `reference_video`, `previz`, `dialogue_tier`, `voice`, `prompt` / `flow_prompt` / `image_prompt`, `strategy`, `palette`) |
+| `shots[]` | Ordered shot definitions (`id`, `duration`, `provider`, `model`, `image_model`, `video_model`, `characters`, `ingredients`, `reference_video`, `previz`, `dialogue_tier`, `dialogue`, `voice`, `prompt` / `flow_prompt` / `image_prompt`, `strategy`, `palette`) |
 
 ---
 
