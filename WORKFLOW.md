@@ -20,7 +20,7 @@ Technical reference for the **VideoGenEngine** open-source video production back
 - **Audio Separation:** Prompts instruct Flow to produce pure diegetic sound effects (`AUDIO: SFX ONLY`) with zero speech or burned-in text.
 
 ### 1.2. Multi-Engine Voiceover Architecture
-VideoGenEngine supports three interchangeable TTS engines configured via `voice.provider` (or `tts_provider`) in storyboard JSON. Each provider reads its voice configuration from its own runtime source (private voice assets and storyboards remain in gitignored `assets/` and `storyboards/`):
+VideoGenEngine supports three interchangeable TTS engines configured via `voice.provider` (or `tts_provider`) in storyboard JSON (`resolveTtsProvider()` fails fast on unsupported provider names). Each provider reads its voice configuration from its own runtime source (private voice assets and storyboards remain in gitignored `assets/` and `storyboards/`):
 
 - **Mode A — Local Neural TTS (`vieneu`, `engine/vieneu_engine.py`):**
   - Synthesizes **48 kHz** audio locally on GPU/CPU with zero API cost.
@@ -45,9 +45,10 @@ VideoGenEngine supports three interchangeable TTS engines configured via `voice.
   - **Anti-Voice-Doubling Guard:** Guards against History API indexing latency by recording `previousHistoryId` before generation and waiting for a new matching history item before downloading. `engine/compositor.js` additionally enforces a strict MD5 uniqueness assertion across all voice files and halts assembly on any duplicate hash.
 
 ### 1.3. Post-Production & Audio Mixing (FFmpeg / HyperFrames)
-- **Single-Pass Video Compositor (`engine/compositor.js`):** Stitches Flow video clips using the FFmpeg Concat Filter (re-indexing PTS across divergent MP4 timebases), scales to target resolution, mixes multi-track audio, and burns optional `libass` hardsubs in a single pass.
-- **Static Image-Cut Assembly (`assembleStaticCuts`):** Compiles timed static frames via FFmpeg Concat Demuxer (`ffconcat version 1.0`) with zero Ken Burns pan/zoom latency for sub-second assembly synchronized to master narration audio.
-- **Silent-Cinema Mode (`mode: "cinema_silent"` or `tts: false`):** Skips TTS, stitches clips with configurable `xfade_duration` transitions, mixes Flow SFX + BGM, and renders optional Unicode `title_card` (with optional transparent RGBA PNG `logo_path`, `logo_height`, `logo_gap`, and translucent `scrim` / `scrim_opacity`) and `closing_card` overlays.
+- **Unified Storyboard Assembly (`assembleStoryboard` in `engine/compositor.js`):** Shared orchestration entrypoint used by `./videogen assemble`, `./videogen run`, and `./videogen loop`. Sanitizes storyboard/shot identifiers with path-containment checks, fails closed by default when required shot media is missing (`--allow-partial` opts in to skip missing shots), and routes across three assembly modes:
+  - **Static Image-Cut Assembly (`assembleStaticCuts`):** Compiles timed static frames via FFmpeg Concat Demuxer (`ffconcat version 1.0`) for explicit static-cut storyboards and `render_mode: "image"` / `visuals.engine: "image_mode"` storyboards (unless silent-cinema or explicit motion pacing / `motion_effect` is requested).
+  - **Silent-Cinema Mode (`mode: "cinema_silent"` or `tts: false`):** Skips TTS, stitches clips (converting still images via Ken Burns Motion Stills when needed) with configurable `xfade_duration` transitions, mixes Flow SFX + BGM, and renders optional Unicode `title_card` (with optional transparent RGBA PNG `logo_path`, `logo_height`, `logo_gap`, and translucent `scrim` / `scrim_opacity`) and `closing_card` overlays.
+  - **Single-Pass Video Compositor (`compositeVideo`):** Stitches video clips (or Motion Stills fallback) using the FFmpeg Concat Filter (re-indexing PTS across divergent MP4 timebases), scales to target resolution, mixes multi-track audio, and burns optional `libass` hardsubs in a single pass.
 - **9:16 Clip & HyperFrames Motion Overlay (`engine/podcast_clipper.js`):** Crops any source video into 1080×1920 segments and renders a clean ASS variant and/or a data-driven HyperFrames motion-overlay variant driven strictly by `spec.scenes`.
 - **Integrity Verification:** Mandatory MD5 checksum assertions reject duplicate video clips or duplicate voice tracks prior to master output.
 
@@ -76,6 +77,7 @@ VideoGenEngine is a **100% pure Node.js engine** supporting **Windows Native (Po
   ```
 
 ### 2.2. Port Architecture & Starting the Bridge
+- **Headless & Selective Bridge Preflight:** Orchestration commands (`render`, `voice`, `character`, `thumb`, `run`, `loop`) skip `bridge.ensureBridge()` completely when no browser-backed step is required (e.g., `gateway` or custom headless provider + local `vieneu`/`f5-tts` or silent-cinema + `--no-upload`). When CDP is required, `ensureBridge({ tabs })` opens only the needed tabs derived from `provider.requiresBridge` / `provider.bridgeTabs` and `tts.ttsProviderRequiresBridge()` (or `tabs: []` for upload-only steps).
 - **Windows Native / macOS / Linux Native:** Connects directly to Chrome on `http://127.0.0.1:9222` (or `9223`).
 - **WSL2 (Optional):** Windows Chrome binds `--remote-debugging-address=127.0.0.1 --remote-debugging-port=9222`, and `engine/cdp_proxy.js` forwards port `9223 -> 9222` strictly restricted to loopback (`127.0.0.1`, `::1`) and WSL (`172.16.0.0/12`). `config.toWinPath()` translates paths transparently when invoking Windows executables from WSL2 and returns native paths on `win32`/`darwin`/native Linux.
 
@@ -266,11 +268,12 @@ Extracts vertical highlight clips from a 16:9 master video (`engine/shorts.js`):
 - **Google Flow Media Reference Bridge (`engine/flow.js`):** Shots with `"reference_video": "auto"` (resolving `renders/<episode>/previz/<shot_id>_previz.mp4`), `"reference_video": "<path>"`, or typed `"ingredients": [{ "type": "video"|"image"|"character", "path"|"name": "..." }]` (`.mp4`/`.mov`/`.webm` for video; `.png`/`.jpg`/`.jpeg`/`.webp` for image) auto-enable `flow_mode: "ingredients"`. Local `path` entries always upload fresh file content via CDP `Page.setInterceptFileChooserDialog` + `DOM.setFileInputFiles` (existing Flow library items are attached via `{ type, name }`), wait for transcoding completion, and invalidate Flow render caches whenever the local reference file changes. Use `./videogen render <storyboard.json> --with-previz` to run 3D previz and Flow in one command.
 
 ### 8.7. Opt-In 2-Pass Audio Loudness Normalization (`audio_mix.normalize`)
-- **Atomic 2-Pass `loudnorm` (`engine/compositor.js`):** When `audio_mix.normalize` is enabled (`true` or `{ enabled: true, target_lufs: -14, true_peak_dbtp: -1.5, lra: 11 }`), `assembleStoryboard` (static-cuts, silent-cinema, and voiced), `compositeVideo`, `compositeSilentCinema`, and `engine/pipeline_loop.js` measure integrated loudness via FFmpeg `loudnorm` Pass 1 (`measureAudioLoudness` with `-vn`), apply linear 2-pass normalization atomically with video stream copy (`applyLoudnessNormalization`), and re-measure/log `LUFS / dBTP / LRA` telemetry. Disabled by default for 100% backward compatibility.
+- **Atomic 2-Pass `loudnorm` (`engine/compositor.js`):** When `audio_mix.normalize` is enabled (`true` or `{ enabled: true, target_lufs: -14, true_peak_dbtp: -1.5, lra: 11 }`), `assembleStoryboard` (used by `./videogen assemble`, `run`, and `loop` across static-cuts, silent-cinema, and voiced modes), `compositeVideo`, and `compositeSilentCinema` measure integrated loudness via FFmpeg `loudnorm` Pass 1 (`measureAudioLoudness` with `-vn`), apply linear 2-pass normalization atomically with video stream copy (`applyLoudnessNormalization`), and re-measure/log `LUFS / dBTP / LRA` telemetry. Disabled by default for 100% backward compatibility.
 
 ### 8.8. Unified Provider Registry & 5-Level Model Override Chain (`engine/providers/`)
 - **Strict 5-Level Override Precedence:** `CLI (--provider / --model / --image-model)` > `Shot (shot.provider / shot.model / shot.image_model / shot.video_model)` > `Storyboard (sb.provider / sb.model / sb.image_model / visuals.* / project.* / legacy engine)` > `.env (VIDEOGEN_DEFAULT_PROVIDER / VIDEOGEN_DEFAULT_VIDEO_MODEL / VIDEOGEN_DEFAULT_IMAGE_MODEL / VIDEOGEN_DEFAULT_LLM_PROVIDER / VIDEOGEN_DEFAULT_LLM_MODEL)` > `Default (google-flow + Nano Banana 3 / Omni 1.2 Flash; gateway + gpt-4o-mini for llm)`.
 - **`<provider>/<model>` Routing:** Supports qualified references such as `google-flow/omni-1.2`, `google-flow/nano-banana-3`, `gateway/openai/gpt-image-1`, and `gateway/fal-ai/kling-v2`, allowing mixed providers inside a single storyboard.
+- **Provider-Neutral Helpers & Adapter Contract (`engine/providers/helpers.js`):** Shared ingredient resolution, content-hash caching, `ffprobe` video verification, and fatal-error classification live in `engine/providers/helpers.js` (re-exported by `engine/flow.js` for backward compatibility) so `engine/providers/index.js` and headless adapters run without importing `engine/flow.js` or Chrome CDP. Adapters declare `requiresBridge`, `bridgeTabs`, optional `postImageDelayMs`, and optional `isFatalError(err, msg)`.
 - **Capability Fail-Fast & Cache Invalidation:** `engine/providers/index.js` checks provider capabilities (`image`, `video`, `video_ingredients`, `character_sheet`, `llm`) before rendering starts, and `computeShotContentHash` includes normalized `provider` and `model` so switching models invalidates stale cached renders cleanly. Run `./videogen providers` to inspect registered adapters and live readiness.
 
 ---
@@ -319,8 +322,13 @@ Extracts vertical highlight clips from a 16:9 master video (`engine/shorts.js`):
 
 # Save uploads as drafts
 ./videogen loop --draft
+
+# Continue even if individual shots or TTS fail (overrides fail-closed default)
+./videogen loop --no-upload --allow-partial
 ```
-Batch execution reports `success: false` if any requested publication step fails, and marks items `productionOnly: true` when `--no-upload` is specified.
+- **Fail-Closed Default:** Shot render failures/missing files, TTS synthesis errors, and missing assembly inputs abort the pipeline by default unless `--allow-partial` is passed.
+- **Deferred Headless Preflight:** When `loop` runs without explicit storyboard paths (auto-discovering `storyboards/*.json`), Chrome CDP checks are deferred per storyboard inside `engine/pipeline_loop.js` so headless storyboards never launch Chrome.
+- **Multi-Platform Accounting:** Batch execution reports `success: false` if any requested publication step fails (including TikTok when `--platform=all` or `--platform=tiktok`), and marks items `productionOnly: true` when `--no-upload` is specified.
 
 ### 9.5. Post-Production Archival & Workspace Hygiene (`./videogen archive`)
 Configure external archive destinations in your local `.env`:

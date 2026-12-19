@@ -2,11 +2,13 @@
  * engine/pipeline_loop.js: Automated Continuous Video Production Pipeline Loop.
  *
  * Provides batch and continuous production workflows:
- *   - Google Flow video rendering (1080p super-resolution or direct CDN 720p)
- *   - ElevenLabs voiceover synthesis
- *   - FFmpeg multi-layer audio mixing & master assembly
+ *   - Visual rendering via Unified Provider Registry (`google-flow`, `gateway`, or custom providers)
+ *   - Multi-engine voiceover synthesis (`vieneu`, `f5-tts`, or `elevenlabs`; skipped in silent-cinema mode)
+ *   - Unified master assembly via `compositor.assembleStoryboard()` (video-concat, static-cuts, silent-cinema)
+ *   - Selective Chrome CDP bridge preflight (skipped completely when no browser-backed step is needed)
+ *   - Fail-closed defaults on shot/TTS/assembly errors (opt-in `allowPartial`)
  *   - Optional synchronization to Windows Downloads
- *   - Video distribution / upload (YouTube Studio and/or Facebook Reels)
+ *   - Multi-platform distribution / upload (YouTube Studio, Facebook Reels, and/or TikTok Studio)
  *
  * Respects existing renders/assets so completed steps are not redundantly re-executed.
  */
