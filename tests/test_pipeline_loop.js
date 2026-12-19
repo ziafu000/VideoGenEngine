@@ -125,8 +125,11 @@ async function testPipelineExecution() {
 // 4b. Fail-closed & TikTok 'all' accounting check in pipeline_loop
 console.log('Test 4b: runPipelineForStoryboard fail-closed missing shot & TikTok all accounting...');
 async function testFailClosedAndTiktokAccounting() {
+  const missingEpId = 'test_missing_shot_fc';
+  const missingRenderDir = path.join(config.RENDERS_DIR, missingEpId);
+  const missingAudioDir = path.join(config.AUDIO_DIR, missingEpId);
   const missingShotSb = {
-    project: { id: 'test_missing_shot_fc', title: 'Missing Shot Fail Closed' },
+    project: { id: missingEpId, title: 'Missing Shot Fail Closed' },
     provider: 'gateway',
     model: 'fal-ai/kling-v2',
     voice: { provider: 'f5-tts' },
@@ -135,16 +138,21 @@ async function testFailClosedAndTiktokAccounting() {
       { id: 'shot_02', flow_prompt: 'Scene 2 missing' }
     ]
   };
-  await assert.rejects(
-    () => pipelineLoop.runPipelineForStoryboard(missingShotSb, {
-      skipBridge: true,
-      skipRender: true,
-      skipVoice: true,
-      noUpload: true
-    }),
-    /shot_01.*shot_02/i,
-    'Default runPipelineForStoryboard must fail closed when required clips are missing'
-  );
+  try {
+    await assert.rejects(
+      () => pipelineLoop.runPipelineForStoryboard(missingShotSb, {
+        skipBridge: true,
+        skipRender: true,
+        skipVoice: true,
+        noUpload: true
+      }),
+      /shot_01.*shot_02/i,
+      'Default runPipelineForStoryboard must fail closed when required clips are missing'
+    );
+  } finally {
+    try { fs.rmSync(missingRenderDir, { recursive: true, force: true }); } catch {}
+    try { fs.rmSync(missingAudioDir, { recursive: true, force: true }); } catch {}
+  }
 
   // Verify TikTok failure sets publicationSuccess=false when targetPlatform='all'
   const youtube = require('../engine/youtube');
@@ -154,6 +162,7 @@ async function testFailClosedAndTiktokAccounting() {
 
   const epId = 'test_pl_tiktok_all';
   const epRenderDir = path.join(config.RENDERS_DIR, epId);
+  const epAudioDir = path.join(config.AUDIO_DIR, epId);
   fs.mkdirSync(epRenderDir, { recursive: true });
   fs.writeFileSync(path.join(epRenderDir, 's1.mp4'), Buffer.alloc(2048));
 
@@ -164,6 +173,7 @@ async function testFailClosedAndTiktokAccounting() {
   const origWinDl = config.WIN_DOWNLOADS_DIR;
   const manifestPath = path.join(config.OUTPUT_DIR, 'publication_manifest.json');
   const prevManifest = fs.existsSync(manifestPath) ? fs.readFileSync(manifestPath, 'utf8') : null;
+  let createdMasterVideo = null;
 
   try {
     config.WIN_DOWNLOADS_DIR = null;
@@ -188,10 +198,8 @@ async function testFailClosedAndTiktokAccounting() {
       noUpload: false,
       targetPlatform: 'all'
     });
+    createdMasterVideo = res.masterVideo;
     assert.strictEqual(res.publicationSuccess, false, 'targetPlatform="all" must fail when TikTok fails');
-    if (fs.existsSync(res.masterVideo)) fs.unlinkSync(res.masterVideo);
-    const aliasPath = path.join(config.OUTPUT_DIR, `${epId}_master.mp4`);
-    if (fs.existsSync(aliasPath)) fs.unlinkSync(aliasPath);
   } finally {
     config.WIN_DOWNLOADS_DIR = origWinDl;
     youtube.uploadVideo = origYt;
@@ -203,7 +211,11 @@ async function testFailClosedAndTiktokAccounting() {
     } else if (fs.existsSync(manifestPath)) {
       try { fs.unlinkSync(manifestPath); } catch {}
     }
+    try { if (createdMasterVideo && fs.existsSync(createdMasterVideo)) fs.unlinkSync(createdMasterVideo); } catch {}
+    const aliasPath = path.join(config.OUTPUT_DIR, `${epId}_master.mp4`);
+    try { if (fs.existsSync(aliasPath)) fs.unlinkSync(aliasPath); } catch {}
     try { fs.rmSync(epRenderDir, { recursive: true, force: true }); } catch {}
+    try { fs.rmSync(epAudioDir, { recursive: true, force: true }); } catch {}
   }
   console.log('  [PASS] Fail-closed missing-shot guard & TikTok all-platform accounting verified.\n');
 }

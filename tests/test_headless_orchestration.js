@@ -10,7 +10,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const zlib = require('zlib');
-const { execFileSync } = require('child_process');
+const { execFileSync, spawnSync } = require('child_process');
 
 const config = require('../engine/config');
 const bridge = require('../engine/bridge');
@@ -98,16 +98,14 @@ function createSyntheticAudio(outPath, freq = 440, duration = 1.0) {
   const cleanupPaths = [];
   const origWinDownloads = config.WIN_DOWNLOADS_DIR;
   config.WIN_DOWNLOADS_DIR = null;
+  const manifestPath = path.join(config.OUTPUT_DIR, 'publication_manifest.json');
+  const prevManifestRaw = fs.existsSync(manifestPath) ? fs.readFileSync(manifestPath, 'utf8') : null;
 
   try {
     // =========================================================================
     // Test 1: Provider-neutral helpers extraction & flow.js backward re-exports
     // =========================================================================
     console.log('Test 1: Provider-neutral helpers extraction & registry decoupling...');
-    const providersIndexSrc = fs.readFileSync(path.join(config.PROJECT_DIR, 'engine', 'providers', 'index.js'), 'utf8');
-    assert.ok(!providersIndexSrc.includes("require('../flow')"), 'engine/providers/index.js must not import engine/flow.js');
-    assert.ok(providersIndexSrc.includes("require('./helpers')"), 'engine/providers/index.js must import ./helpers');
-
     const exportedHelperNames = [
       'normalizeIngredientSpec',
       'resolveShotIngredients',
@@ -120,6 +118,76 @@ function createSyntheticAudio(outPath, freq = 440, duration = 1.0) {
     for (const fnName of exportedHelperNames) {
       assert.strictEqual(typeof helpers[fnName], 'function', `helpers.${fnName} must be exported`);
       assert.strictEqual(flow[fnName], helpers[fnName], `flow.${fnName} must re-export helpers.${fnName}`);
+    }
+
+    // Behavioral decoupling test: providers.renderStoryboard with a headless provider
+    // must handle rendering, content-hash cache hits, and fatal error classification
+    // without invoking engine/flow.js functions.
+    const origFlowGetClient = flow.getFlowClient;
+    const origFlowClassifyErr = flow.classifyFlowShotError;
+    const origFlowHash = flow.computeShotContentHash;
+    const origFlowSkipCache = flow.shouldSkipCachedVideo;
+    let mockRenderCalls = 0;
+    providers.registerProvider({
+      id: 'decoupled-headless',
+      name: 'Decoupled Headless Test Provider',
+      requiresBridge: false,
+      bridgeTabs: [],
+      capabilities: { image: true, video: true },
+      async generateVideo({ outputPath, prompt }) {
+        mockRenderCalls++;
+        if (prompt.includes('TRIGGER_FATAL')) {
+          const err = new Error('Gateway HTTP 401 Unauthorized');
+          err.statusCode = 401;
+          throw err;
+        }
+        createSyntheticMp4(outputPath, 'darkblue', 330 + mockRenderCalls * 50);
+        return { path: outputPath };
+      }
+    });
+    try {
+      flow.getFlowClient = () => { throw new Error('flow.getFlowClient must not be called for headless provider'); };
+      flow.classifyFlowShotError = () => { throw new Error('flow.classifyFlowShotError must not be called for headless provider'); };
+      flow.computeShotContentHash = () => { throw new Error('flow.computeShotContentHash must not be called by providers/index.js'); };
+      flow.shouldSkipCachedVideo = () => { throw new Error('flow.shouldSkipCachedVideo must not be called by providers/index.js'); };
+
+      const decoupledRendersDir = path.join(tmpDir, 'decoupled_renders');
+      const decoupledSb = {
+        project_name: 'decoupled_ep',
+        provider: 'decoupled-headless',
+        model: 'headless-v1',
+        shots: [{ id: 'shot_01', flow_prompt: 'Headless synthetic clip' }]
+      };
+      const firstPass = await providers.renderStoryboard(decoupledSb, { rendersDir: decoupledRendersDir });
+      assert.strictEqual(firstPass.failedCount, 0);
+      assert.strictEqual(firstPass.results[0].status, 'rendered');
+      assert.strictEqual(mockRenderCalls, 1);
+
+      const secondPass = await providers.renderStoryboard(decoupledSb, { rendersDir: decoupledRendersDir });
+      assert.strictEqual(secondPass.failedCount, 0);
+      assert.strictEqual(secondPass.results[0].status, 'cached', 'Second pass must hit cache via helpers without calling flow.js');
+      assert.strictEqual(mockRenderCalls, 1, 'Cached video must not re-invoke generateVideo');
+
+      await assert.rejects(
+        () => providers.renderStoryboard({
+          project_name: 'decoupled_fatal_ep',
+          provider: 'decoupled-headless',
+          model: 'headless-v1',
+          shots: [
+            { id: 'shot_01', flow_prompt: 'TRIGGER_FATAL' },
+            { id: 'shot_02', flow_prompt: 'Should never run after fatal error' }
+          ]
+        }, { rendersDir: decoupledRendersDir }),
+        /401 Unauthorized/i,
+        'Fatal provider error must abort renderStoryboard immediately without calling flow.classifyFlowShotError'
+      );
+      assert.strictEqual(mockRenderCalls, 2, 'Fatal error on shot_01 must prevent shot_02 from running');
+    } finally {
+      flow.getFlowClient = origFlowGetClient;
+      flow.classifyFlowShotError = origFlowClassifyErr;
+      flow.computeShotContentHash = origFlowHash;
+      flow.shouldSkipCachedVideo = origFlowSkipCache;
+      providers.unregisterProvider('decoupled-headless');
     }
 
     assert.strictEqual(helpers.isFatalProviderError(Object.assign(new Error('boom'), { fatal: true })), true);
@@ -567,7 +635,8 @@ function createSyntheticAudio(outPath, freq = 440, duration = 1.0) {
       console.log('Test 6: TikTok publication accounting when targetPlatform === "all"...');
       const ttEpId = `tt_acct_${process.pid}`;
       const ttRenderDir = path.join(config.RENDERS_DIR, ttEpId);
-      cleanupPaths.push(ttRenderDir);
+      const ttAudioDir = path.join(config.AUDIO_DIR, ttEpId);
+      cleanupPaths.push(ttRenderDir, ttAudioDir);
       fs.mkdirSync(ttRenderDir, { recursive: true });
       fs.writeFileSync(path.join(ttRenderDir, 's1.mp4'), Buffer.alloc(2048));
 
@@ -583,8 +652,6 @@ function createSyntheticAudio(outPath, freq = 440, duration = 1.0) {
       const origFbUp = facebook.uploadReel;
       const origTtUp = tiktok.uploadSingleShortToTikTok;
       const origCompVid = compositor.compositeVideo;
-      const manifestPath = path.join(config.OUTPUT_DIR, 'publication_manifest.json');
-      const prevManifestRaw = fs.existsSync(manifestPath) ? fs.readFileSync(manifestPath, 'utf8') : null;
 
       try {
         youtube.uploadVideo = async () => ({ videoId: 'mock_yt_id' });
@@ -639,21 +706,168 @@ function createSyntheticAudio(outPath, freq = 440, duration = 1.0) {
         facebook.uploadReel = origFbUp;
         tiktok.uploadSingleShortToTikTok = origTtUp;
         compositor.compositeVideo = origCompVid;
-        if (prevManifestRaw !== null) {
-          fs.writeFileSync(manifestPath, prevManifestRaw, 'utf8');
-        } else if (fs.existsSync(manifestPath)) {
-          try { fs.unlinkSync(manifestPath); } catch {}
-        }
       }
       console.log('  [PASS] TikTok publication accounting under targetPlatform="all" verified.\n');
 
       // =========================================================================
-      // Test 7: CLI videogen loop without sbArgs defers bridge & empty loop never launches Chrome
+      // Test 7: Behavioral CLI execution (videogen assemble|run|loop) & renderStoryboard failedCount
       // =========================================================================
-      console.log('Test 7: videogen CLI headless loop deferral & renderStoryboard failedCount...');
-      const cliSrc = fs.readFileSync(path.join(config.PROJECT_DIR, 'videogen'), 'utf8');
-      assert.ok(cliSrc.includes('skipBridge: skipBridgeForLoop'), 'videogen loop must defer bridge checks to pipeline_loop when sbArgs is empty');
-      assert.ok(cliSrc.includes('--allow-partial'), 'videogen CLI must wire --allow-partial flag');
+      console.log('Test 7: Behavioral CLI tests for videogen assemble|run|loop & renderStoryboard failedCount...');
+      const videogenBin = path.join(config.PROJECT_DIR, 'videogen');
+      const cliEpId = `cli_partial_${process.pid}`;
+      const cliRenderDir = path.join(config.RENDERS_DIR, cliEpId);
+      const cliAudioDir = path.join(config.AUDIO_DIR, cliEpId);
+      const cliMaster720 = path.join(config.OUTPUT_DIR, `${cliEpId}_master_720p.mp4`);
+      const cliMaster1080 = path.join(config.OUTPUT_DIR, `${cliEpId}_master_1080p.mp4`);
+      const cliMasterAlias = path.join(config.OUTPUT_DIR, `${cliEpId}_master.mp4`);
+      cleanupPaths.push(cliRenderDir, cliAudioDir, cliMaster720, cliMaster1080, cliMasterAlias);
+
+      fs.mkdirSync(cliRenderDir, { recursive: true });
+      createSyntheticMp4(path.join(cliRenderDir, 'shot_01.mp4'), 'teal', 360);
+
+      const cliSbFile = path.join(tmpDir, `${cliEpId}.json`);
+      fs.writeFileSync(cliSbFile, JSON.stringify({
+        project: { id: cliEpId, title: 'CLI Partial Fixture', aspect_ratio: '16:9', resolution: '720p' },
+        provider: 'gateway',
+        model: 'fal-ai/kling-v2',
+        voice: { provider: 'f5-tts' },
+        hardsub: false,
+        audio_mix: { bgm_volume: 0 },
+        shots: [
+          { id: 'shot_01', flow_prompt: 'Present shot' },
+          { id: 'shot_02', flow_prompt: 'Missing shot' }
+        ]
+      }), 'utf8');
+
+      // Guard preload script that fails immediately with exit code 99 if bridge.ensureBridge is invoked
+      const bridgeGuardLog = path.join(tmpDir, 'bridge_guard_calls.json');
+      const bridgeGuardPreload = path.join(tmpDir, 'bridge_guard_preload.js');
+      fs.writeFileSync(bridgeGuardPreload, `
+        const fs = require('fs');
+        const config = require(${JSON.stringify(path.join(config.PROJECT_DIR, 'engine', 'config.js'))});
+        const bridge = require(${JSON.stringify(path.join(config.PROJECT_DIR, 'engine', 'bridge.js'))});
+        config.WIN_DOWNLOADS_DIR = null;
+        if (process.env.VG_TEST_STORYBOARDS_DIR) config.STORYBOARDS_DIR = process.env.VG_TEST_STORYBOARDS_DIR;
+        if (process.env.VG_TEST_PROJECT_DIR) config.PROJECT_DIR = process.env.VG_TEST_PROJECT_DIR;
+        bridge.ensureBridge = async (opts) => {
+          const logFile = process.env.VG_TEST_BRIDGE_LOG;
+          if (logFile) {
+            const existing = fs.existsSync(logFile) ? JSON.parse(fs.readFileSync(logFile, 'utf8')) : [];
+            existing.push(opts || null);
+            fs.writeFileSync(logFile, JSON.stringify(existing), 'utf8');
+          }
+          if (process.env.VG_TEST_FORBID_BRIDGE === '1') {
+            process.stderr.write('FORBIDDEN_BRIDGE_CALL\\n');
+            process.exit(99);
+          }
+          if (process.env.VG_TEST_EXIT_ON_BRIDGE === '1') {
+            process.exit(0);
+          }
+          throw new Error('MOCK_BRIDGE_REACHED:' + JSON.stringify(opts || null));
+        };
+      `, 'utf8');
+
+      // 7a. `node videogen assemble` fails closed on missing shot by default, exits 0 with --allow-partial
+      const cliAssembleFail = spawnSync(process.execPath, ['-r', bridgeGuardPreload, videogenBin, 'assemble', cliSbFile], {
+        encoding: 'utf8',
+        env: { ...process.env, VG_TEST_FORBID_BRIDGE: '1' },
+        timeout: 20000
+      });
+      assert.notStrictEqual(cliAssembleFail.status, 0, 'CLI videogen assemble must exit non-zero on missing shot by default');
+      assert.notStrictEqual(cliAssembleFail.status, 99, 'CLI videogen assemble must not touch Chrome bridge');
+      assert.match(cliAssembleFail.stderr + cliAssembleFail.stdout, /shot_02/i);
+
+      const cliAssembleAllow = spawnSync(process.execPath, ['-r', bridgeGuardPreload, videogenBin, 'assemble', cliSbFile, '--allow-partial'], {
+        encoding: 'utf8',
+        env: { ...process.env, VG_TEST_FORBID_BRIDGE: '1' },
+        timeout: 20000
+      });
+      assert.strictEqual(cliAssembleAllow.status, 0, `CLI videogen assemble --allow-partial must succeed: ${cliAssembleAllow.stderr}`);
+      assert.ok(fs.existsSync(cliMaster720), 'CLI assemble --allow-partial must write 720p master video');
+      fs.unlinkSync(cliMaster720);
+
+      // 7b. `node videogen run corrupt.json --no-upload` fails fast with JSON error without launching Chrome bridge
+      const corruptSbFile = path.join(tmpDir, 'corrupt_storyboard.json');
+      fs.writeFileSync(corruptSbFile, '{ "project": { "id": "broken" ', 'utf8');
+      const cliRunCorrupt = spawnSync(process.execPath, ['-r', bridgeGuardPreload, videogenBin, 'run', corruptSbFile, '--no-upload'], {
+        encoding: 'utf8',
+        env: { ...process.env, VG_TEST_FORBID_BRIDGE: '1' },
+        timeout: 10000
+      });
+      assert.notStrictEqual(cliRunCorrupt.status, 0, 'CLI videogen run on corrupt JSON must exit non-zero');
+      assert.notStrictEqual(cliRunCorrupt.status, 99, 'CLI videogen run on corrupt JSON must NOT launch Chrome bridge');
+      assert.ok(!cliRunCorrupt.stderr.includes('FORBIDDEN_BRIDGE_CALL'), 'Corrupt JSON must fail fast before ensureBridge');
+      assert.match(cliRunCorrupt.stderr, /JSON|Unexpected end|SyntaxError/i);
+
+      // 7c. `node videogen run` & `node videogen loop` fail closed by default and succeed with --allow-partial (0 bridge calls)
+      const cliRunFail = spawnSync(process.execPath, ['-r', bridgeGuardPreload, videogenBin, 'run', cliSbFile, '--skip-render', '--skip-voice', '--no-upload', '--720p'], {
+        encoding: 'utf8',
+        env: { ...process.env, VG_TEST_FORBID_BRIDGE: '1' },
+        timeout: 20000
+      });
+      assert.notStrictEqual(cliRunFail.status, 0, 'CLI videogen run must fail closed on missing shot by default');
+      assert.notStrictEqual(cliRunFail.status, 99, 'Headless CLI videogen run must not invoke Chrome bridge');
+
+      const cliRunAllow = spawnSync(process.execPath, ['-r', bridgeGuardPreload, videogenBin, 'run', cliSbFile, '--skip-render', '--skip-voice', '--no-upload', '--720p', '--allow-partial'], {
+        encoding: 'utf8',
+        env: { ...process.env, VG_TEST_FORBID_BRIDGE: '1' },
+        timeout: 20000
+      });
+      assert.strictEqual(cliRunAllow.status, 0, `CLI videogen run --allow-partial must succeed: ${cliRunAllow.stderr}`);
+      assert.ok(fs.existsSync(cliMaster720), 'CLI run --allow-partial must produce master video');
+      fs.unlinkSync(cliMaster720);
+
+      const cliLoopAllow = spawnSync(process.execPath, ['-r', bridgeGuardPreload, videogenBin, 'loop', cliSbFile, '--skip-render', '--skip-voice', '--no-upload', '--720p', '--allow-partial'], {
+        encoding: 'utf8',
+        env: { ...process.env, VG_TEST_FORBID_BRIDGE: '1' },
+        timeout: 20000
+      });
+      assert.strictEqual(cliLoopAllow.status, 0, `CLI videogen loop --allow-partial must succeed: ${cliLoopAllow.stderr}`);
+      assert.ok(fs.existsSync(cliMaster720), 'CLI loop --allow-partial must produce master video');
+
+      // 7d. `node videogen loop --no-upload` with empty sbArgs defers bridge checks:
+      // (i) empty discovery invokes bridge 0 times; (ii) browser-backed discovery invokes bridge per storyboard with ['flow']
+      const cliEmptyProj = path.join(tmpDir, 'cli_empty_proj');
+      const cliEmptySbDir = path.join(cliEmptyProj, 'storyboards');
+      fs.mkdirSync(cliEmptySbDir, { recursive: true });
+      const cliLoopEmpty = spawnSync(process.execPath, ['-r', bridgeGuardPreload, videogenBin, 'loop', '--no-upload'], {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          VG_TEST_FORBID_BRIDGE: '1',
+          VG_TEST_STORYBOARDS_DIR: cliEmptySbDir,
+          VG_TEST_PROJECT_DIR: cliEmptyProj
+        },
+        timeout: 10000
+      });
+      assert.notStrictEqual(cliLoopEmpty.status, 0, 'Empty CLI videogen loop must exit non-zero');
+      assert.notStrictEqual(cliLoopEmpty.status, 99, 'Empty CLI videogen loop must never invoke Chrome bridge');
+
+      const cliFlowSbDir = path.join(tmpDir, 'cli_flow_disc_sb');
+      fs.mkdirSync(cliFlowSbDir, { recursive: true });
+      const cliFlowEpId = `cli_flow_disc_${process.pid}`;
+      cleanupPaths.push(path.join(config.RENDERS_DIR, cliFlowEpId), path.join(config.AUDIO_DIR, cliFlowEpId));
+      fs.writeFileSync(path.join(cliFlowSbDir, `${cliFlowEpId}.json`), JSON.stringify({
+        project: { id: cliFlowEpId, title: 'Flow Discovered CLI Test' },
+        provider: 'google-flow',
+        voice: { provider: 'f5-tts' },
+        shots: [{ id: 'shot_01', flow_prompt: 'Needs flow bridge' }]
+      }), 'utf8');
+      if (fs.existsSync(bridgeGuardLog)) fs.unlinkSync(bridgeGuardLog);
+      spawnSync(process.execPath, ['-r', bridgeGuardPreload, videogenBin, 'loop', '--no-upload', '--skip-voice'], {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          VG_TEST_FORBID_BRIDGE: '0',
+          VG_TEST_EXIT_ON_BRIDGE: '1',
+          VG_TEST_BRIDGE_LOG: bridgeGuardLog,
+          VG_TEST_STORYBOARDS_DIR: cliFlowSbDir
+        },
+        timeout: 10000
+      });
+      assert.ok(fs.existsSync(bridgeGuardLog), 'Auto-discovered google-flow storyboard in CLI loop must defer and invoke bridge inside pipeline_loop');
+      const recordedCliBridgeCalls = JSON.parse(fs.readFileSync(bridgeGuardLog, 'utf8'));
+      assert.deepStrictEqual(recordedCliBridgeCalls, [{ tabs: ['flow'] }], 'Deferred CLI loop must request only ["flow"] for google-flow + --skip-voice');
 
       // Verify providers.renderStoryboard returns failedCount & failedShotIds on non-fatal shot error
       providers.renderStoryboard = origRenderStoryboard;
@@ -747,7 +961,149 @@ function createSyntheticAudio(outPath, freq = 440, duration = 1.0) {
       } finally {
         config.STORYBOARDS_DIR = origSbDir;
       }
-      console.log('  [PASS] CLI deferral, empty loop, discovered headless loop & renderStoryboard failedCount verified.\n');
+      console.log('  [PASS] CLI behavioral tests, empty loop, discovered headless loop & renderStoryboard failedCount verified.\n');
+
+      // =========================================================================
+      // Test 8: Compositor identifier sanitization & shotId parity across modes
+      // =========================================================================
+      console.log('Test 8: compositor.assembleStoryboard identifier sanitization & shotId consistency...');
+      const sanEpSlug = `san_ep_${process.pid}`;
+      const sanRenderDir = path.join(config.RENDERS_DIR, sanEpSlug);
+      const sanAudioDir = path.join(config.AUDIO_DIR, sanEpSlug);
+      const sanVidOut = path.join(config.OUTPUT_DIR, `${sanEpSlug}_master_720p.mp4`);
+      const sanVidAlias = path.join(config.OUTPUT_DIR, `${sanEpSlug}_master.mp4`);
+      const sanStaticOut = path.join(config.OUTPUT_DIR, `${sanEpSlug}_Master_720p.mp4`);
+      cleanupPaths.push(sanRenderDir, sanAudioDir, sanVidOut, sanVidAlias, sanStaticOut);
+
+      fs.mkdirSync(sanRenderDir, { recursive: true });
+      fs.mkdirSync(sanAudioDir, { recursive: true });
+      // Providers/pipeline_loop sanitize "shot.01" -> "shot_01" and "scene 2" -> "scene_2"
+      createSyntheticMp4(path.join(sanRenderDir, 'shot_01.mp4'), 'indigo', 340);
+      createSyntheticMp4(path.join(sanRenderDir, 'scene_2.mp4'), 'maroon', 480);
+
+      const traversalVidSb = {
+        project: { id: `../${sanEpSlug}`, title: 'Traversal Video Test', aspect_ratio: '16:9', resolution: '../../720p' },
+        hardsub: false,
+        audio_mix: { bgm_volume: 0 },
+        shots: [
+          { id: 'shot.01', flow_prompt: 'Dotted shot id' },
+          { id: 'scene 2', flow_prompt: 'Spaced shot id' }
+        ]
+      };
+      const sanVidRes = await compositor.assembleStoryboard(traversalVidSb);
+      assert.ok(config.isPathContained(config.OUTPUT_DIR, sanVidRes.outputVideoPath), 'Video master path must stay contained inside OUTPUT_DIR');
+      assert.strictEqual(sanVidRes.outputVideoPath, sanVidOut, 'Sanitized project.id and resolution must produce safe filename inside OUTPUT_DIR');
+      assert.ok(fs.existsSync(sanVidRes.outputVideoPath), 'Sanitized video master must exist');
+
+      // Static cuts with traversal project.id, traversal resolution, and dotted/spaced shot IDs
+      fs.writeFileSync(path.join(sanRenderDir, 'shot_01.png'), makeSolidPng(30, 80, 160));
+      fs.writeFileSync(path.join(sanRenderDir, 'scene_2.png'), makeSolidPng(180, 60, 40));
+      createSyntheticAudio(path.join(sanAudioDir, 'master_voice_tight.wav'), 440, 1.2);
+      const traversalStaticSb = {
+        project: { id: `../../${sanEpSlug}`, title: 'Traversal Static Test', aspect_ratio: '16:9' },
+        resolution: '../720p',
+        pacing: 'static_cuts',
+        shots: [
+          { id: 'shot.01', duration: 0.6 },
+          { id: 'scene 2', duration: 0.6 }
+        ]
+      };
+      const sanStaticRes = await compositor.assembleStoryboard(traversalStaticSb);
+      assert.strictEqual(sanStaticRes.mode, 'static_cuts');
+      assert.ok(config.isPathContained(config.OUTPUT_DIR, sanStaticRes.outputVideoPath), 'Static-cuts master path must stay contained inside OUTPUT_DIR');
+      assert.strictEqual(sanStaticRes.outputVideoPath, sanStaticOut, 'Static-cuts must sanitize project.id and resolution');
+      assert.ok(fs.existsSync(sanStaticRes.outputVideoPath));
+      console.log('  [PASS] Identifier sanitization & shotId parity verified for video and static-cuts assembly.\n');
+
+      // =========================================================================
+      // Test 9: Image-mode motion stills & silent-cinema routing (non-hijack regression)
+      // =========================================================================
+      console.log('Test 9: Image-mode motion stills (Ken Burns + subs + BGM) & silent-cinema image storyboards...');
+      // 9a. visuals.engine === 'image_mode' with visuals.pacing === 'motion_video' routes to Ken Burns + subtitles + BGM
+      const motionEpId = `img_motion_${process.pid}`;
+      const motionRenderDir = path.join(config.RENDERS_DIR, motionEpId);
+      const motionAudioDir = path.join(config.AUDIO_DIR, motionEpId);
+      const motionOut = path.join(config.OUTPUT_DIR, `${motionEpId}_master_720p.mp4`);
+      const motionAlias = path.join(config.OUTPUT_DIR, `${motionEpId}_master.mp4`);
+      cleanupPaths.push(motionRenderDir, motionAudioDir, motionOut, motionAlias);
+
+      fs.mkdirSync(motionRenderDir, { recursive: true });
+      fs.mkdirSync(motionAudioDir, { recursive: true });
+      fs.writeFileSync(path.join(motionRenderDir, 'shot_01.png'), makeSolidPng(40, 120, 200));
+      fs.writeFileSync(path.join(motionRenderDir, 'shot_02.png'), makeSolidPng(200, 90, 40));
+      const bgmFile = path.join(tmpDir, 'test_bgm.wav');
+      createSyntheticAudio(bgmFile, 220, 3.0);
+
+      const motionImageSb = {
+        project: { id: motionEpId, title: 'Image Motion Video Test', aspect_ratio: '16:9', resolution: '720p' },
+        visuals: { engine: 'image_mode', pacing: 'motion_video' },
+        hardsub: true,
+        audio_mix: { bgm_path: bgmFile, bgm_volume: 0.2 },
+        shots: [
+          { id: 'shot_01', duration: 0.6, voice: { text: 'First motion line.' } },
+          { id: 'shot_02', duration: 0.6, voice: { text: 'Second motion line.' } }
+        ]
+      };
+      const motionRes = await compositor.assembleStoryboard(motionImageSb);
+      assert.notStrictEqual(motionRes.mode, 'static_cuts', 'image_mode + pacing=motion_video must NOT be hijacked into static_cuts');
+      assert.ok(fs.existsSync(path.join(motionRenderDir, 'shot_01.mp4')), 'Ken Burns renderMotionStill must generate shot_01.mp4 inside epRenderDir');
+      assert.ok(fs.existsSync(path.join(motionRenderDir, 'shot_02.mp4')), 'Ken Burns renderMotionStill must generate shot_02.mp4 inside epRenderDir');
+      assert.ok(fs.existsSync(path.join(motionRenderDir, 'subtitles.ass')), 'Motion stills route must generate subtitles.ass');
+      assert.ok(fs.existsSync(motionRes.outputVideoPath), 'Motion stills master MP4 must exist');
+      assert.ok(motionRes.duration > 0);
+
+      // 9b. render_mode === 'image' with per-shot motion_effect routes to Ken Burns (not static_cuts)
+      const effectEpId = `img_effect_${process.pid}`;
+      const effectRenderDir = path.join(config.RENDERS_DIR, effectEpId);
+      const effectOut = path.join(config.OUTPUT_DIR, `${effectEpId}_master_720p.mp4`);
+      const effectAlias = path.join(config.OUTPUT_DIR, `${effectEpId}_master.mp4`);
+      cleanupPaths.push(effectRenderDir, effectOut, effectAlias);
+
+      fs.mkdirSync(effectRenderDir, { recursive: true });
+      fs.writeFileSync(path.join(effectRenderDir, 'shot_01.png'), makeSolidPng(90, 40, 180));
+      const effectImageSb = {
+        project: { id: effectEpId, title: 'Per-Shot Motion Effect Test', aspect_ratio: '16:9', resolution: '720p' },
+        render_mode: 'image',
+        hardsub: false,
+        audio_mix: { bgm_volume: 0 },
+        shots: [
+          { id: 'shot_01', duration: 0.6, motion_effect: 'pan_left' }
+        ]
+      };
+      const effectRes = await compositor.assembleStoryboard(effectImageSb);
+      assert.notStrictEqual(effectRes.mode, 'static_cuts', 'render_mode=image with shot.motion_effect must NOT route to static_cuts');
+      assert.ok(fs.existsSync(path.join(effectRenderDir, 'shot_01.mp4')), 'Per-shot motion_effect must render Ken Burns clip in epRenderDir');
+      assert.ok(fs.existsSync(effectRes.outputVideoPath));
+
+      // 9c. render_mode === 'image' + mode === 'cinema_silent' (no voice audio) routes to Silent-Cinema without failing
+      const silentImgEpId = `img_silent_${process.pid}`;
+      const silentImgRenderDir = path.join(config.RENDERS_DIR, silentImgEpId);
+      const silentImgOut = path.join(config.OUTPUT_DIR, `${silentImgEpId}_Master.mp4`);
+      const silentImgAlias = path.join(config.OUTPUT_DIR, `${silentImgEpId}_master.mp4`);
+      cleanupPaths.push(silentImgRenderDir, silentImgOut, silentImgAlias);
+
+      fs.mkdirSync(silentImgRenderDir, { recursive: true });
+      fs.writeFileSync(path.join(silentImgRenderDir, 'shot_01.png'), makeSolidPng(25, 110, 90));
+      fs.writeFileSync(path.join(silentImgRenderDir, 'shot_02.png'), makeSolidPng(170, 80, 120));
+      const silentImageSb = {
+        project: { id: silentImgEpId, title: 'Silent Cinema Image Test', aspect_ratio: '16:9' },
+        render_mode: 'image',
+        mode: 'cinema_silent',
+        output_resolution: { width: 320, height: 180 },
+        fps: 24,
+        xfade_duration: 0.2,
+        audio_mix: { bgm_path: bgmFile, bgm_volume: 0.5 },
+        shots: [
+          { id: 'shot_01', duration: 0.8 },
+          { id: 'shot_02', duration: 0.8 }
+        ]
+      };
+      const silentImgRes = await compositor.assembleStoryboard(silentImageSb);
+      assert.notStrictEqual(silentImgRes.mode, 'static_cuts', 'render_mode=image + mode=cinema_silent must NOT route to static_cuts');
+      assert.strictEqual(silentImgRes.outputVideoPath, silentImgOut);
+      assert.ok(fs.existsSync(silentImgRes.outputVideoPath), 'Silent-cinema image storyboard must assemble master MP4 without voice audio');
+      assert.ok(silentImgRes.duration > 0);
+      console.log('  [PASS] Image-mode motion stills & silent-cinema image storyboards verified.\n');
 
     } finally {
       bridge.ensureBridge = origEnsureBridge;
@@ -758,6 +1114,11 @@ function createSyntheticAudio(outPath, freq = 440, duration = 1.0) {
     console.log('=== ALL HEADLESS ORCHESTRATION & FAIL-CLOSED TESTS PASSED ===');
   } finally {
     config.WIN_DOWNLOADS_DIR = origWinDownloads;
+    if (prevManifestRaw !== null) {
+      fs.writeFileSync(manifestPath, prevManifestRaw, 'utf8');
+    } else if (fs.existsSync(manifestPath)) {
+      try { fs.unlinkSync(manifestPath); } catch {}
+    }
     for (const p of cleanupPaths) {
       try {
         if (p && fs.existsSync(p)) {

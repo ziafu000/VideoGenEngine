@@ -993,26 +993,23 @@ async function main() {
         const channelArg = args.find(a => a.startsWith('--channel='));
         const channel = channelArg ? channelArg.split('=')[1] : null;
 
-        let loadedSb = null;
-        let isSilentCinema = false;
-        try {
-          loadedSb = loadStoryboard(sbArg).data;
-          isSilentCinema = compositor.isSilentCinemaStoryboard(loadedSb);
-        } catch {}
+        const { data: loadedSb } = loadStoryboard(sbArg);
+        const isSilentCinema = compositor.isSilentCinemaStoryboard(loadedSb);
         const effectiveSkipVoice = skipVoice || isSilentCinema;
         const renderBridgeOpts = {
           provider: parsedFlags.provider,
           model: parsedFlags.model,
           imageModel: parsedFlags.imageModel
         };
-        const renderNeedsBridge = !skipRender && (!loadedSb || providers.storyboardRequiresBridge(loadedSb, renderBridgeOpts));
-        const voiceNeedsBridge = !effectiveSkipVoice && tts.ttsProviderRequiresBridge(loadedSb || {});
+        const renderNeedsBridge = !skipRender && providers.storyboardRequiresBridge(loadedSb, renderBridgeOpts);
+        const voiceNeedsBridge = !effectiveSkipVoice && tts.ttsProviderRequiresBridge(loadedSb);
 
         if (renderNeedsBridge || voiceNeedsBridge || !noUpload) {
           const requiredTabs = new Set();
           if (renderNeedsBridge) {
-            const reqTabs = loadedSb ? providers.getRequiredBridgeTabs(loadedSb, renderBridgeOpts) : ['flow'];
-            for (const tab of reqTabs) requiredTabs.add(tab);
+            for (const tab of providers.getRequiredBridgeTabs(loadedSb, renderBridgeOpts)) {
+              requiredTabs.add(tab);
+            }
           }
           if (voiceNeedsBridge) {
             requiredTabs.add('elevenlabs');
