@@ -184,16 +184,18 @@ See the [CLI Command Reference in README.md](README.md#-cli-command-reference-vi
 ### Phase 2: Visual Rendering (`./videogen previz` / `./videogen render` / `./videogen character`)
 - Optionally compiles Forma 3D props and renders headless Blender 3D previz clips (`./videogen previz`, or inline via `./videogen render --with-previz`; see [§8.6](#86-opt-in-3d-base-reference-engine--forma-parametric-assets-videogen-asset3d-videogen-previz)).
 - Auto-creates `characters[]` on Flow `/character` if declared.
-- Locks Flow UI settings, attaches `@Character` chips and local `video`/`image` references, runs Jev safety screening, and downloads verified media (`ffprobe` validated for video, MD5 deduplicated for images) into `renders/<project>/`.
+- Locks Flow UI settings, attaches `@Character` chips and local `video`/`image` references, runs Jev safety screening, and downloads verified media atomically (`.tmp` -> `ffprobe` validation -> rename) into `renders/<project>/` with required sidecar `.hash` validation incorporating prompt, resolution, aspect ratio, clip duration, flow mode, provider, model, and ingredient fingerprints.
 
 ### Phase 3: Voiceover Synthesis (`./videogen voice`)
-- Runs configured provider (`vieneu`, `f5-tts`, or `elevenlabs`), applies silence trimming/EQ where configured, and outputs per-shot or clause audio into `audio/<project>/`.
+- Runs configured provider (`vieneu`, `f5-tts`, or `elevenlabs`), applies silence trimming/EQ where configured, caches outputs deterministically via SHA-256 sidecars (`.voice_<shotId>.hash`), writes audio atomically, and outputs per-shot or clause audio plus `audio/<project>/clause_timings.json` (input storyboard JSON is never mutated on disk unless `--write-back-durations` is explicitly passed).
 
 ### Phase 4: Subtitle Generation (`./videogen subs`)
 - Compiles Dual-Zone ASS or Kinetic Shorts ASS when `hardsub: true`; skipped when `hardsub: false`.
 
 ### Phase 5: Master Assembly & Visual QA (`./videogen assemble`, `./videogen verify`)
-- Validates unique MD5 checksums across video and audio inputs, composites master MP4 into `output/`, and extracts verification frames with `./videogen verify <video> [timestamps...]`.
+- Validates unique MD5 checksums across video and audio inputs, composites master MP4 into `output/`, computes O(1)-RAM streaming SHA-256 artifact hashes for publication idempotency, and extracts verification frames with `./videogen verify <video> [timestamps...]`.
+- **Opt-In Downloads Sync:** Copying finished masters, Shorts, and thumbnails into `WIN_DOWNLOADS_DIR` is **disabled by default** (keeping headless servers and tests clean). Set `VIDEOGEN_SYNC_DOWNLOADS=1` in `.env` to opt in.
+- **Lifecycle & Bounded Timeouts:** `engine/lifecycle.js` installs `SIGINT`/`SIGTERM` handlers to clean up tracked subprocesses, pooled CDP clients, and registered scratch directories, and enforces configurable timeouts (`VIDEOGEN_FFMPEG_TIMEOUT_MS`, `VIDEOGEN_FFPROBE_TIMEOUT_MS`, `VIDEOGEN_TTS_TIMEOUT_MS`, `VIDEOGEN_HYPERFRAMES_TIMEOUT_MS`, `VIDEOGEN_HTTP_TIMEOUT_MS`).
 
 ### Phase 6: Publishing & Archival (`./videogen upload`, `facebook`, `tiktok`, `archive`)
 - Publishes or schedules via CDP and optionally archives assets out of the repo working tree.

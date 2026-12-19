@@ -1,7 +1,7 @@
 const fs = require('fs');
 const path = require('path');
-const { execFileSync } = require('child_process');
 const config = require('./config');
+const lifecycle = require('./lifecycle');
 
 /**
  * Generate ASS subtitle overlay for 9:16 Shorts with Option B (Cinematic Blur Overlay)
@@ -59,8 +59,10 @@ async function renderShort({
   ctaSub,
   outputVideoPath
 }) {
-  const tempDir = path.join(config.RENDERS_DIR, 'temp_shorts');
-  if (!fs.existsSync(tempDir)) fs.mkdirSync(tempDir, { recursive: true });
+  const tempBase = path.join(config.RENDERS_DIR, 'temp_shorts');
+  if (!fs.existsSync(tempBase)) fs.mkdirSync(tempBase, { recursive: true });
+  const tempDir = fs.mkdtempSync(path.join(tempBase, 'short_'));
+  lifecycle.registerTempDir(tempDir);
 
   const shortId = config.sanitizeIdentifier(path.basename(outputVideoPath, '.mp4'), 'short');
   const tempAss = path.resolve(tempDir, `overlay_${shortId}.ass`);
@@ -98,7 +100,7 @@ async function renderShort({
     if (!fs.existsSync(outDir)) fs.mkdirSync(outDir, { recursive: true });
 
     console.log(`    - Đang tổng hợp 9:16 Cinematic Blur Overlay (1-Pass)...`);
-    execFileSync('ffmpeg', [
+    lifecycle.runExecFileSync('ffmpeg', [
       '-nostdin',
       '-y',
       '-ss', String(startTime),
@@ -114,7 +116,7 @@ async function renderShort({
       '-c:a', 'aac',
       '-b:a', '192k',
       config.toWinPath(outputVideoPath)
-    ], { stdio: ['ignore', 'pipe', 'ignore'] });
+    ], { stdio: ['ignore', 'pipe', 'ignore'], timeout: lifecycle.getFfmpegTimeoutMs() });
 
     const stat = fs.statSync(outputVideoPath);
     const sizeMB = (stat.size / 1024 / 1024).toFixed(2);
@@ -126,11 +128,12 @@ async function renderShort({
     };
   } finally {
     try {
-      if (fs.existsSync(tempAss)) fs.unlinkSync(tempAss);
-      if (fs.existsSync(tempDir) && fs.readdirSync(tempDir).length === 0) {
-        fs.rmdirSync(tempDir);
+      if (fs.existsSync(tempDir)) fs.rmSync(tempDir, { recursive: true, force: true });
+      if (fs.existsSync(tempBase) && fs.readdirSync(tempBase).length === 0) {
+        fs.rmdirSync(tempBase);
       }
     } catch {}
+    lifecycle.unregisterTempDir(tempDir);
   }
 }
 
@@ -208,7 +211,7 @@ async function generateAllShorts({
       console.log(`    [→] Đã đồng bộ sang: ${winTarget}`);
     }
 
-    if (config.WIN_DOWNLOADS_DIR && fs.existsSync(config.WIN_DOWNLOADS_DIR)) {
+    if (config.shouldSyncDownloads() && config.WIN_DOWNLOADS_DIR && fs.existsSync(config.WIN_DOWNLOADS_DIR)) {
       const winDlTarget = path.join(config.WIN_DOWNLOADS_DIR, path.basename(outPath));
       fs.copyFileSync(outPath, winDlTarget);
     }

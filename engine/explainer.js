@@ -8,8 +8,8 @@
 
 const fs = require('fs');
 const path = require('path');
-const { execFileSync } = require('child_process');
 const config = require('./config');
+const lifecycle = require('./lifecycle');
 const providers = require('./providers');
 
 function parseScenesJsonFile(filePath) {
@@ -238,7 +238,7 @@ function getAudioDuration(filePath) {
   try {
     if (fs.existsSync(filePath)) {
       const winPath = config.toWinPath(filePath);
-      const out = execFileSync('ffprobe', [
+      const out = lifecycle.runExecFileSync('ffprobe', [
         '-v', 'error',
         '-show_entries', 'format=duration',
         '-of', 'default=noprint_wrappers=1:nokey=1',

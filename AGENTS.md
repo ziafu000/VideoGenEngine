@@ -127,7 +127,7 @@ Configured via `voice.provider` (`vieneu`, `f5-tts`, `elevenlabs`), each reading
 1. **Video Mode (`Omni 1.2 Flash` / `Omni 1.1 Flash` / `Veo 3.1`):**
    - Supports `16:9` (`crop_16_9`) and `9:16` (`crop_9_16`), optional `flow_mode: "ingredients"` with exact ingredient matching (`matchExactIngredientOption`), and Flow `/character` asset creation (`./videogen character`).
    - Cloud 1080p Super-Resolution is monitored via TypeSafe Jev (`browser-jev classify`), falling back to 720p direct CDN on cloud queue errors (~70ms).
-   - Existing clips validated by `ffprobe` are skipped unless `--force` is passed or the provider/model/ingredient content hash changed.
+   - Existing clips validated by `ffprobe` are skipped only when a matching sidecar `.hash` exists (covering prompt, provider/model, resolution, ratio, duration, flow mode, and ingredients) and `--force` is not set.
 2. **Image Mode (`Nano Banana 3` default / `Nano Banana Pro` — 0 Credits):**
    - `ensureFlowSettings` locks Google Flow into Image mode, target aspect ratio, and the resolved image model via `engine/providers/catalog.js` before batch submission (fail-closed on empty DOM or missing dropdown option).
    - Downloads signed CDN images inside the authenticated Chrome session via CDP `evaluate()` returning Base64 (sliced with `indexOf(',')` to avoid string duplication), enforces MD5 deduplication against `seenHashes`, and prunes offscreen Flow DOM/Blob memory (`pruneFlowDomMemory`, `cdp.releaseMemory`).

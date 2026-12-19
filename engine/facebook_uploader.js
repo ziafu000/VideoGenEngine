@@ -13,6 +13,7 @@
 const fs = require('fs');
 const path = require('path');
 const config = require('./config');
+const lifecycle = require('./lifecycle');
 const { CDPClient, listPages, sleep } = require('./cdp');
 const jev = require('./jev');
 
@@ -143,7 +144,10 @@ async function getFacebookTab() {
   // 4. If no suitable tab found, open a dedicated tab
   if (!fbTab) {
     console.log(`[-] Mở tab Meta Business Suite mới tại: ${DEFAULT_COMPOSER_URL}`);
-    const res = await fetch(`${config.CDP_URL}/json/new?${DEFAULT_COMPOSER_URL}`, { method: 'PUT' });
+    const res = await fetch(`${config.CDP_URL}/json/new?${DEFAULT_COMPOSER_URL}`, {
+      method: 'PUT',
+      signal: AbortSignal.timeout(lifecycle.getHttpTimeoutMs())
+    });
     if (!res.ok) {
       throw new Error(`Không thể mở tab Meta Business Suite qua CDP: ${res.statusText}`);
     }
@@ -153,7 +157,9 @@ async function getFacebookTab() {
 
   if (fbTab && fbTab.id) {
     try {
-      await fetch(`${config.CDP_URL}/json/activate/${fbTab.id}`);
+      await fetch(`${config.CDP_URL}/json/activate/${fbTab.id}`, {
+        signal: AbortSignal.timeout(lifecycle.getHttpTimeoutMs())
+      });
     } catch {}
   }
 

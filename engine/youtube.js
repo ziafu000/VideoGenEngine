@@ -2,6 +2,7 @@ const path = require('path');
 const { fork } = require('child_process');
 const config = require('./config');
 const jev = require('./jev');
+const lifecycle = require('./lifecycle');
 
 async function uploadVideo({
   videoPath,
@@ -43,10 +44,10 @@ async function uploadVideo({
 
   return new Promise((resolve, reject) => {
     let stdoutData = '';
-    const child = forkFn(uploaderScript, args, {
+    const child = lifecycle.trackChildProcess(forkFn(uploaderScript, args, {
       stdio: ['ignore', 'pipe', 'inherit', 'ipc'],
       timeout: 40 * 60 * 1000 // Subprocess timeout (A12): covers the upload and checks waits
-    });
+    }));
 
     if (child.stdout) {
       child.stdout.on('data', (chunk) => {
@@ -83,13 +84,42 @@ async function uploadVideo({
   });
 }
 
-async function getStatus() {
+async function getStatus(deps = {}) {
+  const forkFn = deps.fork || fork;
+  const timeoutMs = (typeof deps.timeoutMs === 'number' && Number.isFinite(deps.timeoutMs) && deps.timeoutMs > 0)
+    ? deps.timeoutMs
+    : lifecycle.getHttpTimeoutMs() * 2;
   const uploaderScript = path.join(__dirname, 'youtube_uploader.js');
   return new Promise((resolve, reject) => {
-    const child = fork(uploaderScript, ['status'], { stdio: 'inherit' });
-    child.on('exit', (code) => {
+    let settled = false;
+    const child = lifecycle.trackChildProcess(forkFn(uploaderScript, ['status'], {
+      stdio: 'inherit',
+      timeout: timeoutMs
+    }));
+
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      try { child.kill('SIGTERM'); } catch {}
+      setTimeout(() => {
+        try { child.kill('SIGKILL'); } catch {}
+      }, 1000).unref();
+      reject(new Error(`YouTube status check timed out after ${timeoutMs}ms`));
+    }, timeoutMs);
+
+    child.on('error', (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      reject(new Error(`YouTube status check error: ${err.message}`));
+    });
+
+    child.on('exit', (code, signal) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
       if (code === 0) resolve(true);
-      else reject(new Error(`YouTube status check exited with code ${code}`));
+      else reject(new Error(`YouTube status check exited with code ${code}${signal ? ` (signal ${signal})` : ''}`));
     });
   });
 }

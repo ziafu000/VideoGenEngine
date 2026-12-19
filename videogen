@@ -25,6 +25,7 @@
 const fs = require('fs');
 const path = require('path');
 const config = require('./engine/config');
+const lifecycle = require('./engine/lifecycle');
 const { assertValidStoryboard } = require('./engine/storyboard_validator');
 const bridge = require('./engine/bridge');
 const providers = require('./engine/providers');
@@ -207,10 +208,12 @@ Commands:
       Create character assets from storyboard "characters[]" (default Nano Banana 3;
       skips existing exact-name matches unless --force is set).
 
-  ./videogen voice <storyboard.json> [shot_01 shot_02...]
+  ./videogen voice <storyboard.json> [shot_01 shot_02...] [--force] [--write-back-durations]
       Synthesize narration using the configured TTS provider (local VieNeu-TTS,
       local F5-TTS zero-shot cloning, or optional ElevenLabs CDP) into
-      audio/<project>/.
+      audio/<project>/ with SHA-256 content-hash caching. Writes measured clause
+      timings to audio/<project>/clause_timings.json without mutating input
+      storyboards unless --write-back-durations is passed.
 
   ./videogen subs <storyboard.json>
       Generate ASS and SRT subtitles from storyboard timings:
@@ -254,13 +257,13 @@ Commands:
   ./videogen tiktok <storyboard.json | video.mp4> [thumbnail.jpg] ["caption"] [--schedule "DD/MM/YYYY HH:mm"]
       Upload or schedule a vertical clip to TikTok Studio via CDP.
 
-  ./videogen run <storyboard.json> [--provider=<name>] [--model=<id>] [--image-model=<id>] [--720p] [--draft] [--public] [--visibility=<v>] [--platform=<p>] [--channel=<c>] [--no-upload] [--skip-render] [--skip-voice] [--force] [--allow-partial]
+  ./videogen run <storyboard.json> [--provider=<name>] [--model=<id>] [--image-model=<id>] [--720p] [--draft] [--public] [--visibility=<v>] [--platform=<p>] [--channel=<c>] [--no-upload] [--skip-render] [--skip-voice] [--force] [--allow-partial] [--write-back-durations]
       Run the end-to-end production pipeline: Render -> Voice -> Assemble ->
       Upload. Skips Chrome CDP when no browser-backed step is needed, defaults
       uploads to private, and fails closed on shot/TTS errors unless
       --allow-partial is passed.
 
-  ./videogen loop [storyboard_files...] [--provider=<name>] [--model=<id>] [--image-model=<id>] [--draft] [--public] [--visibility=<v>] [--platform=<p>] [--channel=<c>] [--no-upload] [--skip-render] [--skip-voice] [--720p] [--force] [--allow-partial]
+  ./videogen loop [storyboard_files...] [--provider=<name>] [--model=<id>] [--image-model=<id>] [--draft] [--public] [--visibility=<v>] [--platform=<p>] [--channel=<c>] [--no-upload] [--skip-render] [--skip-voice] [--720p] [--force] [--allow-partial] [--write-back-durations]
       Run sequential batch production across specified storyboards or all
       storyboards/*.json, skipping already-valid renders/audio automatically.
 ==============================================================================
@@ -268,6 +271,7 @@ Commands:
 }
 
 async function main() {
+  lifecycle.installSignalHandlers();
   const args = process.argv.slice(2);
   const command = args[0];
 
@@ -566,20 +570,23 @@ async function main() {
 
       case 'voice': {
         const parsed = parseAndValidateFlags('voice', args.slice(1), {
-          boolFlags: [],
+          boolFlags: ['--force', '--write-back-durations'],
           valueFlags: []
         });
         const sbArg = parsed.positional[0];
         if (!sbArg) {
-          console.error('[!] Please provide a storyboard path: ./videogen voice <storyboard.json> [shots...]');
+          console.error('[!] Please provide a storyboard path: ./videogen voice <storyboard.json> [shots...] [--force] [--write-back-durations]');
           process.exit(1);
         }
-        const { data: sb } = loadStoryboard(sbArg);
+        const { path: sbPath, data: sb } = loadStoryboard(sbArg);
         if (tts.ttsProviderRequiresBridge(sb)) {
           await bridge.ensureBridge({ tabs: ['elevenlabs'] });
         }
         const targetShots = parsed.positional.slice(1);
-        await tts.generateAllVoices(sb, targetShots, sbArg);
+        await tts.generateAllVoices(sb, targetShots, sbPath, {
+          force: parsed.flags.has('--force'),
+          writeBackDurations: parsed.flags.has('--write-back-durations')
+        });
         break;
       }
 
@@ -1006,7 +1013,8 @@ async function main() {
           boolFlags: [
             '--draft', '--public', '--no-upload', '--no-up',
             '--skip-render', '--no-render', '--skip-voice', '--no-voice',
-            '--720p', '--force', '--allow-partial'
+            '--720p', '--force', '--allow-partial',
+            '--write-back-durations'
           ],
           valueFlags: ['--provider', '--model', '--image-model', '--visibility', '--platform', '--channel']
         });
@@ -1070,7 +1078,8 @@ async function main() {
           channel,
           provider,
           model,
-          imageModel
+          imageModel,
+          writeBackDurations: parsed.flags.has('--write-back-durations')
         });
 
         if (!runReport.publicationSuccess) {
@@ -1085,7 +1094,8 @@ async function main() {
           boolFlags: [
             '--draft', '--public', '--no-upload', '--no-up',
             '--skip-render', '--no-render', '--skip-voice', '--no-voice',
-            '--720p', '--force', '--allow-partial'
+            '--720p', '--force', '--allow-partial',
+            '--write-back-durations'
           ],
           valueFlags: ['--provider', '--model', '--image-model', '--visibility', '--platform', '--channel']
         });
@@ -1158,7 +1168,8 @@ async function main() {
           channel,
           provider,
           model,
-          imageModel
+          imageModel,
+          writeBackDurations: parsed.flags.has('--write-back-durations')
         });
 
         if (!loopReport.success) {

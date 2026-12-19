@@ -1,9 +1,9 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { execFileSync } = require('child_process');
 const { getClientForPage, sleep } = require('./cdp');
 const config = require('./config');
+const lifecycle = require('./lifecycle');
 const jev = require('./jev');
 
 // Built-in generic fallback profiles for multi-speaker voiceover on Eleven v3
@@ -504,7 +504,7 @@ async function generateClip(cdp, rawText, destFile, profile, previousAudioHashes
       const resVal = b64Data?.result?.value;
       if (resVal && resVal.ok && resVal.b64 && resVal.size > 2000) {
         const buffer = Buffer.from(resVal.b64, 'base64');
-        fs.writeFileSync(destFile, buffer);
+        lifecycle.writeFileAtomically(destFile, buffer);
         audioSaved = true;
       }
     } catch (err) {
@@ -533,7 +533,7 @@ async function generateClip(cdp, rawText, destFile, profile, previousAudioHashes
           const downloadedFile = path.join(config.WIN_DOWNLOADS_DIR, newest.name);
           try {
             if (fs.existsSync(downloadedFile) && fs.statSync(downloadedFile).size > 2000) {
-              fs.copyFileSync(downloadedFile, destFile);
+              lifecycle.writeFileAtomically(destFile, fs.readFileSync(downloadedFile));
               audioSaved = true;
               break;
             }
@@ -642,17 +642,92 @@ function probeAudioDuration(filePath) {
   try {
     if (!filePath || !fs.existsSync(filePath)) return 0;
     const winPath = config.toWinPath(filePath);
-    const out = execFileSync('ffprobe', [
+    const out = lifecycle.runExecFileSync('ffprobe', [
       '-v', 'error',
       '-show_entries', 'format=duration',
       '-of', 'default=noprint_wrappers=1:nokey=1',
       winPath
-    ], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    ], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: lifecycle.getFfprobeTimeoutMs() }).trim();
     const val = parseFloat(out);
     return (!isNaN(val) && val > 0) ? Math.round(val * 100) / 100 : 0;
   } catch {
     return 0;
   }
+}
+
+/**
+ * Compute a deterministic fingerprint for a local reference audio file (used by F5-TTS cache hashing).
+ * @param {string|null} refAudioPath
+ * @returns {string}
+ */
+function computeRefAudioFingerprint(refAudioPath) {
+  if (!refAudioPath || typeof refAudioPath !== 'string') return '';
+  const resolved = path.resolve(refAudioPath);
+  if (!fs.existsSync(resolved)) return `${resolved}:missing`;
+  try {
+    const stat = fs.statSync(resolved);
+    const digest = crypto.createHash('sha256').update(fs.readFileSync(resolved)).digest('hex').slice(0, 16);
+    return `${resolved}:${stat.size}:${Math.trunc(stat.mtimeMs)}:${digest}`;
+  } catch {
+    return `${resolved}:unreadable`;
+  }
+}
+
+/**
+ * Compute deterministic SHA-256 content hash for a TTS shot across provider, text, voice/profile,
+ * speed/temperature, reference audio/text, and studio EQ settings.
+ */
+function computeTtsShotHash({
+  provider = '',
+  text = '',
+  voice = '',
+  profile = '',
+  speed = null,
+  temperature = null,
+  refAudioFingerprint = '',
+  refText = '',
+  studioEq = null
+} = {}) {
+  const normNum = (v) => {
+    if (v === null || v === undefined || v === '') return null;
+    const n = Number(v);
+    return Number.isFinite(n) ? n : null;
+  };
+  const payload = JSON.stringify({
+    v: 1,
+    provider: String(provider || '').trim().toLowerCase(),
+    text: cleanDialogueText(String(text || '')),
+    voice: voice ? String(voice).trim() : '',
+    profile: profile ? String(profile).trim() : '',
+    speed: normNum(speed),
+    temperature: normNum(temperature),
+    refAudioFingerprint: refAudioFingerprint ? String(refAudioFingerprint) : '',
+    refText: refText ? String(refText).trim() : '',
+    studioEq: studioEq === null || studioEq === undefined ? null : Boolean(studioEq)
+  });
+  return crypto.createHash('sha256').update(payload).digest('hex');
+}
+
+/**
+ * Determine whether a cached TTS audio file can be skipped.
+ * Skips ONLY when the output MP3 exists (> 2000 bytes) AND its sidecar `.voice_<shotId>.hash` matches.
+ */
+function shouldSkipCachedTts(destFile, hashFile, contentHash) {
+  if (!destFile || !fs.existsSync(destFile)) {
+    return { skip: false, reason: 'missing' };
+  }
+  const size = fs.statSync(destFile).size;
+  if (size <= 2000) {
+    return { skip: false, reason: 'file_too_small', size };
+  }
+  if (!hashFile || !fs.existsSync(hashFile)) {
+    return { skip: false, reason: 'hash_missing', size };
+  }
+  const storedHash = fs.readFileSync(hashFile, 'utf8').trim();
+  if (storedHash !== contentHash) {
+    return { skip: false, reason: 'content_hash_changed', size };
+  }
+  return { skip: true, reason: 'valid_cached', size };
 }
 
 const DEFAULT_F5_REF_AUDIO = path.join(config.ASSETS_DIR, 'voices', 'reference_voice.wav');
@@ -680,7 +755,7 @@ function isNonSpokenMarker(text, storyboardData = null) {
  * Sync clause-indexed audio alias (voice_clause_XXX.mp3 <-> voice_shot_YYY.mp3)
  * and assemble master_voice_clauses.wav / master_voice_tight.wav for static cut composition.
  */
-function buildMasterClauseAudio(storyboardData, outDir, sbPath = null) {
+function buildMasterClauseAudio(storyboardData, outDir, sbPath = null, options = {}) {
   if (!storyboardData || !outDir || !fs.existsSync(outDir)) return null;
   const shots = storyboardData.shots || [];
   if (shots.length === 0) return null;
@@ -699,14 +774,16 @@ function buildMasterClauseAudio(storyboardData, outDir, sbPath = null) {
         clauseId,
         primaryShot: s,
         primaryShotId: shotId,
-        subShots: [s]
+        subShots: [{ shot: s, shotId }]
       });
     } else {
-      clauseGroups[clauseGroups.length - 1].subShots.push(s);
+      clauseGroups[clauseGroups.length - 1].subShots.push({ shot: s, shotId });
     }
   }
 
   const clauseAudioFiles = [];
+  const clauseTimings = [];
+  const shotDurations = {};
   let durationsUpdated = false;
 
   // Determine required voiceover groups (A07)
@@ -745,13 +822,14 @@ function buildMasterClauseAudio(storyboardData, outDir, sbPath = null) {
         (group.subShots.length === 1 && group.primaryShot.flow_prompt && group.primaryShot.duration_sec >= 8)
       );
       const measuredDur = probeAudioDuration(activeAudio);
+      const groupShotsTiming = [];
       if (measuredDur > 0 && group.subShots.length > 0) {
         if (!isFixedVideoTimeline) {
-          const currentTotal = group.subShots.reduce((sum, sub) => sum + (Number(sub.duration) || 1.0), 0);
+          const currentTotal = group.subShots.reduce((sum, entry) => sum + (Number(entry.shot.duration) || 1.0), 0);
           if (currentTotal > 0 && Math.abs(currentTotal - measuredDur) > 0.05) {
             let allocated = 0;
             for (let k = 0; k < group.subShots.length; k++) {
-              const sub = group.subShots[k];
+              const { shot: sub, shotId: subId } = group.subShots[k];
               if (k === group.subShots.length - 1) {
                 sub.duration = Math.max(0.2, Math.round((measuredDur - allocated) * 100) / 100);
               } else {
@@ -760,18 +838,33 @@ function buildMasterClauseAudio(storyboardData, outDir, sbPath = null) {
                 sub.duration = scaled;
                 allocated += scaled;
               }
+              shotDurations[subId] = sub.duration;
+              groupShotsTiming.push({ id: subId, duration: sub.duration });
             }
             durationsUpdated = true;
+          } else {
+            for (const { shot: sub, shotId: subId } of group.subShots) {
+              const durVal = Number(sub.duration) || measuredDur;
+              shotDurations[subId] = durVal;
+              groupShotsTiming.push({ id: subId, duration: durVal });
+            }
           }
         }
         for (let k = 0; k < group.subShots.length; k++) {
-          const sub = group.subShots[k];
+          const { shot: sub } = group.subShots[k];
           if (sub.audio) {
             sub.audio.file = activeAudio;
             sub.audio.voice_duration = measuredDur;
           }
         }
       }
+      clauseTimings.push({
+        clause_id: group.clauseId,
+        primary_shot_id: group.primaryShotId,
+        audio_file: activeAudio,
+        measured_duration_sec: measuredDur,
+        shots: groupShotsTiming
+      });
     }
   }
 
@@ -787,21 +880,22 @@ function buildMasterClauseAudio(storyboardData, outDir, sbPath = null) {
     const winF = config.toWinPath(f).replace(/\\/g, '/').replace(/'/g, "'\\''");
     return `file '${winF}'`;
   });
-  fs.writeFileSync(concatListPath, concatLines.join('\n') + '\n', 'utf8');
+  lifecycle.writeFileAtomically(concatListPath, concatLines.join('\n') + '\n', 'utf8');
 
   const masterClausesPath = path.join(outDir, 'master_voice_clauses.wav');
   const masterTightPath = path.join(outDir, 'master_voice_tight.wav');
   const masterVoicePath = path.join(outDir, 'master_voice.wav');
+  const timingsPath = path.join(outDir, 'clause_timings.json');
 
   try {
-    execFileSync('ffmpeg', [
+    lifecycle.runExecFileSync('ffmpeg', [
       '-y',
       '-f', 'concat',
       '-safe', '0',
       '-i', config.toWinPath(concatListPath),
       '-c:a', 'pcm_s16le',
       config.toWinPath(masterClausesPath)
-    ], { stdio: 'ignore' });
+    ], { stdio: 'ignore', timeout: lifecycle.getFfmpegTimeoutMs() });
 
     if (fs.existsSync(masterClausesPath)) {
       fs.copyFileSync(masterClausesPath, masterTightPath);
@@ -813,9 +907,24 @@ function buildMasterClauseAudio(storyboardData, outDir, sbPath = null) {
     console.warn(`    [!] Không thể ghép master_voice_clauses.wav qua ffmpeg: ${err.message}`);
   }
 
-  if (durationsUpdated && sbPath && typeof sbPath === 'string' && fs.existsSync(sbPath)) {
+  // Write measured clause timings to a non-destructive sidecar file in audio/<ep>/clause_timings.json
+  try {
+    const timingsPayload = {
+      generated_at: new Date().toISOString(),
+      audio_master: fs.existsSync(masterClausesPath) ? masterClausesPath : null,
+      clauses: clauseTimings,
+      shot_durations: shotDurations
+    };
+    lifecycle.writeFileAtomically(timingsPath, JSON.stringify(timingsPayload, null, 2), 'utf8');
+  } catch (err) {
+    console.warn(`    [!] Could not write clause_timings.json sidecar: ${err.message}`);
+  }
+
+  // Never mutate the input storyboard JSON on disk unless explicitly opted in via --write-back-durations
+  const writeBackDurations = Boolean(options && options.writeBackDurations === true);
+  if (writeBackDurations && durationsUpdated && sbPath && typeof sbPath === 'string' && fs.existsSync(sbPath)) {
     try {
-      fs.writeFileSync(sbPath, JSON.stringify(storyboardData, null, 2), 'utf8');
+      lifecycle.writeFileAtomically(sbPath, JSON.stringify(storyboardData, null, 2), 'utf8');
     } catch {}
   }
 
@@ -823,7 +932,7 @@ function buildMasterClauseAudio(storyboardData, outDir, sbPath = null) {
 }
 
 // Generate voices using local VieNeu-TTS v3 Turbo engine (48 kHz)
-async function generateAllVoicesVieNeu(storyboardData, targetShotIds = null, sbPath = null) {
+async function generateAllVoicesVieNeu(storyboardData, targetShotIds = null, sbPath = null, options = {}) {
   const shots = storyboardData.shots || [];
   const baseName = sbPath ? path.basename(sbPath, '.json') : '';
   const rawEpisodeName = storyboardData.series_id ||
@@ -845,11 +954,13 @@ async function generateAllVoicesVieNeu(storyboardData, targetShotIds = null, sbP
   const voiceTemp = (storyboardData.voice && storyboardData.voice.settings && typeof storyboardData.voice.settings.temperature === 'number')
     ? storyboardData.voice.settings.temperature
     : ((storyboardData.voice && typeof storyboardData.voice.temperature === 'number') ? storyboardData.voice.temperature : null);
+  const force = Boolean(options && options.force);
+  const execFn = (options && typeof options.execFn === 'function') ? options.execFn : lifecycle.runExecFileSync;
 
   console.log(`\n=== BẮT ĐẦU TỔNG HỢP VOICE VIENEU (48 kHz): ${episodeName.toUpperCase()} ===`);
   console.log(`Profile: ${profileName} | Thư mục đích: ${outDir}`);
 
-  const pythonBin = config.VIENEU_PYTHON || 'python3';
+  const pythonBin = (options && options.pythonBin) || config.VIENEU_PYTHON || 'python3';
   const runnerScript = path.join(__dirname, 'vieneu_engine.py');
 
   const pendingItems = [];
@@ -875,32 +986,66 @@ async function generateAllVoicesVieNeu(storyboardData, targetShotIds = null, sbP
     }
 
     const destFile = resolveSafeAudioFile(outDir, `voice_${shotId}.mp3`);
+    const hashFile = resolveSafeAudioFile(outDir, `.voice_${shotId}.hash`);
     const safeClauseId = s.clause_id ? config.sanitizeIdentifier(String(s.clause_id), '') : '';
     const clauseFile = safeClauseId ? resolveSafeAudioFile(outDir, `voice_${safeClauseId}.mp3`) : null;
-    if (clauseFile && fs.existsSync(clauseFile) && fs.statSync(clauseFile).size > 2000 && !fs.existsSync(destFile)) {
-      fs.copyFileSync(clauseFile, destFile);
+    const clauseHashFile = safeClauseId ? resolveSafeAudioFile(outDir, `.voice_${safeClauseId}.hash`) : null;
+
+    const itemVoice = (s.voice && s.voice.voice) || voiceName || '';
+    const itemProfile = (s.voice && s.voice.profile) || profileName;
+    const itemTemp = (s.voice && typeof s.voice.temperature === 'number') ? s.voice.temperature : voiceTemp;
+    const contentHash = computeTtsShotHash({
+      provider: 'vieneu',
+      text: voiceoverText,
+      voice: itemVoice,
+      profile: itemProfile,
+      speed: null,
+      temperature: itemTemp,
+      refAudioFingerprint: '',
+      refText: '',
+      studioEq: null
+    });
+
+    if (!force && clauseFile && !fs.existsSync(destFile) && shouldSkipCachedTts(clauseFile, clauseHashFile, contentHash).skip) {
+      lifecycle.writeFileAtomically(destFile, fs.readFileSync(clauseFile));
+      lifecycle.writeFileAtomically(hashFile, contentHash, 'utf8');
     }
-    if (fs.existsSync(destFile) && fs.statSync(destFile).size > 2000) {
+
+    const cacheDecision = force ? { skip: false, reason: 'forced' } : shouldSkipCachedTts(destFile, hashFile, contentHash);
+    if (cacheDecision.skip) {
       if (clauseFile && !fs.existsSync(clauseFile)) {
-        try { fs.copyFileSync(destFile, clauseFile); } catch {}
+        try {
+          lifecycle.writeFileAtomically(clauseFile, fs.readFileSync(destFile));
+          if (clauseHashFile) lifecycle.writeFileAtomically(clauseHashFile, contentHash, 'utf8');
+        } catch {}
       }
-      console.log(`[✓] [${i + 1}/${shots.length}] ${shotId}: File đã tồn tại (${fs.statSync(destFile).size} bytes), bỏ qua.`);
+      console.log(`[✓] [${i + 1}/${shots.length}] ${shotId}: Cached voice matches content hash (${cacheDecision.size} bytes), skipping.`);
       continue;
     }
 
     pendingItems.push({
       shotId,
       clauseFile,
+      clauseHashFile,
+      hashFile,
+      contentHash,
       text: voiceoverText,
       output: destFile,
-      voice: (s.voice && s.voice.voice) || voiceName || undefined,
-      temperature: voiceTemp !== null ? voiceTemp : undefined
+      voice: itemVoice || undefined,
+      temperature: itemTemp !== null ? itemTemp : undefined
     });
   }
 
   if (pendingItems.length > 0) {
     const batchJsonPath = path.join(outDir, `vieneu_batch_${process.pid}_${Date.now()}.json`);
-    fs.writeFileSync(batchJsonPath, JSON.stringify(pendingItems, null, 2), 'utf8');
+    const batchPayload = pendingItems.map(item => ({
+      shotId: item.shotId,
+      text: item.text,
+      output: item.output,
+      ...(item.voice !== undefined ? { voice: item.voice } : {}),
+      ...(item.temperature !== undefined ? { temperature: item.temperature } : {})
+    }));
+    lifecycle.writeFileAtomically(batchJsonPath, JSON.stringify(batchPayload, null, 2), 'utf8');
     console.log(`\n>>> Tổng hợp hàng loạt ${pendingItems.length} phân cảnh qua VieNeu-TTS v3 Turbo (1-Pass CUDA)...`);
     const pyArgs = [
       runnerScript,
@@ -910,10 +1055,16 @@ async function generateAllVoicesVieNeu(storyboardData, targetShotIds = null, sbP
     if (voiceName) pyArgs.push('--voice', voiceName);
     if (voiceTemp !== null) pyArgs.push('--temperature', String(voiceTemp));
     try {
-      execFileSync(pythonBin, pyArgs, { stdio: 'inherit' });
+      execFn(pythonBin, pyArgs, { stdio: 'inherit', timeout: lifecycle.getTtsTimeoutMs() });
       for (const item of pendingItems) {
-        if (item.clauseFile && fs.existsSync(item.output)) {
-          try { fs.copyFileSync(item.output, item.clauseFile); } catch {}
+        if (fs.existsSync(item.output) && fs.statSync(item.output).size > 2000) {
+          try { lifecycle.writeFileAtomically(item.hashFile, item.contentHash, 'utf8'); } catch {}
+          if (item.clauseFile) {
+            try {
+              lifecycle.writeFileAtomically(item.clauseFile, fs.readFileSync(item.output));
+              if (item.clauseHashFile) lifecycle.writeFileAtomically(item.clauseHashFile, item.contentHash, 'utf8');
+            } catch {}
+          }
         }
       }
     } catch (err) {
@@ -926,13 +1077,13 @@ async function generateAllVoicesVieNeu(storyboardData, targetShotIds = null, sbP
     }
   }
 
-  buildMasterClauseAudio(storyboardData, outDir, sbPath);
+  buildMasterClauseAudio(storyboardData, outDir, sbPath, options);
   console.log(`\n✓ Hoàn tất tạo voiceover VieNeu cho ${episodeName}!`);
   return outDir;
 }
 
 // Generate voices using F5-TTS local zero-shot cloning engine (English)
-async function generateAllVoicesF5(storyboardData, targetShotIds = null, sbPath = null) {
+async function generateAllVoicesF5(storyboardData, targetShotIds = null, sbPath = null, options = {}) {
   const baseName = sbPath ? path.basename(sbPath, '.json') : '';
   const rawEpisodeName = storyboardData.series_id ||
     (storyboardData.project && storyboardData.project.id ? storyboardData.project.id : '') ||
@@ -956,14 +1107,17 @@ async function generateAllVoicesF5(storyboardData, targetShotIds = null, sbPath 
   const refAudio = path.isAbsolute(rawRef) ? rawRef : path.resolve(config.PROJECT_DIR, rawRef);
   const refText = voiceConfig.ref_text || process.env.F5_REF_TEXT || DEFAULT_F5_REF_TEXT;
   const studioEq = voiceConfig.studio_eq !== false;
+  const refAudioFingerprint = computeRefAudioFingerprint(refAudio);
+  const force = Boolean(options && options.force);
+  const execFn = (options && typeof options.execFn === 'function') ? options.execFn : lifecycle.runExecFileSync;
 
   console.log(`\n=== BẮT ĐẦU TỔNG HỢP VOICE F5-TTS (LOCAL ZERO-SHOT ENGLISH): ${episodeName.toUpperCase()} ===`);
   console.log(`Speed: ${speed}x | Ref Audio: ${path.basename(refAudio)} | Thư mục đích: ${outDir}`);
 
-  const pythonBin = config.VIENEU_PYTHON || 'python3';
+  const pythonBin = (options && options.pythonBin) || config.VIENEU_PYTHON || 'python3';
   const runnerScript = path.join(__dirname, 'f5_engine.py');
 
-  // Fast Batch F5-TTS Synthesis: generate all missing clause primary shots in a single process
+  // Fast Batch F5-TTS Synthesis: generate all missing or cache-invalidated clause primary shots in a single process
   const pendingItems = [];
   for (let i = 0; i < shots.length; i++) {
     const s = shots[i];
@@ -976,45 +1130,85 @@ async function generateAllVoicesF5(storyboardData, targetShotIds = null, sbPath 
     if (isNonSpokenMarker(voiceoverText, storyboardData)) continue;
 
     const destFile = resolveSafeAudioFile(outDir, `voice_${shotId}.mp3`);
+    const hashFile = resolveSafeAudioFile(outDir, `.voice_${shotId}.hash`);
     const safeClauseId = s.clause_id ? config.sanitizeIdentifier(String(s.clause_id), '') : '';
     const clauseFile = safeClauseId ? resolveSafeAudioFile(outDir, `voice_${safeClauseId}.mp3`) : null;
-    if (clauseFile && fs.existsSync(clauseFile) && fs.statSync(clauseFile).size > 2000 && !fs.existsSync(destFile)) {
-      fs.copyFileSync(clauseFile, destFile);
+    const clauseHashFile = safeClauseId ? resolveSafeAudioFile(outDir, `.voice_${safeClauseId}.hash`) : null;
+
+    const contentHash = computeTtsShotHash({
+      provider: 'f5-tts',
+      text: voiceoverText,
+      voice: '',
+      profile: '',
+      speed,
+      temperature: null,
+      refAudioFingerprint,
+      refText,
+      studioEq
+    });
+
+    if (!force && clauseFile && !fs.existsSync(destFile) && shouldSkipCachedTts(clauseFile, clauseHashFile, contentHash).skip) {
+      lifecycle.writeFileAtomically(destFile, fs.readFileSync(clauseFile));
+      lifecycle.writeFileAtomically(hashFile, contentHash, 'utf8');
     }
-    if (fs.existsSync(destFile) && fs.statSync(destFile).size > 2000) {
+
+    const cacheDecision = force ? { skip: false, reason: 'forced' } : shouldSkipCachedTts(destFile, hashFile, contentHash);
+    if (cacheDecision.skip) {
       if (clauseFile && !fs.existsSync(clauseFile)) {
-        try { fs.copyFileSync(destFile, clauseFile); } catch {}
+        try {
+          lifecycle.writeFileAtomically(clauseFile, fs.readFileSync(destFile));
+          if (clauseHashFile) lifecycle.writeFileAtomically(clauseHashFile, contentHash, 'utf8');
+        } catch {}
       }
       continue;
     }
-    pendingItems.push({ text: voiceoverText, output: destFile, shotId, clauseFile });
+    pendingItems.push({ text: voiceoverText, output: destFile, shotId, clauseFile, clauseHashFile, hashFile, contentHash });
   }
 
   if (pendingItems.length > 1) {
-    console.log(`\n>>> [Batch F5-TTS] Đang tổng hợp liên tục ${pendingItems.length} clauses trong 1 phiên CUDA duy nhất...`);
-    const batchJsonPath = path.join(outDir, 'batch_f5_pending.json');
-    fs.writeFileSync(batchJsonPath, JSON.stringify(pendingItems.map(p => ({ text: p.text, output: p.output })), null, 2), 'utf8');
+    console.log(`\n>>> [Batch F5-TTS] Synthesizing ${pendingItems.length} clauses in a single batch run...`);
+    const batchJsonPath = path.join(outDir, `batch_f5_${process.pid}.json`);
+    lifecycle.writeFileAtomically(
+      batchJsonPath,
+      JSON.stringify(pendingItems.map(p => ({ text: p.text, output: p.output })), null, 2),
+      'utf8'
+    );
     const cmdArgs = [
       runnerScript,
       '--batch-json', batchJsonPath,
       '--ref-audio', refAudio,
       '--ref-text', refText,
-      '--speed', String(speed)
+      '--speed', String(speed),
+      '--force'
     ];
     if (!studioEq) cmdArgs.push('--no-studio-eq');
+    let batchSucceeded = false;
     try {
-      execFileSync(pythonBin, cmdArgs, { stdio: 'inherit' });
-      if (fs.existsSync(batchJsonPath)) fs.unlinkSync(batchJsonPath);
+      execFn(pythonBin, cmdArgs, { stdio: 'inherit', timeout: lifecycle.getTtsTimeoutMs() });
       for (const item of pendingItems) {
-        if (item.clauseFile && fs.existsSync(item.output)) {
-          try { fs.copyFileSync(item.output, item.clauseFile); } catch {}
+        if (fs.existsSync(item.output) && fs.statSync(item.output).size > 2000) {
+          try { lifecycle.writeFileAtomically(item.hashFile, item.contentHash, 'utf8'); } catch {}
+          if (item.clauseFile) {
+            try {
+              lifecycle.writeFileAtomically(item.clauseFile, fs.readFileSync(item.output));
+              if (item.clauseHashFile) lifecycle.writeFileAtomically(item.clauseHashFile, item.contentHash, 'utf8');
+            } catch {}
+          }
         }
       }
-      buildMasterClauseAudio(storyboardData, outDir, sbPath);
-      console.log(`\n✓ Hoàn tất tạo toàn bộ voiceover F5-TTS theo lô cho ${episodeName}!`);
-      return outDir;
+      batchSucceeded = true;
     } catch (err) {
-      console.error(`    [!] Batch F5-TTS gặp lỗi, chuyển sang fallback từng shot:`, err.message);
+      console.error(`    [!] Batch F5-TTS failed, falling back to per-shot synthesis:`, err.message);
+    } finally {
+      try {
+        if (fs.existsSync(batchJsonPath)) fs.unlinkSync(batchJsonPath);
+      } catch {}
+    }
+
+    if (batchSucceeded) {
+      buildMasterClauseAudio(storyboardData, outDir, sbPath, options);
+      console.log(`\n✓ Completed batch F5-TTS voiceover generation for ${episodeName}!`);
+      return outDir;
     }
   }
 
@@ -1040,16 +1234,37 @@ async function generateAllVoicesF5(storyboardData, targetShotIds = null, sbPath 
     }
 
     const destFile = resolveSafeAudioFile(outDir, `voice_${shotId}.mp3`);
+    const hashFile = resolveSafeAudioFile(outDir, `.voice_${shotId}.hash`);
     const safeClauseId = s.clause_id ? config.sanitizeIdentifier(String(s.clause_id), '') : '';
     const clauseFile = safeClauseId ? resolveSafeAudioFile(outDir, `voice_${safeClauseId}.mp3`) : null;
-    if (clauseFile && fs.existsSync(clauseFile) && fs.statSync(clauseFile).size > 2000 && !fs.existsSync(destFile)) {
-      fs.copyFileSync(clauseFile, destFile);
+    const clauseHashFile = safeClauseId ? resolveSafeAudioFile(outDir, `.voice_${safeClauseId}.hash`) : null;
+
+    const contentHash = computeTtsShotHash({
+      provider: 'f5-tts',
+      text: voiceoverText,
+      voice: '',
+      profile: '',
+      speed,
+      temperature: null,
+      refAudioFingerprint,
+      refText,
+      studioEq
+    });
+
+    if (!force && clauseFile && !fs.existsSync(destFile) && shouldSkipCachedTts(clauseFile, clauseHashFile, contentHash).skip) {
+      lifecycle.writeFileAtomically(destFile, fs.readFileSync(clauseFile));
+      lifecycle.writeFileAtomically(hashFile, contentHash, 'utf8');
     }
-    if (fs.existsSync(destFile) && fs.statSync(destFile).size > 2000) {
+
+    const cacheDecision = force ? { skip: false, reason: 'forced' } : shouldSkipCachedTts(destFile, hashFile, contentHash);
+    if (cacheDecision.skip) {
       if (clauseFile && !fs.existsSync(clauseFile)) {
-        try { fs.copyFileSync(destFile, clauseFile); } catch {}
+        try {
+          lifecycle.writeFileAtomically(clauseFile, fs.readFileSync(destFile));
+          if (clauseHashFile) lifecycle.writeFileAtomically(clauseHashFile, contentHash, 'utf8');
+        } catch {}
       }
-      console.log(`[✓] [${i + 1}/${shots.length}] ${shotId}: File đã tồn tại (${fs.statSync(destFile).size} bytes), bỏ qua.`);
+      console.log(`[✓] [${i + 1}/${shots.length}] ${shotId}: Cached voice matches content hash (${cacheDecision.size} bytes), skipping.`);
       continue;
     }
 
@@ -1062,16 +1277,23 @@ async function generateAllVoicesF5(storyboardData, targetShotIds = null, sbPath 
       '--output', destFile,
       '--ref-audio', refAudio,
       '--ref-text', refText,
-      '--speed', String(speed)
+      '--speed', String(speed),
+      '--force'
     ];
     if (!studioEq) {
       cmdArgs.push('--no-studio-eq');
     }
 
     try {
-      execFileSync(pythonBin, cmdArgs, { stdio: 'inherit' });
-      if (clauseFile && fs.existsSync(destFile)) {
-        try { fs.copyFileSync(destFile, clauseFile); } catch {}
+      execFn(pythonBin, cmdArgs, { stdio: 'inherit', timeout: lifecycle.getTtsTimeoutMs() });
+      if (fs.existsSync(destFile) && fs.statSync(destFile).size > 2000) {
+        try { lifecycle.writeFileAtomically(hashFile, contentHash, 'utf8'); } catch {}
+        if (clauseFile) {
+          try {
+            lifecycle.writeFileAtomically(clauseFile, fs.readFileSync(destFile));
+            if (clauseHashFile) lifecycle.writeFileAtomically(clauseHashFile, contentHash, 'utf8');
+          } catch {}
+        }
       }
       console.log(`    [✓] Hoàn thành voice clip: ${destFile}`);
     } catch (err) {
@@ -1080,7 +1302,7 @@ async function generateAllVoicesF5(storyboardData, targetShotIds = null, sbPath 
     }
   }
 
-  const masterResult = buildMasterClauseAudio(storyboardData, outDir, sbPath);
+  const masterResult = buildMasterClauseAudio(storyboardData, outDir, sbPath, options);
   if (!masterResult) {
     throw new Error(`[F5-TTS Error] Không thể tạo master audio hợp lệ cho ${episodeName}`);
   }
@@ -1163,7 +1385,7 @@ function ttsProviderRequiresBridge(storyboardData = {}, env = process.env) {
   return resolveTtsProvider(storyboardData, env) === 'elevenlabs';
 }
 
-async function generateAllVoices(storyboardData, targetShotIds = null, sbPath = null) {
+async function generateAllVoices(storyboardData, targetShotIds = null, sbPath = null, options = {}) {
   const rawProvider = (storyboardData && storyboardData.voice && storyboardData.voice.provider)
     || (storyboardData && storyboardData.tts_provider)
     || process.env.TTS_PROVIDER
@@ -1174,15 +1396,16 @@ async function generateAllVoices(storyboardData, targetShotIds = null, sbPath = 
     if (String(rawProvider).trim().toLowerCase() === 'kokoro') {
       console.log(`[Notice] Kokoro engine has been completely retired. Upgrading automatically to F5-TTS zero-shot studio clone.`);
     }
-    return await generateAllVoicesF5(storyboardData, targetShotIds, sbPath);
+    return await generateAllVoicesF5(storyboardData, targetShotIds, sbPath, options);
   }
 
   if (provider === 'vieneu') {
-    return await generateAllVoicesVieNeu(storyboardData, targetShotIds, sbPath);
+    return await generateAllVoicesVieNeu(storyboardData, targetShotIds, sbPath, options);
   }
 
   const shots = (storyboardData && storyboardData.shots) || [];
   const profiles = (storyboardData && storyboardData.voice_profiles) || {};
+  const force = Boolean(options && options.force);
   const baseName = sbPath ? path.basename(sbPath, '.json') : '';
   const rawEpisodeName = (storyboardData && storyboardData.series_id) ||
     (storyboardData && storyboardData.project && storyboardData.project.id ? storyboardData.project.id : '') ||
@@ -1200,6 +1423,28 @@ async function generateAllVoices(storyboardData, targetShotIds = null, sbPath = 
   console.log(`\n=== BẮT ĐẦU TỔNG HỢP VOICE TIẾNG VIỆT (ELEVEN V3): ${episodeName.toUpperCase()} ===`);
   console.log(`Thư mục đích: ${outDir}`);
 
+  const computeElevenHash = (s, voiceoverText) => {
+    const speaker = (s.voice && (s.voice.speaker || s.voice.voice_model))
+      || (s.audio && (s.audio.speaker || s.audio.voice_model))
+      || s.speaker
+      || s.voice_model
+      || 'narrator';
+    const rawProf = profiles[speaker] || DEFAULT_PROFILES[speaker] || DEFAULT_PROFILES.narrator || DEFAULT_PROFILES.Hero;
+    const prof = resolveElevenLabsProfile(rawProf);
+    const contentHash = computeTtsShotHash({
+      provider: 'elevenlabs',
+      text: voiceoverText,
+      voice: prof.voiceName,
+      profile: speaker,
+      speed: prof.speed !== undefined ? prof.speed : null,
+      temperature: null,
+      refAudioFingerprint: '',
+      refText: '',
+      studioEq: null
+    });
+    return { speaker, prof, contentHash };
+  };
+
   // Preflight character estimation and quota audit
   const pendingShots = [];
   for (let i = 0; i < shots.length; i++) {
@@ -1211,14 +1456,16 @@ async function generateAllVoices(storyboardData, targetShotIds = null, sbPath = 
     const voiceoverText = getShotVoiceoverText(s, i, shots, false);
     if (isNonSpokenMarker(voiceoverText, storyboardData)) continue;
     const destFile = resolveSafeAudioFile(outDir, `voice_${shotId}.mp3`);
-    if (fs.existsSync(destFile) && fs.statSync(destFile).size > 2000) continue;
+    const hashFile = resolveSafeAudioFile(outDir, `.voice_${shotId}.hash`);
+    const { contentHash } = computeElevenHash(s, voiceoverText);
+    if (!force && shouldSkipCachedTts(destFile, hashFile, contentHash).skip) continue;
     pendingShots.push({ shotId, text: voiceoverText });
   }
 
   preflightElevenLabsQuota(pendingShots);
 
   if (pendingShots.length === 0) {
-    buildMasterClauseAudio(storyboardData, outDir, sbPath);
+    buildMasterClauseAudio(storyboardData, outDir, sbPath, options);
     console.log(`[✓] Toàn bộ voice clips đã tồn tại đầy đủ trong ${outDir}, bỏ qua kết nối CDP.`);
     return outDir;
   }
@@ -1261,21 +1508,19 @@ async function generateAllVoices(storyboardData, targetShotIds = null, sbPath = 
       }
 
       const destFile = resolveSafeAudioFile(outDir, `voice_${shotId}.mp3`);
-      if (fs.existsSync(destFile) && fs.statSync(destFile).size > 2000) {
-        console.log(`[✓] [${i + 1}/${shots.length}] ${shotId}: File đã tồn tại (${fs.statSync(destFile).size} bytes), bỏ qua.`);
+      const hashFile = resolveSafeAudioFile(outDir, `.voice_${shotId}.hash`);
+      const { speaker, prof, contentHash } = computeElevenHash(s, voiceoverText);
+      const cacheDecision = force ? { skip: false, reason: 'forced' } : shouldSkipCachedTts(destFile, hashFile, contentHash);
+      if (cacheDecision.skip) {
+        console.log(`[✓] [${i + 1}/${shots.length}] ${shotId}: Cached voice matches content hash (${cacheDecision.size} bytes), skipping.`);
         continue;
       }
 
-      const speaker = (s.voice && (s.voice.speaker || s.voice.voice_model))
-        || (s.audio && (s.audio.speaker || s.audio.voice_model))
-        || s.speaker
-        || s.voice_model
-        || 'narrator';
-      const rawProf = profiles[speaker] || DEFAULT_PROFILES[speaker] || DEFAULT_PROFILES.narrator || DEFAULT_PROFILES.Hero;
-      const prof = resolveElevenLabsProfile(rawProf);
-
       console.log(`\n>>> [${i + 1}/${shots.length}] Tạo voice cho ${shotId} (Nhân vật: ${speaker} | Giọng: ${prof.voiceName})...`);
       const clipRes = await generateClip(cdp, voiceoverText, destFile, prof, seenHashes, lastHistoryId);
+      if (clipRes && fs.existsSync(destFile) && fs.statSync(destFile).size > 2000) {
+        try { lifecycle.writeFileAtomically(hashFile, contentHash, 'utf8'); } catch {}
+      }
       if (clipRes && clipRes.historyId) {
         lastHistoryId = clipRes.historyId;
       }
@@ -1288,7 +1533,7 @@ async function generateAllVoices(storyboardData, targetShotIds = null, sbPath = 
     cdp.close();
   }
 
-  buildMasterClauseAudio(storyboardData, outDir, sbPath);
+  buildMasterClauseAudio(storyboardData, outDir, sbPath, options);
   console.log(`\n✓ Hoàn tất tạo voiceover Tiếng Việt cho ${episodeName}!`);
   return outDir;
 }
@@ -1298,6 +1543,9 @@ module.exports = {
   generateClip,
   resolveTtsProvider,
   ttsProviderRequiresBridge,
+  computeRefAudioFingerprint,
+  computeTtsShotHash,
+  shouldSkipCachedTts,
   generateAllVoices,
   generateAllVoicesVieNeu,
   generateAllVoicesF5,

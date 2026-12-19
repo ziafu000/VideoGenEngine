@@ -1,8 +1,8 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
-const { execFileSync, spawnSync } = require('child_process');
 const config = require('./config');
+const lifecycle = require('./lifecycle');
 
 const durationCache = new Map();
 
@@ -12,12 +12,12 @@ function getDuration(filePath) {
   if (durationCache.has(key)) return durationCache.get(key);
   try {
     const winPath = config.toWinPath(filePath);
-    const out = execFileSync('ffprobe', [
+    const out = lifecycle.runExecFileSync('ffprobe', [
       '-v', 'error',
       '-show_entries', 'format=duration',
       '-of', 'default=noprint_wrappers=1:nokey=1',
       winPath
-    ], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 10000 }).trim();
+    ], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: lifecycle.getFfprobeTimeoutMs() }).trim();
     const val = parseFloat(out);
     const res = isNaN(val) ? 0.0 : val;
     if (res > 0) durationCache.set(key, res);
@@ -30,13 +30,13 @@ function getDuration(filePath) {
 function hasAudioStream(filePath) {
   try {
     const winPath = config.toWinPath(filePath);
-    const out = execFileSync('ffprobe', [
+    const out = lifecycle.runExecFileSync('ffprobe', [
       '-v', 'error',
       '-select_streams', 'a',
       '-show_entries', 'stream=index',
       '-of', 'csv=p=0',
       winPath
-    ], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    ], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: lifecycle.getFfprobeTimeoutMs() }).trim();
     return out.length > 0;
   } catch {
     return false;
@@ -48,7 +48,7 @@ function probeVideoStream(filePath, optionsOrExecFn = {}) {
     ? { execFn: optionsOrExecFn }
     : (optionsOrExecFn || {});
   const minBytes = typeof opts.minBytes === 'number' ? opts.minBytes : 1024;
-  const execFn = typeof opts.execFn === 'function' ? opts.execFn : execFileSync;
+  const execFn = typeof opts.execFn === 'function' ? opts.execFn : lifecycle.runExecFileSync;
 
   if (!filePath || !fs.existsSync(filePath)) {
     return { valid: false, reason: 'file_not_found' };
@@ -80,7 +80,7 @@ function probeVideoStream(filePath, optionsOrExecFn = {}) {
       '-show_entries', 'format=duration',
       '-of', 'json',
       winPath
-    ], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 15000 });
+    ], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: lifecycle.getFfprobeTimeoutMs() });
     const parsed = JSON.parse(raw || '{}');
     const vStream = (parsed.streams || []).find(s => s.codec_type === 'video');
     const duration = parseFloat(parsed.format && parsed.format.duration);
@@ -107,7 +107,7 @@ function probeImageStream(filePath, optionsOrExecFn = {}) {
   const opts = typeof optionsOrExecFn === 'function'
     ? { execFn: optionsOrExecFn }
     : (optionsOrExecFn || {});
-  const execFn = typeof opts.execFn === 'function' ? opts.execFn : execFileSync;
+  const execFn = typeof opts.execFn === 'function' ? opts.execFn : lifecycle.runExecFileSync;
 
   if (!filePath || !fs.existsSync(filePath)) {
     return { valid: false, reason: 'file_not_found' };
@@ -125,7 +125,7 @@ function probeImageStream(filePath, optionsOrExecFn = {}) {
       '-show_entries', 'stream=codec_type,codec_name,pix_fmt,width,height',
       '-of', 'json',
       winPath
-    ], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 15000 });
+    ], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: lifecycle.getFfprobeTimeoutMs() });
     const parsed = JSON.parse(raw || '{}');
     const vStream = (parsed.streams || []).find(s => s.codec_type === 'video');
     if (!vStream) {
@@ -323,7 +323,7 @@ function buildLoudnormPass2Args(inputPath, outputPath, measured, opts = {}) {
  * Measure integrated loudness (LUFS), true peak (dBTP), and loudness range (LRA) via FFmpeg loudnorm Pass 1.
  */
 function measureAudioLoudness(filePath, opts = {}) {
-  const spawnFn = typeof opts.spawnFn === 'function' ? opts.spawnFn : spawnSync;
+  const spawnFn = typeof opts.spawnFn === 'function' ? opts.spawnFn : lifecycle.runSpawnSync;
   if (!filePath || !fs.existsSync(filePath)) {
     return { ok: false, reason: 'file_not_found', raw: null };
   }
@@ -331,7 +331,7 @@ function measureAudioLoudness(filePath, opts = {}) {
   const res = spawnFn('ffmpeg', args, {
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
-    timeout: opts.timeoutMs || 120000
+    timeout: opts.timeoutMs || lifecycle.getFfmpegTimeoutMs()
   });
   if (res.error) {
     return { ok: false, reason: `ffmpeg_error: ${res.error.message}`, raw: null };
@@ -374,7 +374,7 @@ function measureAudioLoudness(filePath, opts = {}) {
  * Apply 2-pass FFmpeg loudnorm atomically (temp file + rename) and log LUFS / dBTP / LRA telemetry.
  */
 function applyLoudnessNormalization(inputPath, outputPath, opts = {}) {
-  const spawnFn = typeof opts.spawnFn === 'function' ? opts.spawnFn : spawnSync;
+  const spawnFn = typeof opts.spawnFn === 'function' ? opts.spawnFn : lifecycle.runSpawnSync;
   const cfg = resolveLoudnessConfig({}, {
     normalize: {
       enabled: true,
@@ -412,7 +412,7 @@ function applyLoudnessNormalization(inputPath, outputPath, opts = {}) {
     const res = spawnFn('ffmpeg', pass2Args, {
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
-      timeout: opts.timeoutMs || 180000
+      timeout: opts.timeoutMs || lifecycle.getFfmpegTimeoutMs()
     });
     if (res.error || res.status !== 0 || !fs.existsSync(tmpOut)) {
       const detail = res.error ? res.error.message : String(res.stderr || '').trim().slice(-400);
@@ -899,6 +899,7 @@ async function compositeSilentCinema({
   const assembleBase = path.join(config.PROJECT_DIR, 'renders', 'temp_assemble');
   if (!fs.existsSync(assembleBase)) fs.mkdirSync(assembleBase, { recursive: true });
   const tempDir = fs.mkdtempSync(path.join(assembleBase, 'cinema_'));
+  lifecycle.registerTempDir(tempDir);
 
   try {
     // MD5 duplicate video guard
@@ -1043,7 +1044,10 @@ async function compositeSilentCinema({
     );
 
     try {
-      execFileSync('ffmpeg', ffmpegArgs, { stdio: ['ignore', 'pipe', 'pipe'] });
+      lifecycle.runExecFileSync('ffmpeg', ffmpegArgs, {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        timeout: lifecycle.getFfmpegTimeoutMs()
+      });
     } catch (err) {
       console.error(`[!] Lỗi ffmpeg xuất silent-cinema master:`, err.stderr ? err.stderr.toString() : err.message);
       throw err;
@@ -1086,6 +1090,7 @@ async function compositeSilentCinema({
         fs.rmdirSync(assembleBase);
       }
     } catch {}
+    lifecycle.unregisterTempDir(tempDir);
   }
 }
 
@@ -1113,6 +1118,7 @@ async function compositeVideo({
   if (!fs.existsSync(assembleBase)) fs.mkdirSync(assembleBase, { recursive: true });
   // Per-invocation isolated scratch directory (A09)
   const tempDir = fs.mkdtempSync(path.join(assembleBase, 'job_'));
+  lifecycle.registerTempDir(tempDir);
 
   try {
     // 0. MD5 duplicate check across audio files (Voice Doubling Prevention)
@@ -1172,7 +1178,7 @@ async function compositeVideo({
           aDur = getDuration(aFile);
           const winAFile = config.toWinPath(aFile);
           const winPaddedAudio = config.toWinPath(paddedAudio);
-          execFileSync('ffmpeg', [
+          lifecycle.runExecFileSync('ffmpeg', [
             '-nostdin',
             '-y',
             '-i', winAFile,
@@ -1181,17 +1187,17 @@ async function compositeVideo({
             '-ac', '2',
             '-t', String(vDur),
             winPaddedAudio
-          ], { stdio: 'ignore' });
+          ], { stdio: 'ignore', timeout: lifecycle.getFfmpegTimeoutMs() });
         } else {
           const winPaddedAudio = config.toWinPath(paddedAudio);
-          execFileSync('ffmpeg', [
+          lifecycle.runExecFileSync('ffmpeg', [
             '-nostdin',
             '-y',
             '-f', 'lavfi',
             '-i', 'anullsrc=r=44100:cl=stereo',
             '-t', String(vDur),
             winPaddedAudio
-          ], { stdio: 'ignore' });
+          ], { stdio: 'ignore', timeout: lifecycle.getFfmpegTimeoutMs() });
         }
         const winPadded = config.toWinPath(paddedAudio).replace(/\\/g, '/').replace(/'/g, "'\\''");
         audioConcatContent += `file '${winPadded}'\n`;
@@ -1212,7 +1218,7 @@ async function compositeVideo({
     if (hasVoiceTrack) {
       fs.writeFileSync(paddedAudioList, audioConcatContent, 'utf8');
       const winPaddedAudioList = config.toWinPath(paddedAudioList);
-      execFileSync('ffmpeg', [
+      lifecycle.runExecFileSync('ffmpeg', [
         '-nostdin',
         '-y',
         '-f', 'concat',
@@ -1220,7 +1226,7 @@ async function compositeVideo({
         '-i', winPaddedAudioList,
         '-c:a', 'pcm_s16le',
         winMasterVoice
-      ], { stdio: ['ignore', 'pipe', 'ignore'] });
+      ], { stdio: ['ignore', 'pipe', 'ignore'], timeout: lifecycle.getFfmpegTimeoutMs() });
       console.log(`[✓] Đã tạo master voice track: ${getDuration(masterVoice).toFixed(2)}s`);
     }
 
@@ -1341,7 +1347,10 @@ async function compositeVideo({
     );
 
     try {
-      execFileSync('ffmpeg', ffmpegArgs, { stdio: ['ignore', 'pipe', 'pipe'] });
+      lifecycle.runExecFileSync('ffmpeg', ffmpegArgs, {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        timeout: lifecycle.getFfmpegTimeoutMs()
+      });
     } catch (err) {
       console.error(`[!] Lỗi ffmpeg xuất master:`, err.stderr ? err.stderr.toString() : err.message);
       throw err;
@@ -1378,6 +1387,7 @@ async function compositeVideo({
         fs.rmdirSync(assembleBase);
       }
     } catch {}
+    lifecycle.unregisterTempDir(tempDir);
   }
 }
 
@@ -1397,7 +1407,7 @@ function extractVerificationFrames(videoPath, timestamps, outputDir) {
     }
     const winOutFile = config.toWinPath(outFile);
     try {
-      execFileSync('ffmpeg', [
+      lifecycle.runExecFileSync('ffmpeg', [
         '-nostdin',
         '-y',
         '-ss', String(t),
@@ -1405,7 +1415,7 @@ function extractVerificationFrames(videoPath, timestamps, outputDir) {
         '-update', '1',
         '-frames:v', '1',
         winOutFile
-      ], { stdio: ['ignore', 'pipe', 'ignore'] });
+      ], { stdio: ['ignore', 'pipe', 'ignore'], timeout: lifecycle.getFfmpegTimeoutMs() });
       if (fs.existsSync(outFile)) {
         frames.push({ timestamp: t, path: outFile });
       }
@@ -1436,7 +1446,7 @@ function verifyRenderedShots(rendersDir = config.RENDERS_DIR, qaDir = null) {
     if (size > 50000) {
       if (!fs.existsSync(snapPath)) {
         try {
-          execFileSync('ffmpeg', [
+          lifecycle.runExecFileSync('ffmpeg', [
             '-nostdin',
             '-y',
             '-ss', '00:00:04',
@@ -1444,7 +1454,7 @@ function verifyRenderedShots(rendersDir = config.RENDERS_DIR, qaDir = null) {
             '-frames:v', '1',
             '-q:v', '2',
             config.toWinPath(snapPath)
-          ], { stdio: ['ignore', 'pipe', 'ignore'] });
+          ], { stdio: ['ignore', 'pipe', 'ignore'], timeout: lifecycle.getFfmpegTimeoutMs() });
         } catch {}
       }
       const ok = fs.existsSync(snapPath) && fs.statSync(snapPath).size > 10000;
@@ -1493,7 +1503,7 @@ function renderMotionStill({
   const outDir = path.dirname(outputPath);
   if (!fs.existsSync(outDir)) fs.mkdirSync(outDir, { recursive: true });
 
-  execFileSync('ffmpeg', [
+  lifecycle.runExecFileSync('ffmpeg', [
     '-nostdin',
     '-y',
     '-loop', '1',
@@ -1505,7 +1515,7 @@ function renderMotionStill({
     '-crf', '18',
     '-pix_fmt', 'yuv420p',
     winOutputPath
-  ], { stdio: ['ignore', 'pipe', 'pipe'] });
+  ], { stdio: ['ignore', 'pipe', 'pipe'], timeout: lifecycle.getFfmpegTimeoutMs() });
   return outputPath;
 }
 
@@ -1566,7 +1576,7 @@ function assembleStaticCuts({
 
   console.log(`[-] Running 1-pass FFmpeg Concat Demuxer for ${shots.length} static cuts...`);
   try {
-    execFileSync('ffmpeg', [
+    lifecycle.runExecFileSync('ffmpeg', [
       '-nostdin',
       '-y',
       '-f', 'concat',
@@ -1581,7 +1591,7 @@ function assembleStaticCuts({
       '-b:a', '192k',
       '-shortest',
       config.toWinPath(outputPath)
-    ], { stdio: ['ignore', 'inherit', 'inherit'] });
+    ], { stdio: ['ignore', 'inherit', 'inherit'], timeout: lifecycle.getFfmpegTimeoutMs() });
   } finally {
     try {
       if (fs.existsSync(concatFile)) fs.unlinkSync(concatFile);
@@ -1696,7 +1706,7 @@ async function assembleStoryboard(sb, options = {}) {
   const isStaticCuts = isExplicitStaticCuts || (isImageMode && !isSilentCinema && !requestsMotion);
   if (isStaticCuts) {
     console.log(`\n=== CHẾ ĐỘ DỰNG TĨNH SIÊU TỐC (STATIC HARD CUTS / 1-PASS DEMUXER) ===`);
-    const staticShots = [];
+    const resolvedStaticEntries = [];
     const missingStaticShots = [];
     for (let i = 0; i < shots.length; i++) {
       const s = shots[i];
@@ -1710,10 +1720,7 @@ async function assembleStoryboard(sb, options = {}) {
         }
         continue;
       }
-      const aFile = findAudioFile(`voice_${shotId}.mp3`);
-      const audioDur = fs.existsSync(aFile) ? getDuration(aFile) : 0;
-      const shotDur = Number(s.duration || s.duration_seconds || s.duration_sec) || (audioDur > 0 ? audioDur : 2.5);
-      staticShots.push({ imagePath: foundImg, duration: shotDur });
+      resolvedStaticEntries.push({ shot: s, shotId, imagePath: foundImg });
     }
 
     if (missingStaticShots.length > 0 && !allowPartial) {
@@ -1721,7 +1728,7 @@ async function assembleStoryboard(sb, options = {}) {
         `[!] Không tìm thấy ảnh cho ${missingStaticShots.length} shot bắt buộc (${missingStaticShots.join(', ')}) trong ${epRenderDir} (dùng --allow-partial để bỏ qua).`
       );
     }
-    if (staticShots.length === 0) {
+    if (resolvedStaticEntries.length === 0) {
       throw new Error(`[!] Không tìm thấy ảnh tĩnh nào trong ${epRenderDir} để ghép nối!`);
     }
 
@@ -1744,6 +1751,26 @@ async function assembleStoryboard(sb, options = {}) {
         }
       } catch {}
     }
+
+    let sidecarTimings = null;
+    try {
+      const timingsFile = findAudioFile('clause_timings.json');
+      if (timingsFile && fs.existsSync(timingsFile)) {
+        sidecarTimings = JSON.parse(fs.readFileSync(timingsFile, 'utf8'));
+      }
+    } catch {}
+    const sidecarDurations = (sidecarTimings && sidecarTimings.shot_durations && typeof sidecarTimings.shot_durations === 'object')
+      ? sidecarTimings.shot_durations
+      : {};
+    const staticShots = resolvedStaticEntries.map(({ shot: s, shotId, imagePath }) => {
+      const aFile = findAudioFile(`voice_${shotId}.mp3`);
+      const audioDur = fs.existsSync(aFile) ? getDuration(aFile) : 0;
+      const sidecarDur = Number(sidecarDurations[shotId] ?? sidecarDurations[s && s.id]);
+      const shotDur = (Number.isFinite(sidecarDur) && sidecarDur > 0)
+        ? sidecarDur
+        : (Number(s.duration || s.duration_seconds || s.duration_sec) || (audioDur > 0 ? audioDur : 2.5));
+      return { imagePath, duration: shotDur };
+    });
 
     const rawStaticTitle = (sb.project && sb.project.id) ? sb.project.id : episodeName;
     const safeStaticTitle = config.sanitizeIdentifier(String(rawStaticTitle), episodeName);

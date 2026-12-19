@@ -15,6 +15,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const config = require('../config');
+const lifecycle = require('../lifecycle');
 const helpers = require('./helpers');
 const catalog = require('./catalog');
 const googleFlowProvider = require('./google_flow');
@@ -456,9 +457,18 @@ async function renderStoryboard(sb, options = {}) {
     const outFile = path.join(epRenderDir, `${shotId}${ext}`);
     const promptText = s.image_prompt || s.flow_prompt || s.prompt || '';
     const hasLocalMediaIngredients = resolvedIngredients.some(ing => Boolean(ing.path));
+    const effectiveRatio = s.aspect_ratio || s.ratio || ratio;
+    const explicitFlowMode = (typeof s.flow_mode === 'string' && s.flow_mode.trim())
+      ? s.flow_mode.trim()
+      : ((typeof flowMode === 'string' && flowMode.trim()) ? flowMode.trim() : null);
+    const effectiveFlowMode = isShotImage ? null : (explicitFlowMode || (hasIngredients ? 'ingredients' : 'frames'));
+    const shotDuration = isShotImage ? null : (Number(s.duration_sec || s.duration_seconds || s.duration || clipDuration) || clipDuration);
     const contentHash = helpers.computeShotContentHash(s, {
       isShotImage,
       resolution,
+      ratio: effectiveRatio,
+      clipDuration: shotDuration,
+      flowMode: effectiveFlowMode,
       ingredients: resolvedIngredients,
       provider: target.provider,
       model: target.modelId || target.model || ''
@@ -474,6 +484,7 @@ async function renderStoryboard(sb, options = {}) {
       isShotImage,
       resolvedIngredients,
       hasLocalMediaIngredients,
+      explicitFlowMode,
       outFile,
       hashFile,
       contentHash,
@@ -514,6 +525,7 @@ async function renderStoryboard(sb, options = {}) {
         isShotImage,
         resolvedIngredients,
         hasLocalMediaIngredients,
+        explicitFlowMode,
         outFile,
         hashFile,
         contentHash,
@@ -564,14 +576,13 @@ async function renderStoryboard(sb, options = {}) {
             session,
             env
           });
-          try { fs.writeFileSync(hashFile, contentHash, 'utf8'); } catch {}
+          try { lifecycle.writeFileAtomically(hashFile, contentHash, 'utf8'); } catch {}
           results.push({ shotId, status: 'rendered', file: outFile, provider: target.provider, model: target.model, meta: imgRes });
           if (provider.postImageDelayMs > 0) {
             await new Promise(r => setTimeout(r, provider.postImageDelayMs));
           }
         } else {
-          const hasTypedIngredients = Boolean(shot.reference_video) || (Array.isArray(shot.ingredients) && shot.ingredients.length > 0);
-          const effectiveFlowMode = shot.flow_mode || flowMode || (hasTypedIngredients ? 'ingredients' : null);
+          const effectiveFlowMode = explicitFlowMode || (resolvedIngredients.length > 0 ? 'ingredients' : null);
           const shotDuration = Number(shot.duration_sec || shot.duration_seconds || shot.duration || clipDuration) || clipDuration;
           const vidRes = await provider.generateVideo({
             shotId,
@@ -591,7 +602,7 @@ async function renderStoryboard(sb, options = {}) {
             session,
             env
           });
-          try { fs.writeFileSync(hashFile, contentHash, 'utf8'); } catch {}
+          try { lifecycle.writeFileAtomically(hashFile, contentHash, 'utf8'); } catch {}
           results.push({ shotId, status: 'rendered', file: outFile, provider: target.provider, model: target.model, meta: vidRes });
         }
       } catch (err) {
