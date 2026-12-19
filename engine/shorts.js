@@ -143,8 +143,7 @@ async function renderShort({
 async function generateAllShorts({
   storyboard,
   masterVideoPath,
-  outputDir = path.join(config.OUTPUT_DIR, 'shorts'),
-  syncDownloads = undefined
+  outputDir = path.join(config.OUTPUT_DIR, 'shorts')
 }) {
   if (!fs.existsSync(masterVideoPath)) {
     throw new Error(`Không tìm thấy file master video tại: ${masterVideoPath}`);
@@ -212,7 +211,7 @@ async function generateAllShorts({
       console.log(`    [→] Đã đồng bộ sang: ${winTarget}`);
     }
 
-    if (config.shouldSyncDownloads({ syncDownloads }) && config.WIN_DOWNLOADS_DIR && fs.existsSync(config.WIN_DOWNLOADS_DIR)) {
+    if (config.shouldSyncDownloads() && config.WIN_DOWNLOADS_DIR && fs.existsSync(config.WIN_DOWNLOADS_DIR)) {
       const winDlTarget = path.join(config.WIN_DOWNLOADS_DIR, path.basename(outPath));
       fs.copyFileSync(outPath, winDlTarget);
     }

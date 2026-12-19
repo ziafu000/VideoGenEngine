@@ -44,7 +44,6 @@ async function generateThumbnails({
   provider: cliProvider = null,
   model: cliModel = null,
   imageModel: cliImageModel = null,
-  syncDownloads = undefined,
   env = process.env
 }) {
   let finalPrompt = prompt;
@@ -92,7 +91,7 @@ async function generateThumbnails({
   console.log(`[-] Provider/Model: ${target.qualifiedModel} (${target.model}) | Ratio: ${ratio} | Count: ${totalCount}`);
   console.log(`[-] Prompt: "${finalPrompt.slice(0, 80)}..."`);
 
-  const syncToDownloads = config.shouldSyncDownloads({ syncDownloads, env });
+  const syncToDownloads = config.shouldSyncDownloads({ env });
   const outDirLocal = path.join(config.PROJECT_DIR, 'assets', 'thumbnails', pid);
   const outDirWin = config.DEST_FINAL ? path.join(config.DEST_FINAL, 'thumbnails', pid) : null;
   const outDirDownloads = (syncToDownloads && config.WIN_DOWNLOADS_DIR)

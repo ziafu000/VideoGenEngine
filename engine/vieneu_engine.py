@@ -215,8 +215,8 @@ def main():
 
         # Save audio atomically (48kHz) via temp file -> os.replace
         pid = os.getpid()
-        temp_wav = out_path.with_name(f"{out_path.stem}.tmp.{pid}.wav")
-        temp_out = out_path.with_name(f"{out_path.stem}.tmp.{pid}{out_path.suffix or '.mp3'}")
+        temp_wav = out_path.with_name(f"{out_path.stem}.raw.tmp.{pid}.wav")
+        temp_out = out_path.with_name(f"{out_path.stem}.out.tmp.{pid}{out_path.suffix or '.mp3'}")
         try:
             if out_path.suffix.lower() == ".mp3":
                 engine.save(audio, str(temp_wav))

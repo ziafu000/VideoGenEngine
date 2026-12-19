@@ -169,7 +169,6 @@ async function runPipelineForStoryboard(sbPath, options = {}) {
     provider = null,
     model = null,
     imageModel = null,
-    syncDownloads = undefined,
     writeBackDurations = false
   } = options;
 
@@ -310,7 +309,7 @@ async function runPipelineForStoryboard(sbPath, options = {}) {
   if (!effectiveSkipVoice) {
     console.log(`\n[-] [2/4] Tạo giọng đọc thuyết minh...`);
     try {
-      const generatedDir = await tts.generateAllVoices(sb, [], resolvedPath, { writeBackDurations });
+      const generatedDir = await tts.generateAllVoices(sb, [], resolvedPath, { force, writeBackDurations });
       if (generatedDir) voiceDir = generatedDir;
     } catch (err) {
       if (!allowPartial) {
@@ -345,8 +344,8 @@ async function runPipelineForStoryboard(sbPath, options = {}) {
     ? await lifecycle.hashFileSha256Stream(masterOutput)
     : 'no_hash';
 
-  // Opt-in copy to Downloads directory (disabled by default; enable via VIDEOGEN_SYNC_DOWNLOADS=1 or --sync-downloads)
-  if (config.shouldSyncDownloads({ syncDownloads })) {
+  // Opt-in copy to Downloads directory (disabled by default; enable via VIDEOGEN_SYNC_DOWNLOADS=1)
+  if (config.shouldSyncDownloads()) {
     try {
       const winDownloads = config.WIN_DOWNLOADS_DIR;
       if (winDownloads && fs.existsSync(winDownloads)) {
@@ -554,7 +553,6 @@ async function runLoop(storyboardPaths = [], options = {}) {
     provider = null,
     model = null,
     imageModel = null,
-    syncDownloads = undefined,
     writeBackDurations = false,
     delayMs = 5000,
     stopOnQuota = true
@@ -603,7 +601,6 @@ async function runLoop(storyboardPaths = [], options = {}) {
         provider,
         model,
         imageModel,
-        syncDownloads,
         writeBackDurations
       });
 

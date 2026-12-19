@@ -1706,17 +1706,7 @@ async function assembleStoryboard(sb, options = {}) {
   const isStaticCuts = isExplicitStaticCuts || (isImageMode && !isSilentCinema && !requestsMotion);
   if (isStaticCuts) {
     console.log(`\n=== CHẾ ĐỘ DỰNG TĨNH SIÊU TỐC (STATIC HARD CUTS / 1-PASS DEMUXER) ===`);
-    let sidecarTimings = null;
-    try {
-      const timingsFile = findAudioFile('clause_timings.json');
-      if (timingsFile && fs.existsSync(timingsFile)) {
-        sidecarTimings = JSON.parse(fs.readFileSync(timingsFile, 'utf8'));
-      }
-    } catch {}
-    const sidecarDurations = (sidecarTimings && sidecarTimings.shot_durations && typeof sidecarTimings.shot_durations === 'object')
-      ? sidecarTimings.shot_durations
-      : {};
-    const staticShots = [];
+    const resolvedStaticEntries = [];
     const missingStaticShots = [];
     for (let i = 0; i < shots.length; i++) {
       const s = shots[i];
@@ -1730,13 +1720,7 @@ async function assembleStoryboard(sb, options = {}) {
         }
         continue;
       }
-      const aFile = findAudioFile(`voice_${shotId}.mp3`);
-      const audioDur = fs.existsSync(aFile) ? getDuration(aFile) : 0;
-      const sidecarDur = Number(sidecarDurations[shotId] ?? sidecarDurations[s && s.id]);
-      const shotDur = (Number.isFinite(sidecarDur) && sidecarDur > 0)
-        ? sidecarDur
-        : (Number(s.duration || s.duration_seconds || s.duration_sec) || (audioDur > 0 ? audioDur : 2.5));
-      staticShots.push({ imagePath: foundImg, duration: shotDur });
+      resolvedStaticEntries.push({ shot: s, shotId, imagePath: foundImg });
     }
 
     if (missingStaticShots.length > 0 && !allowPartial) {
@@ -1744,7 +1728,7 @@ async function assembleStoryboard(sb, options = {}) {
         `[!] Không tìm thấy ảnh cho ${missingStaticShots.length} shot bắt buộc (${missingStaticShots.join(', ')}) trong ${epRenderDir} (dùng --allow-partial để bỏ qua).`
       );
     }
-    if (staticShots.length === 0) {
+    if (resolvedStaticEntries.length === 0) {
       throw new Error(`[!] Không tìm thấy ảnh tĩnh nào trong ${epRenderDir} để ghép nối!`);
     }
 
@@ -1767,6 +1751,26 @@ async function assembleStoryboard(sb, options = {}) {
         }
       } catch {}
     }
+
+    let sidecarTimings = null;
+    try {
+      const timingsFile = findAudioFile('clause_timings.json');
+      if (timingsFile && fs.existsSync(timingsFile)) {
+        sidecarTimings = JSON.parse(fs.readFileSync(timingsFile, 'utf8'));
+      }
+    } catch {}
+    const sidecarDurations = (sidecarTimings && sidecarTimings.shot_durations && typeof sidecarTimings.shot_durations === 'object')
+      ? sidecarTimings.shot_durations
+      : {};
+    const staticShots = resolvedStaticEntries.map(({ shot: s, shotId, imagePath }) => {
+      const aFile = findAudioFile(`voice_${shotId}.mp3`);
+      const audioDur = fs.existsSync(aFile) ? getDuration(aFile) : 0;
+      const sidecarDur = Number(sidecarDurations[shotId] ?? sidecarDurations[s && s.id]);
+      const shotDur = (Number.isFinite(sidecarDur) && sidecarDur > 0)
+        ? sidecarDur
+        : (Number(s.duration || s.duration_seconds || s.duration_sec) || (audioDur > 0 ? audioDur : 2.5));
+      return { imagePath, duration: shotDur };
+    });
 
     const rawStaticTitle = (sb.project && sb.project.id) ? sb.project.id : episodeName;
     const safeStaticTitle = config.sanitizeIdentifier(String(rawStaticTitle), episodeName);

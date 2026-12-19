@@ -1,7 +1,7 @@
-const { execFileSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
 const config = require('./config');
+const lifecycle = require('./lifecycle');
 const { listPages } = require('./cdp');
 
 async function runDoctor() {
@@ -23,7 +23,7 @@ async function runDoctor() {
 
   // 2. FFmpeg & FFprobe Check
   try {
-    const ffmpegVer = execFileSync('ffmpeg', ['-version'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).split('\n')[0];
+    const ffmpegVer = lifecycle.runExecFileSync('ffmpeg', ['-version'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeoutKind: 'ffprobe' }).split('\n')[0];
     console.log(`  [✓] FFmpeg: ${ffmpegVer.split(' Copyright')[0]}`);
   } catch {
     console.log(`  [✗] FFmpeg: 'ffmpeg' executable not found on PATH.`);
@@ -31,7 +31,7 @@ async function runDoctor() {
   }
 
   try {
-    const ffprobeVer = execFileSync('ffprobe', ['-version'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).split('\n')[0];
+    const ffprobeVer = lifecycle.runExecFileSync('ffprobe', ['-version'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeoutKind: 'ffprobe' }).split('\n')[0];
     console.log(`  [✓] FFprobe: ${ffprobeVer.split(' Copyright')[0]}`);
   } catch {
     console.log(`  [✗] FFprobe: 'ffprobe' executable not found on PATH.`);
@@ -55,7 +55,7 @@ async function runDoctor() {
       console.log(`      └─ [!] Warning: Downloads directory does not exist (${config.WIN_DOWNLOADS_DIR})`);
     }
   } else {
-    console.log(`  [i] Downloads Sync: Disabled (default; set VIDEOGEN_SYNC_DOWNLOADS=1 or --sync-downloads to enable)`);
+    console.log(`  [i] Downloads Sync: Disabled (default; set VIDEOGEN_SYNC_DOWNLOADS=1 to enable)`);
   }
 
   // 4. PowerShell / OS Shell Check
@@ -328,23 +328,26 @@ async function runSecurityChecks(projectDir = config.PROJECT_DIR) {
     const hookFile = path.join(projectDir, '.githooks', 'pre-commit');
     let hooksPath = '';
     try {
-      hooksPath = execFileSync('git', ['config', '--local', '--get', 'core.hooksPath'], {
+      hooksPath = lifecycle.runExecFileSync('git', ['config', '--local', '--get', 'core.hooksPath'], {
         encoding: 'utf8',
         cwd: projectDir,
-        stdio: ['ignore', 'pipe', 'ignore']
+        stdio: ['ignore', 'pipe', 'ignore'],
+        timeoutKind: 'ffprobe'
       }).trim();
     } catch {}
 
     if (hooksPath !== '.githooks') {
       try {
-        execFileSync('git', ['config', '--local', 'core.hooksPath', '.githooks'], {
+        lifecycle.runExecFileSync('git', ['config', '--local', 'core.hooksPath', '.githooks'], {
           cwd: projectDir,
-          stdio: ['ignore', 'pipe', 'ignore']
+          stdio: ['ignore', 'pipe', 'ignore'],
+          timeoutKind: 'ffprobe'
         });
-        hooksPath = execFileSync('git', ['config', '--local', '--get', 'core.hooksPath'], {
+        hooksPath = lifecycle.runExecFileSync('git', ['config', '--local', '--get', 'core.hooksPath'], {
           encoding: 'utf8',
           cwd: projectDir,
-          stdio: ['ignore', 'pipe', 'ignore']
+          stdio: ['ignore', 'pipe', 'ignore'],
+          timeoutKind: 'ffprobe'
         }).trim();
       } catch {}
     }
@@ -366,7 +369,11 @@ async function runSecurityChecks(projectDir = config.PROJECT_DIR) {
       secOk = false;
     }
 
-    const trackedFiles = execFileSync('git', ['ls-files'], { encoding: 'utf8', cwd: projectDir })
+    const trackedFiles = lifecycle.runExecFileSync('git', ['ls-files'], {
+      encoding: 'utf8',
+      cwd: projectDir,
+      timeoutKind: 'ffprobe'
+    })
       .split('\n')
       .map(f => f.trim())
       .filter(Boolean);

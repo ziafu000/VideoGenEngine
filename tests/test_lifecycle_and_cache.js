@@ -157,7 +157,34 @@ async function testSignalLifecycle() {
   console.log('Test 1: SIGINT/SIGTERM cleanup (tracked children, SIGKILL escalation, scratch dir removal, exit 130/143)...');
   await runSignalScenario({ signal: 'SIGINT', expectedExitCode: 130, ignoreSigtermInGrandchild: false });
   await runSignalScenario({ signal: 'SIGTERM', expectedExitCode: 143, ignoreSigtermInGrandchild: true });
-  console.log('  [PASS] SIGINT (130) and SIGTERM (143 + SIGKILL escalation) cleanup verified.\n');
+
+  const retryDir = createTempDir('vg-retry-rm-');
+  const origRmSync = fs.rmSync;
+  let rmAttempts = 0;
+  try {
+    lifecycle.registerTempDir(retryDir);
+    fs.rmSync = (p, opts) => {
+      if (path.resolve(p) === path.resolve(retryDir) && rmAttempts === 0) {
+        rmAttempts++;
+        const err = new Error('EBUSY simulated');
+        err.code = 'EBUSY';
+        throw err;
+      }
+      return origRmSync(p, opts);
+    };
+    lifecycle.cleanupTempDirs();
+    assert.strictEqual(fs.existsSync(retryDir), true, 'Dir must still exist after failed rmSync');
+    assert.ok(lifecycle.getRegisteredTempDirs().includes(path.resolve(retryDir)), 'Failed dir removal must keep entry registered for retry');
+    lifecycle.cleanupTempDirs();
+    assert.strictEqual(fs.existsSync(retryDir), false, 'Second cleanupTempDirs must remove previously busy dir');
+    assert.ok(!lifecycle.getRegisteredTempDirs().includes(path.resolve(retryDir)), 'Successfully removed dir must be unregistered');
+  } finally {
+    fs.rmSync = origRmSync;
+    lifecycle.unregisterTempDir(retryDir);
+    try { fs.rmSync(retryDir, { recursive: true, force: true }); } catch {}
+  }
+
+  console.log('  [PASS] SIGINT (130), SIGTERM (143 + SIGKILL escalation), and temp-dir cleanup retry verified.\n');
 }
 
 async function testBoundedTimeouts() {
@@ -227,7 +254,7 @@ async function testBoundedTimeouts() {
     await new Promise((resolve) => slowServer.close(resolve));
   }
 
-  // 2d. youtube.getStatus bounded timeout kills hanging child
+  // 2d. youtube.getStatus bounded timeout kills hanging child and honors VIDEOGEN_HTTP_TIMEOUT_MS
   let killedSignals = [];
   const fakeFork = () => {
     const EventEmitter = require('events');
@@ -242,6 +269,19 @@ async function testBoundedTimeouts() {
     'youtube.getStatus must enforce bounded timeout'
   );
   assert.ok(killedSignals.includes('SIGTERM'), 'youtube.getStatus timeout must send SIGTERM to child');
+
+  const prevHttpEnv = process.env.VIDEOGEN_HTTP_TIMEOUT_MS;
+  try {
+    process.env.VIDEOGEN_HTTP_TIMEOUT_MS = '90';
+    await assert.rejects(
+      () => youtube.getStatus({ fork: fakeFork }),
+      /timed out after 180ms/i,
+      'youtube.getStatus default timeout must derive from VIDEOGEN_HTTP_TIMEOUT_MS'
+    );
+  } finally {
+    if (prevHttpEnv === undefined) delete process.env.VIDEOGEN_HTTP_TIMEOUT_MS;
+    else process.env.VIDEOGEN_HTTP_TIMEOUT_MS = prevHttpEnv;
+  }
 
   console.log('  [PASS] Subprocess, CDP listPages, youtubeUploader HTTP, and youtube.getStatus timeouts verified.\n');
 }
@@ -315,13 +355,15 @@ async function testRenderCacheCompleteness() {
 
     // End-to-end providers.renderStoryboard invalidates cache when ratio/clipDuration/flowMode changes
     let renderCalls = 0;
+    const receivedFlowModes = [];
     const mockId = `mock-cache-${process.pid}`;
     providers.registerProvider({
       id: mockId,
       name: 'Mock Cache Provider',
       capabilities: { image: true, video: true, video_ingredients: true, character_sheet: false, llm: false },
-      async generateVideo({ outputPath }) {
+      async generateVideo({ outputPath, flowMode }) {
         renderCalls++;
+        receivedFlowModes.push(flowMode);
         createSyntheticMp4(outputPath, renderCalls % 2 === 0 ? 'crimson' : 'navy', 1.1);
         return { path: outputPath };
       }
@@ -355,6 +397,25 @@ async function testRenderCacheCompleteness() {
       // Change flow_mode -> cache miss -> re-render
       await providers.renderStoryboard({ ...sbBase, aspect_ratio: '9:16', clip_duration: 6, flow_mode: 'ingredients' }, { provider: mockId, model: 'v1', rendersDir });
       assert.strictEqual(renderCalls, 4, 'Changing flow_mode must invalidate render cache');
+
+      // Character ingredient implies 'ingredients' mode; explicitly switching to 'frames' must invalidate cache
+      const sbCharImplicit = {
+        series_id: 'cache_char_ep',
+        aspect_ratio: '16:9',
+        clip_duration: 10,
+        shots: [{ id: 'shot_01', flow_prompt: 'Hero walks forward', characters: ['Hero'] }]
+      };
+      await providers.renderStoryboard(sbCharImplicit, { provider: mockId, model: 'v1', rendersDir });
+      assert.strictEqual(renderCalls, 5, 'Initial character-ingredient shot must render');
+      assert.strictEqual(receivedFlowModes[receivedFlowModes.length - 1], 'ingredients', 'Character ingredient without explicit flow_mode must resolve to ingredients');
+
+      const sbCharExplicitFrames = {
+        ...sbCharImplicit,
+        shots: [{ id: 'shot_01', flow_prompt: 'Hero walks forward', characters: ['Hero'], flow_mode: 'frames' }]
+      };
+      await providers.renderStoryboard(sbCharExplicitFrames, { provider: mockId, model: 'v1', rendersDir });
+      assert.strictEqual(renderCalls, 6, 'Switching character-ingredient shot from implicit ingredients to explicit frames must invalidate cache');
+      assert.strictEqual(receivedFlowModes[receivedFlowModes.length - 1], 'frames');
     } finally {
       providers.unregisterProvider(mockId);
     }
@@ -520,21 +581,191 @@ async function testTtsCacheAtomicAndNoStoryboardMutation() {
     const updatedSb = JSON.parse(fs.readFileSync(sbFile, 'utf8'));
     assert.ok(updatedSb.shots[0].duration > 1.0, 'Opt-in writeBackDurations=true must write measured durations back to storyboard JSON');
 
-    // Verify Python TTS engines use os.replace for atomic output promotion
-    const f5Py = fs.readFileSync(path.join(config.PROJECT_DIR, 'engine', 'f5_engine.py'), 'utf8');
-    const vieneuPy = fs.readFileSync(path.join(config.PROJECT_DIR, 'engine', 'vieneu_engine.py'), 'utf8');
-    assert.ok(f5Py.includes('os.replace('), 'f5_engine.py must promote outputs atomically via os.replace');
-    assert.ok(vieneuPy.includes('os.replace('), 'vieneu_engine.py must promote outputs atomically via os.replace');
+    // Behavioral test: Python TTS engines produce valid .wav/.mp3 with studio EQ & atomic promotion (no temp collision or leftover .tmp files)
+    const stubPyDir = path.join(tmpDir, 'py_stubs');
+    fs.mkdirSync(path.join(stubPyDir, 'f5_tts'), { recursive: true });
+    fs.mkdirSync(path.join(stubPyDir, 'vieneu'), { recursive: true });
+    fs.writeFileSync(path.join(stubPyDir, 'torch.py'), 'class cuda:\n    @staticmethod\n    def is_available():\n        return False\n', 'utf8');
+    fs.writeFileSync(path.join(stubPyDir, 'numpy.py'), [
+      'class _Arr(list):',
+      '    def copy(self): return _Arr(self)',
+      '    def __getitem__(self, idx):',
+      '        res = super().__getitem__(idx)',
+      '        return _Arr(res) if isinstance(idx, slice) else res',
+      '    def __imul__(self, other):',
+      '        return _Arr([a * b for a, b in zip(self, other)])',
+      'def abs(x): return _Arr([__builtins__["abs"](v) for v in x])',
+      'def max(x): return __builtins__["max"](x)',
+      'def linspace(a, b, n):',
+      '    if n <= 1: return _Arr([float(a)])',
+      '    return _Arr([a + (b - a) * i / (n - 1) for i in range(n)])',
+      'def pad(arr, widths, mode="constant"):',
+      '    return _Arr([0.0] * widths[0] + list(arr) + [0.0] * widths[1])'
+    ].join('\n') + '\n', 'utf8');
+    fs.writeFileSync(path.join(stubPyDir, 'soundfile.py'), [
+      'import struct, wave',
+      'def write(filepath, data, sr):',
+      '    with wave.open(filepath, "wb") as wf:',
+      '        wf.setnchannels(1)',
+      '        wf.setsampwidth(2)',
+      '        wf.setframerate(int(sr))',
+      '        frames = b"".join(struct.pack("<h", max(-32767, min(32767, int(v * 32767)))) for v in data)',
+      '        wf.writeframes(frames)'
+    ].join('\n') + '\n', 'utf8');
+    fs.writeFileSync(path.join(stubPyDir, 'f5_tts', '__init__.py'), '', 'utf8');
+    fs.writeFileSync(path.join(stubPyDir, 'f5_tts', 'api.py'), [
+      'import math',
+      'import numpy as np',
+      'class F5TTS:',
+      '    def __init__(self, device=None): pass',
+      '    def infer(self, **kwargs):',
+      '        sr = 16000',
+      '        samples = np._Arr([0.25 * math.sin(2 * math.pi * 440 * i / sr) for i in range(int(sr * 0.25))])',
+      '        return samples, sr, None'
+    ].join('\n') + '\n', 'utf8');
+    fs.writeFileSync(path.join(stubPyDir, 'vieneu', '__init__.py'), [
+      'import math, struct, wave',
+      'class Vieneu:',
+      '    def __init__(self, mode=None, device=None): pass',
+      '    def infer(self, **kwargs):',
+      '        sr = 48000',
+      '        return [0.25 * math.sin(2 * math.pi * 440 * i / sr) for i in range(int(sr * 0.25))]',
+      '    def save(self, audio, filepath):',
+      '        with wave.open(filepath, "wb") as wf:',
+      '            wf.setnchannels(1)',
+      '            wf.setsampwidth(2)',
+      '            wf.setframerate(48000)',
+      '            wf.writeframes(b"".join(struct.pack("<h", max(-32767, min(32767, int(v * 32767)))) for v in audio))'
+    ].join('\n') + '\n', 'utf8');
+
+    const pyCmd = process.platform === 'win32' ? 'python' : 'python3';
+    const pyEnv = {
+      ...process.env,
+      PYTHONPATH: stubPyDir + (process.env.PYTHONPATH ? `${path.delimiter}${process.env.PYTHONPATH}` : '')
+    };
+    const pyOutDir = path.join(tmpDir, 'py_out');
+    fs.mkdirSync(pyOutDir, { recursive: true });
+    const dummyRefWav = path.join(pyOutDir, 'ref.wav');
+    fs.writeFileSync(dummyRefWav, Buffer.alloc(64));
+
+    const f5WavOut = path.join(pyOutDir, 'f5_eq_test.wav');
+    lifecycle.runExecFileSync(pyCmd, [
+      path.join(config.PROJECT_DIR, 'engine', 'f5_engine.py'),
+      '--text', 'Testing studio EQ wav output.',
+      '--output', f5WavOut,
+      '--ref-audio', dummyRefWav,
+      '--force'
+    ], { env: pyEnv, stdio: 'pipe', timeout: 30000 });
+    assert.ok(fs.existsSync(f5WavOut), 'f5_engine.py must produce .wav output with default --studio-eq');
+    assert.ok(compositor.getDuration(f5WavOut) > 0.2, 'f5_engine.py .wav output must be valid audio verified by ffprobe');
+
+    const vieneuMp3Out = path.join(pyOutDir, 'vieneu_test.mp3');
+    const vieneuWavOut = path.join(pyOutDir, 'vieneu_test.wav');
+    lifecycle.runExecFileSync(pyCmd, [
+      path.join(config.PROJECT_DIR, 'engine', 'vieneu_engine.py'),
+      '--text', 'Testing vieneu mp3 output.',
+      '--output', vieneuMp3Out
+    ], { env: pyEnv, stdio: 'pipe', timeout: 30000 });
+    lifecycle.runExecFileSync(pyCmd, [
+      path.join(config.PROJECT_DIR, 'engine', 'vieneu_engine.py'),
+      '--text', 'Testing vieneu wav output.',
+      '--output', vieneuWavOut
+    ], { env: pyEnv, stdio: 'pipe', timeout: 30000 });
+    assert.ok(compositor.getDuration(vieneuMp3Out) > 0.2, 'vieneu_engine.py .mp3 output must be valid audio');
+    assert.ok(compositor.getDuration(vieneuWavOut) > 0.2, 'vieneu_engine.py .wav output must be valid audio');
+    assert.strictEqual(
+      fs.readdirSync(pyOutDir).filter(f => f.includes('.tmp.')).length,
+      0,
+      'Python TTS engines must leave zero stray .tmp files behind'
+    );
+
+    // Behavioral test: compositor static-cuts mode builds master audio & clause_timings.json BEFORE reading shot durations
+    const staticSlug = `static_lazy_timings_${process.pid}_${Date.now()}`;
+    const staticRenderDir = path.join(config.RENDERS_DIR, staticSlug);
+    const staticAudioDir = path.join(config.AUDIO_DIR, staticSlug);
+    let staticMasterOut = null;
+    try {
+      fs.mkdirSync(staticRenderDir, { recursive: true });
+      fs.mkdirSync(staticAudioDir, { recursive: true });
+      createSolidPng(path.join(staticRenderDir, 'shot_01.png'));
+      createSyntheticMp3(path.join(staticAudioDir, 'voice_shot_01.mp3'), 1.8, 520);
+      const staticSb = {
+        project: { id: staticSlug, title: 'Lazy Timings Test' },
+        pacing: 'static_cuts',
+        render_mode: 'image',
+        shots: [{ id: 'shot_01', duration: 0.4, audio: { voiceover: 'Measured duration beats stale storyboard value.' } }]
+      };
+      const staticRes = await compositor.assembleStoryboard(staticSb, {
+        noSubs: true,
+        voiceDir: staticAudioDir
+      });
+      staticMasterOut = staticRes.outputVideoPath;
+      assert.ok(
+        staticRes.duration >= 1.5,
+        `Static-cuts assembly must use lazily built clause_timings.json duration (~1.8s), not stale 0.4s (got ${staticRes.duration}s)`
+      );
+    } finally {
+      try { if (staticMasterOut && fs.existsSync(staticMasterOut)) fs.unlinkSync(staticMasterOut); } catch {}
+      try { fs.rmSync(staticRenderDir, { recursive: true, force: true }); } catch {}
+      try { fs.rmSync(staticAudioDir, { recursive: true, force: true }); } catch {}
+    }
+
+    // Behavioral test: pipeline_loop.runPipelineForStoryboard propagates force=true to tts.generateAllVoices
+    const origGenVoices = tts.generateAllVoices;
+    const forceEpSlug = `force_tts_ep_${process.pid}_${Date.now()}`;
+    const forceRenderDir = path.join(config.RENDERS_DIR, forceEpSlug);
+    const forceAudioDir = path.join(config.AUDIO_DIR, forceEpSlug);
+    let forceMasterOut = null;
+    let capturedVoiceOpts = null;
+    try {
+      fs.mkdirSync(forceRenderDir, { recursive: true });
+      fs.mkdirSync(forceAudioDir, { recursive: true });
+      createSyntheticMp4(path.join(forceRenderDir, 'shot_01.mp4'), 'testsrc', 1.0);
+      tts.generateAllVoices = async (sbArg, targets, sbPathArg, opts) => {
+        capturedVoiceOpts = opts;
+        return forceAudioDir;
+      };
+      const forceSb = {
+        project: { id: forceEpSlug, title: 'Force TTS Prop Test' },
+        hardsub: false,
+        voice: { provider: 'f5-tts' },
+        shots: [{ id: 'shot_01', duration: 1.0, flow_prompt: 'Test', dialogue: 'Hello' }]
+      };
+      const forceRep = await pipelineLoop.runPipelineForStoryboard(forceSb, {
+        skipBridge: true,
+        skipRender: true,
+        noUpload: true,
+        force: true,
+        resolution: '720p'
+      });
+      forceMasterOut = forceRep.masterVideo;
+      assert.strictEqual(capturedVoiceOpts && capturedVoiceOpts.force, true, 'pipeline_loop must pass force=true to tts.generateAllVoices');
+    } finally {
+      tts.generateAllVoices = origGenVoices;
+      try { if (forceMasterOut && fs.existsSync(forceMasterOut)) fs.unlinkSync(forceMasterOut); } catch {}
+      try {
+        const alias = path.join(config.OUTPUT_DIR, `${forceEpSlug}_master.mp4`);
+        if (fs.existsSync(alias)) fs.unlinkSync(alias);
+      } catch {}
+      try { fs.rmSync(forceRenderDir, { recursive: true, force: true }); } catch {}
+      try { fs.rmSync(forceAudioDir, { recursive: true, force: true }); } catch {}
+    }
   } finally {
     try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
     try { fs.rmSync(epAudioDir, { recursive: true, force: true }); } catch {}
   }
-  console.log('  [PASS] TTS content-hash caching, atomic writes, symlink rejection, PID batch cleanup & storyboard immutability verified.\n');
+  console.log('  [PASS] TTS content-hash caching, atomic writes, Python WAV+EQ, symlink rejection, PID batch cleanup & storyboard immutability verified.\n');
 }
 
 async function testStreamingSha256() {
-  console.log('Test 5: O(1) RAM streaming SHA-256 parity with crypto.createHash...');
+  console.log('Test 5: O(1) RAM streaming SHA-256 parity and pipeline_loop non-buffering verification...');
   const tmpDir = createTempDir('vg-sha-');
+  const epSlug = `sha_stream_ep_${process.pid}_${Date.now()}`;
+  const epRenderDir = path.join(config.RENDERS_DIR, epSlug);
+  const epAudioDir = path.join(config.AUDIO_DIR, epSlug);
+  let createdMaster = null;
+  const origReadFileSync = fs.readFileSync;
+
   try {
     const bigFile = path.join(tmpDir, 'sample_2mb.bin');
     const buf = crypto.randomBytes(2 * 1024 * 1024 + 137);
@@ -544,17 +775,54 @@ async function testStreamingSha256() {
     const streamed = await lifecycle.hashFileSha256Stream(bigFile);
     assert.strictEqual(streamed, expected, 'hashFileSha256Stream must match synchronous SHA-256 digest exactly');
 
-    const plSrc = fs.readFileSync(path.join(config.PROJECT_DIR, 'engine', 'pipeline_loop.js'), 'utf8');
-    assert.ok(plSrc.includes('hashFileSha256Stream(masterOutput)'), 'pipeline_loop.js must use streaming SHA-256 for masterOutput');
-    assert.ok(!plSrc.includes('fs.readFileSync(masterOutput)'), 'pipeline_loop.js must not read entire masterOutput into RAM for hashing');
+    // Execute pipelineLoop.runPipelineForStoryboard while guarding fs.readFileSync against reading masterOutput
+    fs.mkdirSync(epRenderDir, { recursive: true });
+    createSyntheticMp4(path.join(epRenderDir, 'shot_01.mp4'), 'testsrc2', 1.0);
+    const sb = {
+      project: { id: epSlug, title: 'Streaming SHA Test' },
+      hardsub: false,
+      shots: [{ id: 'shot_01', duration: 1.0, flow_prompt: 'Test pattern' }]
+    };
+
+    fs.readFileSync = function guardedReadFileSync(filePath, ...rest) {
+      if (typeof filePath === 'string' && filePath.endsWith('.mp4') && config.isPathContained(config.OUTPUT_DIR, filePath)) {
+        throw new Error(`fs.readFileSync must not buffer masterOutput MP4 into RAM: ${filePath}`);
+      }
+      return origReadFileSync.call(fs, filePath, ...rest);
+    };
+
+    const report = await pipelineLoop.runPipelineForStoryboard(sb, {
+      skipBridge: true,
+      skipRender: true,
+      skipVoice: true,
+      noUpload: true,
+      resolution: '720p'
+    });
+    createdMaster = report.masterVideo;
+    fs.readFileSync = origReadFileSync;
+
+    const independentDigest = crypto.createHash('sha256').update(origReadFileSync(createdMaster)).digest('hex');
+    assert.strictEqual(
+      report.artifactHash,
+      independentDigest,
+      'pipeline_loop artifactHash must match independently computed SHA-256 of masterOutput without calling fs.readFileSync'
+    );
   } finally {
+    fs.readFileSync = origReadFileSync;
+    try { if (createdMaster && fs.existsSync(createdMaster)) fs.unlinkSync(createdMaster); } catch {}
+    try {
+      const alias = path.join(config.OUTPUT_DIR, `${epSlug}_master.mp4`);
+      if (fs.existsSync(alias)) fs.unlinkSync(alias);
+    } catch {}
+    try { fs.rmSync(epRenderDir, { recursive: true, force: true }); } catch {}
+    try { fs.rmSync(epAudioDir, { recursive: true, force: true }); } catch {}
     try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
   }
   console.log('  [PASS] Streaming SHA-256 verified.\n');
 }
 
 async function testOptInDownloadsSync() {
-  console.log('Test 6: Opt-in Downloads sync (default OFF, zero writes when unset, active on VIDEOGEN_SYNC_DOWNLOADS=1 or --sync-downloads)...');
+  console.log('Test 6: Opt-in Downloads sync (default OFF, zero writes when unset, active on VIDEOGEN_SYNC_DOWNLOADS=1)...');
 
   const tmpDir = createTempDir('vg-dl-');
   const mockDownloadsDir = path.join(tmpDir, 'mock_downloads');
@@ -584,7 +852,6 @@ async function testOptInDownloadsSync() {
     assert.strictEqual(config.shouldSyncDownloads({ env: { VIDEOGEN_SYNC_DOWNLOADS: 'false' } }), false);
     assert.strictEqual(config.shouldSyncDownloads({ env: { VIDEOGEN_SYNC_DOWNLOADS: '1' } }), true);
     assert.strictEqual(config.shouldSyncDownloads({ env: { VIDEOGEN_SYNC_DOWNLOADS: 'true' } }), true);
-    assert.strictEqual(config.shouldSyncDownloads({ syncDownloads: true, env: {} }), true);
 
     // 6b. pipeline_loop.runPipelineForStoryboard: OFF by default, ON with VIDEOGEN_SYNC_DOWNLOADS=1
     config.WIN_DOWNLOADS_DIR = mockDownloadsDir;
@@ -656,11 +923,10 @@ async function testOptInDownloadsSync() {
       count: 1,
       provider: mockProviderId,
       imageModel: 'v1',
-      syncDownloads: true,
-      env: {}
+      env: { VIDEOGEN_SYNC_DOWNLOADS: '1' }
     });
     const thumbDlDir = path.join(mockDownloadsDir, `thumbnails_${thumbPidOn}`);
-    assert.ok(fs.existsSync(thumbDlDir) && fs.readdirSync(thumbDlDir).length === 1, 'thumbnail syncDownloads=true must copy output to WIN_DOWNLOADS_DIR');
+    assert.ok(fs.existsSync(thumbDlDir) && fs.readdirSync(thumbDlDir).length === 1, 'thumbnail with VIDEOGEN_SYNC_DOWNLOADS=1 must copy output to WIN_DOWNLOADS_DIR');
     fs.rmSync(thumbDlDir, { recursive: true, force: true });
 
     // 6d. shorts.generateAllShorts: OFF by default, ON with VIDEOGEN_SYNC_DOWNLOADS=1

@@ -220,8 +220,8 @@ def main():
 
         processed_audio = trim_and_pad_audio(raw_wav, sr, t)
         pid = os.getpid()
-        temp_wav = out_p.with_name(f"{out_p.stem}.tmp.{pid}.wav")
-        temp_out = out_p.with_name(f"{out_p.stem}.tmp.{pid}{out_p.suffix or '.mp3'}")
+        temp_wav = out_p.with_name(f"{out_p.stem}.raw.tmp.{pid}.wav")
+        temp_out = out_p.with_name(f"{out_p.stem}.out.tmp.{pid}{out_p.suffix or '.mp3'}")
 
         try:
             sf.write(str(temp_wav), processed_audio, sr)

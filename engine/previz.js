@@ -710,7 +710,7 @@ function encodeFrameSequenceToMp4(framesPattern, outputMp4, fps, extraOpts = {})
   });
   lifecycle.runExecFileSync('ffmpeg', args, {
     stdio: ['ignore', 'ignore', 'pipe'],
-    timeout: Math.min(120000, lifecycle.getFfmpegTimeoutMs())
+    timeout: lifecycle.getFfmpegTimeoutMs()
   });
 }
 
@@ -747,7 +747,7 @@ function postProcessStillPng(inputPng, outputPng, opts = {}) {
   try {
     lifecycle.runExecFileSync('ffmpeg', finalArgs, {
       stdio: ['ignore', 'ignore', 'pipe'],
-      timeout: Math.min(60000, lifecycle.getFfmpegTimeoutMs())
+      timeout: lifecycle.getFfmpegTimeoutMs()
     });
     if (samePath) {
       fs.renameSync(targetPng, outputPng);

@@ -458,8 +458,10 @@ async function renderStoryboard(sb, options = {}) {
     const promptText = s.image_prompt || s.flow_prompt || s.prompt || '';
     const hasLocalMediaIngredients = resolvedIngredients.some(ing => Boolean(ing.path));
     const effectiveRatio = s.aspect_ratio || s.ratio || ratio;
-    const hasTypedIngredients = Boolean(s.reference_video) || (Array.isArray(s.ingredients) && s.ingredients.length > 0);
-    const effectiveFlowMode = isShotImage ? null : (s.flow_mode || flowMode || (hasTypedIngredients ? 'ingredients' : 'frames'));
+    const explicitFlowMode = (typeof s.flow_mode === 'string' && s.flow_mode.trim())
+      ? s.flow_mode.trim()
+      : ((typeof flowMode === 'string' && flowMode.trim()) ? flowMode.trim() : null);
+    const effectiveFlowMode = isShotImage ? null : (explicitFlowMode || (hasIngredients ? 'ingredients' : 'frames'));
     const shotDuration = isShotImage ? null : (Number(s.duration_sec || s.duration_seconds || s.duration || clipDuration) || clipDuration);
     const contentHash = helpers.computeShotContentHash(s, {
       isShotImage,
@@ -482,6 +484,7 @@ async function renderStoryboard(sb, options = {}) {
       isShotImage,
       resolvedIngredients,
       hasLocalMediaIngredients,
+      explicitFlowMode,
       outFile,
       hashFile,
       contentHash,
@@ -522,6 +525,7 @@ async function renderStoryboard(sb, options = {}) {
         isShotImage,
         resolvedIngredients,
         hasLocalMediaIngredients,
+        explicitFlowMode,
         outFile,
         hashFile,
         contentHash,
@@ -578,8 +582,7 @@ async function renderStoryboard(sb, options = {}) {
             await new Promise(r => setTimeout(r, provider.postImageDelayMs));
           }
         } else {
-          const hasTypedIngredients = Boolean(shot.reference_video) || (Array.isArray(shot.ingredients) && shot.ingredients.length > 0);
-          const effectiveFlowMode = shot.flow_mode || flowMode || (hasTypedIngredients ? 'ingredients' : null);
+          const effectiveFlowMode = explicitFlowMode || (resolvedIngredients.length > 0 ? 'ingredients' : null);
           const shotDuration = Number(shot.duration_sec || shot.duration_seconds || shot.duration || clipDuration) || clipDuration;
           const vidRes = await provider.generateVideo({
             shotId,

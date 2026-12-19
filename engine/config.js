@@ -233,7 +233,6 @@ const WIN_DOWNLOADS_DIR = WIN_DOWNLOAD_CANDIDATE_DIRS[0] || (
  * @returns {boolean}
  */
 function shouldSyncDownloads(options = {}) {
-  if (options && options.syncDownloads === true) return true;
   const raw = (options && options.env !== undefined)
     ? options.env.VIDEOGEN_SYNC_DOWNLOADS
     : process.env.VIDEOGEN_SYNC_DOWNLOADS;

@@ -88,7 +88,7 @@ async function getStatus(deps = {}) {
   const forkFn = deps.fork || fork;
   const timeoutMs = (typeof deps.timeoutMs === 'number' && Number.isFinite(deps.timeoutMs) && deps.timeoutMs > 0)
     ? deps.timeoutMs
-    : 30000;
+    : lifecycle.getHttpTimeoutMs() * 2;
   const uploaderScript = path.join(__dirname, 'youtube_uploader.js');
   return new Promise((resolve, reject) => {
     let settled = false;

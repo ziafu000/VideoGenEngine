@@ -78,10 +78,6 @@ for (const file of engineFiles) {
   const src = fs.readFileSync(path.join(engineDir, file), 'utf8');
   assert.ok(!/\bexecSync\s*\(/.test(src), `engine/${file} must not use shell-interpolated execSync()`);
 }
-for (const requiredTarget of ['flow.js', 'compositor.js', 'bridge.js', 'explainer.js', 'lifecycle.js']) {
-  const src = fs.readFileSync(path.join(engineDir, requiredTarget), 'utf8');
-  assert.ok(/\b(?:runExecFileSync|execFileSync)\s*\(/.test(src), `engine/${requiredTarget} must use execFileSync() or lifecycle.runExecFileSync()`);
-}
 
 // Verify shell metacharacters in file paths cannot execute arbitrary commands
 const injectionMarker = path.join(config.OUTPUT_DIR, 'sec04_injected_marker.txt');

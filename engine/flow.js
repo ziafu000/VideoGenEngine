@@ -1224,6 +1224,24 @@ async function grantDownloadGesture(cdp) {
   }
 }
 
+function promoteDownloadedVideoAtomically(srcFile, targetFile) {
+  lifecycle.assertSafeWriteTarget(targetFile);
+  const tmpFile = `${targetFile}.tmp.${process.pid}`;
+  try {
+    fs.copyFileSync(srcFile, tmpFile);
+    const probe = verifyVideoFileWithFfprobe(tmpFile);
+    if (!probe.valid) {
+      throw new Error(`File đích không vượt qua kiểm định ffprobe sau khi sao chép (${probe.reason}): ${targetFile}`);
+    }
+    fs.renameSync(tmpFile, targetFile);
+    return probe;
+  } finally {
+    try {
+      if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
+    } catch {}
+  }
+}
+
 // 6a. Direct 720p download (prefers Flow native menu more_vert -> Tải xuống -> 720p + ffprobe validation)
 async function downloadLatestDirect(targetFile, options = {}) {
   const dir = path.dirname(targetFile);
@@ -1298,15 +1316,7 @@ async function downloadLatestDirect(targetFile, options = {}) {
             console.warn(`    [!] File tải xuống chưa đạt ffprobe (${probe.reason}), tiếp tục chờ...`);
             continue;
           }
-          try {
-            if (fs.existsSync(targetFile)) fs.unlinkSync(targetFile);
-          } catch {}
-          fs.copyFileSync(current.file, targetFile);
-          const targetProbe = verifyVideoFileWithFfprobe(targetFile);
-          if (!targetProbe.valid) {
-            try { fs.unlinkSync(targetFile); } catch {}
-            throw new Error(`File đích không vượt qua kiểm định ffprobe sau khi sao chép: ${targetProbe.reason}`);
-          }
+          const targetProbe = promoteDownloadedVideoAtomically(current.file, targetFile);
           try { fs.unlinkSync(current.file); } catch {}
           console.log(`    [✓] Đã lưu & kiểm định video 720p thành công: ${targetFile} (${(targetProbe.size / 1024 / 1024).toFixed(2)} MB, ${targetProbe.width}x${targetProbe.height}, ${targetProbe.duration.toFixed(2)}s)`);
           return targetFile;
@@ -1581,18 +1591,7 @@ async function downloadCloud1080p(targetFile, timeoutSec = 240, options = {}) {
       await sleep(1000);
     }
 
-    try {
-      if (fs.existsSync(targetFile) || fs.lstatSync(targetFile).isSymbolicLink()) {
-        fs.unlinkSync(targetFile);
-      }
-    } catch {}
-
-    fs.copyFileSync(downloadedFile.file, targetFile);
-    const probe = verifyVideoFileWithFfprobe(targetFile);
-    if (!probe.valid) {
-      try { fs.unlinkSync(targetFile); } catch {}
-      throw new Error(`File 1080p tải về không vượt qua kiểm định ffprobe (${probe.reason}): ${targetFile}`);
-    }
+    const probe = promoteDownloadedVideoAtomically(downloadedFile.file, targetFile);
     const sizeMb = (probe.size / 1024 / 1024).toFixed(2);
     console.log(`    [✓] Đã lưu & kiểm định video 1080p thành công: ${targetFile} (${sizeMb} MB, ${probe.width}x${probe.height}, ${probe.duration.toFixed(2)}s)`);
     return targetFile;

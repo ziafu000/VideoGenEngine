@@ -69,7 +69,9 @@ class CDPClient extends EventEmitter {
     this._readyResolve = null;
     this._readyReject = null;
 
-    const connectTimeoutMs = typeof options.connectTimeoutMs === 'number' ? options.connectTimeoutMs : 15000;
+    const connectTimeoutMs = typeof options.connectTimeoutMs === 'number'
+      ? options.connectTimeoutMs
+      : lifecycle.getHttpTimeoutMs();
     let connectTimer = null;
 
     this.ready = new Promise((resolve, reject) => {

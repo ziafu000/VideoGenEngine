@@ -194,7 +194,7 @@ See the [CLI Command Reference in README.md](README.md#-cli-command-reference-vi
 
 ### Phase 5: Master Assembly & Visual QA (`./videogen assemble`, `./videogen verify`)
 - Validates unique MD5 checksums across video and audio inputs, composites master MP4 into `output/`, computes O(1)-RAM streaming SHA-256 artifact hashes for publication idempotency, and extracts verification frames with `./videogen verify <video> [timestamps...]`.
-- **Opt-In Downloads Sync:** Copying finished masters, Shorts, and thumbnails into `WIN_DOWNLOADS_DIR` is **disabled by default** (keeping headless servers and tests clean). Set `VIDEOGEN_SYNC_DOWNLOADS=1` in `.env` or pass `--sync-downloads` to opt in.
+- **Opt-In Downloads Sync:** Copying finished masters, Shorts, and thumbnails into `WIN_DOWNLOADS_DIR` is **disabled by default** (keeping headless servers and tests clean). Set `VIDEOGEN_SYNC_DOWNLOADS=1` in `.env` to opt in.
 - **Lifecycle & Bounded Timeouts:** `engine/lifecycle.js` installs `SIGINT`/`SIGTERM` handlers to clean up tracked subprocesses, pooled CDP clients, and registered scratch directories, and enforces configurable timeouts (`VIDEOGEN_FFMPEG_TIMEOUT_MS`, `VIDEOGEN_FFPROBE_TIMEOUT_MS`, `VIDEOGEN_TTS_TIMEOUT_MS`, `VIDEOGEN_HYPERFRAMES_TIMEOUT_MS`, `VIDEOGEN_HTTP_TIMEOUT_MS`).
 
 ### Phase 6: Publishing & Archival (`./videogen upload`, `facebook`, `tiktok`, `archive`)

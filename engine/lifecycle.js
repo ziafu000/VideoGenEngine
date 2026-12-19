@@ -176,7 +176,9 @@ function cleanupTempDirs() {
         fs.rmSync(dir, { recursive: true, force: true });
       }
     } catch {}
-    registeredTempDirs.delete(dir);
+    if (!fs.existsSync(dir)) {
+      registeredTempDirs.delete(dir);
+    }
   }
 }
 
@@ -220,9 +222,8 @@ function performSignalShutdown(signal, options = {}) {
     } catch {}
   }
 
-  cleanupTempDirs();
-
   if (liveChildren.length === 0) {
+    cleanupTempDirs();
     process.exit(exitCode);
     return;
   }
