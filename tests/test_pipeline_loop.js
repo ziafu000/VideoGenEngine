@@ -113,11 +113,99 @@ async function testPipelineExecution() {
     if (fs.existsSync(dummyMp4)) fs.unlinkSync(dummyMp4);
     if (fs.existsSync(dummyMp3)) fs.unlinkSync(dummyMp3);
     if (fs.existsSync(report.masterVideo)) fs.unlinkSync(report.masterVideo);
-    if (fs.existsSync(epRenderDir)) fs.rmdirSync(epRenderDir, { recursive: true });
-    if (fs.existsSync(epAudioDir)) fs.rmdirSync(epAudioDir, { recursive: true });
+    const aliasMaster = path.join(config.OUTPUT_DIR, 'test_pipeline_unit_shot_master.mp4');
+    if (fs.existsSync(aliasMaster)) fs.unlinkSync(aliasMaster);
+    if (fs.existsSync(epRenderDir)) fs.rmSync(epRenderDir, { recursive: true, force: true });
+    if (fs.existsSync(epAudioDir)) fs.rmSync(epAudioDir, { recursive: true, force: true });
     const winCopied = path.join(config.WIN_DOWNLOADS_DIR, path.basename(report.masterVideo));
     if (fs.existsSync(winCopied)) fs.unlinkSync(winCopied);
   } catch {}
+}
+
+// 4b. Fail-closed & TikTok 'all' accounting check in pipeline_loop
+console.log('Test 4b: runPipelineForStoryboard fail-closed missing shot & TikTok all accounting...');
+async function testFailClosedAndTiktokAccounting() {
+  const missingShotSb = {
+    project: { id: 'test_missing_shot_fc', title: 'Missing Shot Fail Closed' },
+    provider: 'gateway',
+    model: 'fal-ai/kling-v2',
+    voice: { provider: 'f5-tts' },
+    shots: [
+      { id: 'shot_01', flow_prompt: 'Scene 1' },
+      { id: 'shot_02', flow_prompt: 'Scene 2 missing' }
+    ]
+  };
+  await assert.rejects(
+    () => pipelineLoop.runPipelineForStoryboard(missingShotSb, {
+      skipBridge: true,
+      skipRender: true,
+      skipVoice: true,
+      noUpload: true
+    }),
+    /shot_01.*shot_02/i,
+    'Default runPipelineForStoryboard must fail closed when required clips are missing'
+  );
+
+  // Verify TikTok failure sets publicationSuccess=false when targetPlatform='all'
+  const youtube = require('../engine/youtube');
+  const facebook = require('../engine/facebook');
+  const tiktok = require('../engine/tiktok_uploader');
+  const compositor = require('../engine/compositor');
+
+  const epId = 'test_pl_tiktok_all';
+  const epRenderDir = path.join(config.RENDERS_DIR, epId);
+  fs.mkdirSync(epRenderDir, { recursive: true });
+  fs.writeFileSync(path.join(epRenderDir, 's1.mp4'), Buffer.alloc(2048));
+
+  const origYt = youtube.uploadVideo;
+  const origFb = facebook.uploadReel;
+  const origTt = tiktok.uploadSingleShortToTikTok;
+  const origComp = compositor.compositeVideo;
+  const origWinDl = config.WIN_DOWNLOADS_DIR;
+  const manifestPath = path.join(config.OUTPUT_DIR, 'publication_manifest.json');
+  const prevManifest = fs.existsSync(manifestPath) ? fs.readFileSync(manifestPath, 'utf8') : null;
+
+  try {
+    config.WIN_DOWNLOADS_DIR = null;
+    youtube.uploadVideo = async () => ({ ok: true });
+    facebook.uploadReel = async () => ({ confirmed: true });
+    tiktok.uploadSingleShortToTikTok = async () => { throw new Error('Mock TikTok failure'); };
+    compositor.compositeVideo = async (opts) => {
+      fs.mkdirSync(path.dirname(opts.outputVideoPath), { recursive: true });
+      fs.writeFileSync(opts.outputVideoPath, `mock_video_${Date.now()}`);
+      return { outputVideoPath: opts.outputVideoPath, duration: 1.0 };
+    };
+
+    const res = await pipelineLoop.runPipelineForStoryboard({
+      _filePath: `${epId}.json`,
+      series_id: epId,
+      hardsub: false,
+      shots: [{ id: 's1', duration: 1.0 }]
+    }, {
+      skipBridge: true,
+      skipRender: true,
+      skipVoice: true,
+      noUpload: false,
+      targetPlatform: 'all'
+    });
+    assert.strictEqual(res.publicationSuccess, false, 'targetPlatform="all" must fail when TikTok fails');
+    if (fs.existsSync(res.masterVideo)) fs.unlinkSync(res.masterVideo);
+    const aliasPath = path.join(config.OUTPUT_DIR, `${epId}_master.mp4`);
+    if (fs.existsSync(aliasPath)) fs.unlinkSync(aliasPath);
+  } finally {
+    config.WIN_DOWNLOADS_DIR = origWinDl;
+    youtube.uploadVideo = origYt;
+    facebook.uploadReel = origFb;
+    tiktok.uploadSingleShortToTikTok = origTt;
+    compositor.compositeVideo = origComp;
+    if (prevManifest !== null) {
+      fs.writeFileSync(manifestPath, prevManifest, 'utf8');
+    } else if (fs.existsSync(manifestPath)) {
+      try { fs.unlinkSync(manifestPath); } catch {}
+    }
+    try { fs.rmSync(epRenderDir, { recursive: true, force: true }); } catch {}
+  }
+  console.log('  [PASS] Fail-closed missing-shot guard & TikTok all-platform accounting verified.\n');
 }
 
 // 5. runLoop() Batch Behavior Test
@@ -176,6 +264,7 @@ async function testAntiVideoDoubling() {
 
 (async () => {
   await testPipelineExecution();
+  await testFailClosedAndTiktokAccounting();
   await testRunLoop();
   await testAntiVideoDoubling();
   console.log('=== ALL PIPELINE LOOP TESTS PASSED SUCCESSFULLY ===');

@@ -112,7 +112,9 @@ function findMasterVideoForStoryboard(sb, sbArg) {
   for (const name of names) {
     candidates.push(
       path.join(config.OUTPUT_DIR, `${name}_master_1080p.mp4`),
+      path.join(config.OUTPUT_DIR, `${name}_Master_1080p.mp4`),
       path.join(config.OUTPUT_DIR, `${name}_master_720p.mp4`),
+      path.join(config.OUTPUT_DIR, `${name}_Master_720p.mp4`),
       path.join(config.OUTPUT_DIR, `${name}_Master.mp4`),
       path.join(config.OUTPUT_DIR, `${name}_master.mp4`)
     );
@@ -155,7 +157,7 @@ Lệnh điều phối:
       ghép nền backdrop_color & color grade an toàn, tự động biên dịch asset Forma-Pipe).
       Lưu tại renders/<episode>/previz/<shot_id>_previz.mp4 để dùng làm reference_video cho Google Flow.
 
-  ./videogen render <storyboard.json> [shot_01 shot_02...] [--provider=<name>] [--model=<id>] [--image-model=<id>] [--with-previz] [--720p] [--force]
+  ./videogen render <storyboard.json> [shot_01 shot_02...] [--provider=<name>] [--model=<id>] [--image-model=<id>] [--with-previz] [--720p] [--force] [--allow-partial]
       Kết xuất hình ảnh/video qua Unified Provider Registry (mặc định google-flow với Nano Banana 3 / Omni 1.2 Flash,
       hoặc --provider=gateway / cú pháp <provider>/<model>). Hỗ trợ Video -> Thành phần (Ingredients),
       gắn chip nhân vật & tải lên media reference (video/image) qua CDP, kiểm duyệt Jev, và lưu vào renders/.
@@ -184,7 +186,7 @@ Lệnh điều phối:
       - Anime: Dual-Zone (Cạnh dưới: Thoại Arial 34 | Cạnh trên: HUD AI Consolas Neon 28)
       - Shorts: Bouncy chữ lớn màu vàng Neon.
 
-  ./videogen assemble <storyboard.json>
+  ./videogen assemble <storyboard.json> [--no-subs] [--allow-partial]
       Hậu kỳ hoàn chỉnh: Nối video clips, padding khớp khẩu hình, hòa âm đa tầng
       (Voice 100%, Ambient SFX 30%), burn phụ đề ASS và xuất video master.
 
@@ -217,11 +219,11 @@ Lệnh điều phối:
   ./videogen upload <storyboard.json>
       Tự động tải video thành phẩm lên YouTube Studio ở chế độ Không công khai (Unlisted).
 
-  ./videogen run <storyboard.json>
+  ./videogen run <storyboard.json> [--provider=<name>] [--model=<id>] [--image-model=<id>] [--720p] [--draft] [--no-upload] [--allow-partial]
       CHẾ ĐỘ TỰ ĐỘNG KHÉP KÍN (A -> Z): Chạy toàn bộ chuỗi sản xuất từ Render -> Voice
-      -> Assemble -> Verify -> Archive -> Upload!
+      -> Assemble -> Verify -> Archive -> Upload! (Mặc định fail-closed khi shot/TTS lỗi; dùng --allow-partial để bỏ qua.)
 
-  ./videogen loop [storyboard_files...] [--draft] [--no-upload] [--720p]
+  ./videogen loop [storyboard_files...] [--draft] [--no-upload] [--720p] [--allow-partial]
       VÒNG LẶP SẢN XUẤT TỰ ĐỘNG LIÊN TỤC (BATCH & CONTINUOUS PRODUCTION):
       Sản xuất hàng loạt theo danh sách storyboard hoặc tự động quét storyboards/*.json:
         Flow Render -> ElevenLabs Voice -> FFmpeg Master Assembly -> Upload.
@@ -360,8 +362,9 @@ async function main() {
           imageModel: parsedFlags.imageModel,
           modality: 'image'
         });
-        if (charTarget.provider === 'google-flow') {
-          await bridge.ensureBridge();
+        const charProvider = providers.getProvider(charTarget.provider);
+        if (charProvider && charProvider.requiresBridge) {
+          await bridge.ensureBridge({ tabs: charProvider.bridgeTabs });
         }
         await providers.createCharacterAssets(sb, {
           force,
@@ -526,6 +529,7 @@ async function main() {
         const withPreviz = args.includes('--with-previz');
         const is720p = args.includes('--720p');
         const force = args.includes('--force');
+        const allowPartial = args.includes('--allow-partial');
         const resolution = is720p ? '720p' : (sb.resolution || (sb.project && sb.project.resolution) || '1080p');
         const targetShots = nonFlagArgs.slice(1);
 
@@ -537,16 +541,17 @@ async function main() {
           });
         }
 
-        if (providers.storyboardRequiresBridge(sb, {
+        const renderBridgeOpts = {
           targetShots,
           provider: parsedFlags.provider,
           model: parsedFlags.model,
           imageModel: parsedFlags.imageModel,
           skipCharacters: true
-        })) {
-          await bridge.ensureBridge();
+        };
+        if (providers.storyboardRequiresBridge(sb, renderBridgeOpts)) {
+          await bridge.ensureBridge({ tabs: providers.getRequiredBridgeTabs(sb, renderBridgeOpts) });
         }
-        await providers.renderStoryboard(sb, {
+        const renderSummary = await providers.renderStoryboard(sb, {
           resolution,
           targetShots,
           sbPath,
@@ -555,6 +560,12 @@ async function main() {
           model: parsedFlags.model,
           imageModel: parsedFlags.imageModel
         });
+        if (renderSummary && renderSummary.failedCount > 0 && !allowPartial) {
+          throw new Error(
+            `Render thất bại cho ${renderSummary.failedCount} shot(s): ${(renderSummary.failedShotIds || []).join(', ')}. ` +
+            `Dùng --allow-partial để bỏ qua lỗi.`
+          );
+        }
         break;
       }
 
@@ -565,9 +576,8 @@ async function main() {
           process.exit(1);
         }
         const { data: sb } = loadStoryboard(sbArg);
-        const provider = (sb && sb.voice && sb.voice.provider) || (sb && sb.tts_provider) || process.env.TTS_PROVIDER || 'vieneu';
-        if (provider.toLowerCase() === 'elevenlabs') {
-          await bridge.ensureBridge();
+        if (tts.ttsProviderRequiresBridge(sb)) {
+          await bridge.ensureBridge({ tabs: ['elevenlabs'] });
         }
         const targetShots = args.slice(2);
         await tts.generateAllVoices(sb, targetShots, sbArg);
@@ -627,9 +637,10 @@ async function main() {
           process.exit(1);
         }
         const noSubsFlag = args.includes('--no-subs') || args.includes('--no-sub');
+        const allowPartial = args.includes('--allow-partial');
         const { data: sb } = loadStoryboard(sbArg);
 
-        await compositor.assembleStoryboard(sb, { noSubs: noSubsFlag, sbPath: sbArg });
+        await compositor.assembleStoryboard(sb, { noSubs: noSubsFlag, sbPath: sbArg, allowPartial });
         break;
       }
 
@@ -752,7 +763,7 @@ async function main() {
           console.error('[!] Vui lòng cung cấp đường dẫn video hoặc storyboard: ./videogen tiktok <storyboard.json | video.mp4> [thumbnail.jpg] ["caption"] [--schedule "DD/MM/YYYY HH:mm"]');
           process.exit(1);
         }
-        await bridge.ensureBridge();
+        await bridge.ensureBridge({ tabs: [] });
 
         let scheduleArg = null;
         const schedIdx = args.findIndex(a => a === '--schedule' || a === '-s');
@@ -822,8 +833,9 @@ async function main() {
           imageModel: parsedFlags.imageModel,
           modality: 'image'
         });
-        if (thumbTarget.provider === 'google-flow') {
-          await bridge.ensureBridge();
+        const thumbProvider = providers.getProvider(thumbTarget.provider);
+        if (thumbProvider && thumbProvider.requiresBridge) {
+          await bridge.ensureBridge({ tabs: thumbProvider.bridgeTabs });
         }
 
         console.log(`=== BẮT ĐẦU TẠO ${count} THUMBNAIL (${isVertical ? '9:16 VERTICAL' : '16:9 WIDESCREEN'}) QUA ${thumbTarget.qualifiedModel} ===`);
@@ -920,7 +932,7 @@ async function main() {
           break;
         }
 
-        await bridge.ensureBridge();
+        await bridge.ensureBridge({ tabs: [] });
 
         const { data: sb } = loadStoryboard(sbArg);
         const explicitVideo = nonFlagArgs[2] || null;
@@ -974,6 +986,7 @@ async function main() {
         const skipVoice = args.includes('--skip-voice') || args.includes('--no-voice');
         const is720p = args.includes('--720p');
         const force = args.includes('--force');
+        const allowPartial = args.includes('--allow-partial');
         const resolution = is720p ? '720p' : null;
         const platformArg = args.find(a => a.startsWith('--platform='));
         const targetPlatform = platformArg ? platformArg.split('=')[1] : 'both';
@@ -987,24 +1000,36 @@ async function main() {
           isSilentCinema = compositor.isSilentCinemaStoryboard(loadedSb);
         } catch {}
         const effectiveSkipVoice = skipVoice || isSilentCinema;
-        const renderNeedsBridge = !skipRender && (!loadedSb || providers.storyboardRequiresBridge(loadedSb, {
+        const renderBridgeOpts = {
           provider: parsedFlags.provider,
           model: parsedFlags.model,
           imageModel: parsedFlags.imageModel
-        }));
+        };
+        const renderNeedsBridge = !skipRender && (!loadedSb || providers.storyboardRequiresBridge(loadedSb, renderBridgeOpts));
+        const voiceNeedsBridge = !effectiveSkipVoice && tts.ttsProviderRequiresBridge(loadedSb || {});
 
-        if (renderNeedsBridge || !effectiveSkipVoice || !noUpload) {
-          await bridge.ensureBridge();
+        if (renderNeedsBridge || voiceNeedsBridge || !noUpload) {
+          const requiredTabs = new Set();
+          if (renderNeedsBridge) {
+            const reqTabs = loadedSb ? providers.getRequiredBridgeTabs(loadedSb, renderBridgeOpts) : ['flow'];
+            for (const tab of reqTabs) requiredTabs.add(tab);
+          }
+          if (voiceNeedsBridge) {
+            requiredTabs.add('elevenlabs');
+          }
+          await bridge.ensureBridge({ tabs: Array.from(requiredTabs) });
         }
 
         const runReport = await pipelineLoop.runPipelineForStoryboard(sbArg, {
           draft: isDraft,
           visibility,
           noUpload,
+          skipBridge: true,
           skipRender,
           skipVoice,
           resolution,
           force,
+          allowPartial,
           targetPlatform,
           channel,
           provider: parsedFlags.provider,
@@ -1030,6 +1055,7 @@ async function main() {
         const skipVoice = args.includes('--skip-voice') || args.includes('--no-voice');
         const is720p = args.includes('--720p');
         const force = args.includes('--force');
+        const allowPartial = args.includes('--allow-partial');
         const resolution = is720p ? '720p' : null;
         const platformArg = args.find(a => a.startsWith('--platform='));
         const targetPlatform = platformArg ? platformArg.split('=')[1] : 'both';
@@ -1039,35 +1065,52 @@ async function main() {
         // Storyboard paths are non-flag arguments after 'loop'
         const sbArgs = parsedFlags.remaining.filter(a => !a.startsWith('--'));
 
-        let allSilentCinema = false;
-        let renderNeedsBridge = !skipRender;
+        // When explicit sbArgs are passed, preflight bridge tabs across them once;
+        // when sbArgs is empty (auto-discovery via discoverStoryboards()), defer bridge checks per storyboard inside pipeline_loop.js.
+        let skipBridgeForLoop = false;
         if (sbArgs.length > 0) {
-          try {
-            const loadedList = sbArgs.map(p => loadStoryboard(p).data);
-            allSilentCinema = loadedList.every(data => compositor.isSilentCinemaStoryboard(data));
-            renderNeedsBridge = !skipRender && loadedList.some(data => providers.storyboardRequiresBridge(data, {
-              provider: parsedFlags.provider,
-              model: parsedFlags.model,
-              imageModel: parsedFlags.imageModel
-            }));
-          } catch {
-            allSilentCinema = false;
-          }
-        }
-        const effectiveSkipVoice = skipVoice || allSilentCinema;
+          const renderBridgeOpts = {
+            provider: parsedFlags.provider,
+            model: parsedFlags.model,
+            imageModel: parsedFlags.imageModel
+          };
+          let renderNeedsBridge = false;
+          let voiceNeedsBridge = false;
+          const requiredTabs = new Set();
 
-        if (renderNeedsBridge || !effectiveSkipVoice || !noUpload) {
-          await bridge.ensureBridge();
+          const loadedList = sbArgs.map(p => loadStoryboard(p).data);
+          for (const data of loadedList) {
+            const sbSilent = compositor.isSilentCinemaStoryboard(data);
+            const sbRenderNeedsBridge = !skipRender && providers.storyboardRequiresBridge(data, renderBridgeOpts);
+            const sbVoiceNeedsBridge = !(skipVoice || sbSilent) && tts.ttsProviderRequiresBridge(data);
+            if (sbRenderNeedsBridge) {
+              renderNeedsBridge = true;
+              for (const tab of providers.getRequiredBridgeTabs(data, renderBridgeOpts)) {
+                requiredTabs.add(tab);
+              }
+            }
+            if (sbVoiceNeedsBridge) {
+              voiceNeedsBridge = true;
+              requiredTabs.add('elevenlabs');
+            }
+          }
+
+          if (renderNeedsBridge || voiceNeedsBridge || !noUpload) {
+            await bridge.ensureBridge({ tabs: Array.from(requiredTabs) });
+          }
+          skipBridgeForLoop = true;
         }
 
         const loopReport = await pipelineLoop.runLoop(sbArgs, {
           draft: isDraft,
           visibility,
           noUpload,
+          skipBridge: skipBridgeForLoop,
           skipRender,
           skipVoice,
           resolution,
           force,
+          allowPartial,
           targetPlatform,
           channel,
           provider: parsedFlags.provider,

@@ -175,9 +175,18 @@ async function healthCheck() {
   }
 }
 
+function isFatalError(err, msg = null) {
+  const text = msg !== null && msg !== undefined ? String(msg) : String((err && err.message) || err || '');
+  return flow.classifyFlowShotError(text) === 'insufficient_credits' ||
+    text.includes('[Flow Preflight Error]');
+}
+
 const googleFlowProvider = {
   id: 'google-flow',
   name: 'Google Flow (Chrome CDP)',
+  requiresBridge: true,
+  bridgeTabs: ['flow'],
+  postImageDelayMs: 3500,
   capabilities: {
     image: true,
     video: true,
@@ -185,6 +194,7 @@ const googleFlowProvider = {
     character_sheet: true,
     llm: false
   },
+  isFatalError,
   openSession,
   closeSession,
   generateImage,

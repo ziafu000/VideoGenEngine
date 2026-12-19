@@ -1094,21 +1094,47 @@ function preflightElevenLabsQuota(pendingShots) {
   return { ok: true, totalChars };
 }
 
+function resolveTtsProvider(storyboardData = {}, env = process.env) {
+  const raw = (storyboardData && storyboardData.voice && storyboardData.voice.provider)
+    || (storyboardData && storyboardData.tts_provider)
+    || (env && env.TTS_PROVIDER)
+    || 'vieneu';
+
+  const normalized = String(raw).trim().toLowerCase();
+  if (!normalized || normalized === 'vieneu') {
+    return 'vieneu';
+  }
+  if (normalized === 'f5' || normalized === 'f5-tts' || normalized === 'f5tts' || normalized === 'kokoro') {
+    return 'f5-tts';
+  }
+  if (normalized === 'elevenlabs') {
+    return 'elevenlabs';
+  }
+
+  throw new Error(
+    `Unsupported TTS provider "${raw}". Supported providers: vieneu, f5-tts (aliases: f5, f5tts, kokoro), elevenlabs.`
+  );
+}
+
+function ttsProviderRequiresBridge(storyboardData = {}, env = process.env) {
+  return resolveTtsProvider(storyboardData, env) === 'elevenlabs';
+}
+
 async function generateAllVoices(storyboardData, targetShotIds = null, sbPath = null) {
-  const provider = (storyboardData && storyboardData.voice && storyboardData.voice.provider)
+  const rawProvider = (storyboardData && storyboardData.voice && storyboardData.voice.provider)
     || (storyboardData && storyboardData.tts_provider)
     || process.env.TTS_PROVIDER
     || 'vieneu'; // Default to VieNeu-TTS
 
-  const p = provider.toLowerCase();
-  if (p === 'f5' || p === 'f5-tts' || p === 'f5tts' || p === 'kokoro') {
-    if (p === 'kokoro') {
+  const provider = resolveTtsProvider(storyboardData, process.env);
+  if (provider === 'f5-tts') {
+    if (String(rawProvider).trim().toLowerCase() === 'kokoro') {
       console.log(`[Notice] Kokoro engine has been completely retired. Upgrading automatically to F5-TTS zero-shot studio clone.`);
     }
     return await generateAllVoicesF5(storyboardData, targetShotIds, sbPath);
   }
 
-  if (p === 'vieneu') {
+  if (provider === 'vieneu') {
     return await generateAllVoicesVieNeu(storyboardData, targetShotIds, sbPath);
   }
 
@@ -1223,6 +1249,8 @@ async function generateAllVoices(storyboardData, targetShotIds = null, sbPath = 
 module.exports = {
   getElevenLabsClient,
   generateClip,
+  resolveTtsProvider,
+  ttsProviderRequiresBridge,
   generateAllVoices,
   generateAllVoicesVieNeu,
   generateAllVoicesF5,

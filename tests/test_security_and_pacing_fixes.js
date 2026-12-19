@@ -193,8 +193,12 @@ async function testExplainerPacingAndAssembly() {
     assert.ok(masterWav && fs.existsSync(masterWav), 'master_voice_clauses.wav must be generated');
     assert.ok(fs.existsSync(path.join(epAudioDir, 'master_voice_tight.wav')), 'master_voice_tight.wav must be generated');
 
-    // Run compositor.assembleStoryboard for static cuts and verify output MP4
-    const masterVideoPath = await compositor.assembleStoryboard(sb);
+    // Run compositor.assembleStoryboard for static cuts and verify normalized result & output MP4
+    const staticRes = await compositor.assembleStoryboard(sb);
+    assert.strictEqual(typeof staticRes, 'object', 'assembleStoryboard static-cuts must return normalized result object');
+    assert.strictEqual(staticRes.mode, 'static_cuts', 'assembleStoryboard static-cuts result must report mode="static_cuts"');
+    assert.ok(typeof staticRes.duration === 'number' && staticRes.duration > 0, 'assembleStoryboard static-cuts result must include duration > 0');
+    const masterVideoPath = staticRes.outputVideoPath;
     assert.ok(fs.existsSync(masterVideoPath), `Assembled static-cut master video must exist at ${masterVideoPath}`);
     assert.ok(fs.statSync(masterVideoPath).size > 5000, 'Assembled master video must be non-empty');
 

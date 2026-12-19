@@ -57,7 +57,24 @@ function syncHardenedProxyScript() {
   return { winUser, winProxyPath };
 }
 
-async function ensureBridge() {
+const KNOWN_BRIDGE_TABS = {
+  flow: {
+    label: 'Google Flow',
+    match: (u) => u.includes('flow.google.com'),
+    url: 'https://flow.google.com'
+  },
+  elevenlabs: {
+    label: 'ElevenLabs',
+    match: (u) => u.includes('elevenlabs.io'),
+    url: 'https://elevenlabs.io/app/speech-synthesis/text-to-speech'
+  }
+};
+
+async function ensureBridge(options = {}) {
+  const requestedTabs = Array.isArray(options && options.tabs)
+    ? Array.from(new Set(options.tabs.map(t => String(t || '').trim().toLowerCase()).filter(Boolean)))
+    : ['flow', 'elevenlabs'];
+
   console.log(`[-] [1/3] Kiểm tra kết nối tới CDP bridge (${config.CDP_URL})...`);
   const running = await isBridgeRunning();
   if (running) {
@@ -171,27 +188,25 @@ async function ensureBridge() {
     console.log(`    [✓] Kết nối thành công tới CDP bridge!`);
   }
 
-  // Check required tabs
-  console.log(`[-] [2/3] Kiểm tra các tab cần thiết trong Chrome...`);
-  const pages = await listPages();
-  const pageUrls = pages.filter(p => p.type === 'page').map(p => p.url);
-
-  // Check Google Flow
-  if (!pageUrls.some(u => u.includes('flow.google.com'))) {
-    console.log('    [-] Tự động mở tab Google Flow...');
-    await fetch(`${config.CDP_URL}/json/new?https://flow.google.com`, { method: 'PUT' });
-    await sleep(2000);
+  // Check required tabs (selective when options.tabs is passed; defaults to ['flow', 'elevenlabs'])
+  if (requestedTabs.length === 0) {
+    console.log(`[-] [2/3] Không yêu cầu mở sẵn tab trình duyệt chuyên biệt (tabs=[]).`);
   } else {
-    console.log('    [✓] Tab Google Flow đã mở');
-  }
+    console.log(`[-] [2/3] Kiểm tra các tab cần thiết trong Chrome (${requestedTabs.join(', ')})...`);
+    const pages = await listPages();
+    const pageUrls = pages.filter(p => p.type === 'page').map(p => p.url || '');
 
-  // Check ElevenLabs
-  if (!pageUrls.some(u => u.includes('elevenlabs.io'))) {
-    console.log('    [-] Tự động mở tab ElevenLabs...');
-    await fetch(`${config.CDP_URL}/json/new?https://elevenlabs.io/app/speech-synthesis/text-to-speech`, { method: 'PUT' });
-    await sleep(2000);
-  } else {
-    console.log('    [✓] Tab ElevenLabs đã mở');
+    for (const tabKey of requestedTabs) {
+      const tabSpec = KNOWN_BRIDGE_TABS[tabKey];
+      if (!tabSpec) continue;
+      if (!pageUrls.some(u => tabSpec.match(u))) {
+        console.log(`    [-] Tự động mở tab ${tabSpec.label}...`);
+        await fetch(`${config.CDP_URL}/json/new?${tabSpec.url}`, { method: 'PUT' });
+        await sleep(2000);
+      } else {
+        console.log(`    [✓] Tab ${tabSpec.label} đã mở`);
+      }
+    }
   }
 
   console.log(`[-] [3/3] Danh sách các tab đang kết nối:`);
