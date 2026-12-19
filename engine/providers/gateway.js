@@ -874,6 +874,8 @@ function validateRequest(options = {}) {
 const gatewayProvider = {
   id: 'gateway',
   name: 'HTTP AI Gateway (OpenAI / LiteLLM / Vercel AI Gateway)',
+  requiresBridge: false,
+  bridgeTabs: [],
   capabilities: {
     image: true,
     video: true,

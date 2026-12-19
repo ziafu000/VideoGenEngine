@@ -2,11 +2,13 @@
  * engine/pipeline_loop.js: Automated Continuous Video Production Pipeline Loop.
  *
  * Provides batch and continuous production workflows:
- *   - Google Flow video rendering (1080p super-resolution or direct CDN 720p)
- *   - ElevenLabs voiceover synthesis
- *   - FFmpeg multi-layer audio mixing & master assembly
+ *   - Visual rendering via Unified Provider Registry (`google-flow`, `gateway`, or custom providers)
+ *   - Multi-engine voiceover synthesis (`vieneu`, `f5-tts`, or `elevenlabs`; skipped in silent-cinema mode)
+ *   - Unified master assembly via `compositor.assembleStoryboard()` (video-concat, static-cuts, silent-cinema)
+ *   - Selective Chrome CDP bridge preflight (skipped completely when no browser-backed step is needed)
+ *   - Fail-closed defaults on shot/TTS/assembly errors (opt-in `allowPartial`)
  *   - Optional synchronization to Windows Downloads
- *   - Video distribution / upload (YouTube Studio and/or Facebook Reels)
+ *   - Multi-platform distribution / upload (YouTube Studio, Facebook Reels, and/or TikTok Studio)
  *
  * Respects existing renders/assets so completed steps are not redundantly re-executed.
  */
@@ -18,7 +20,6 @@ const config = require('./config');
 const bridge = require('./bridge');
 const providers = require('./providers');
 const tts = require('./tts');
-const subtitles = require('./subtitles');
 const compositor = require('./compositor');
 const youtube = require('./youtube');
 const facebook = require('./facebook');
@@ -157,6 +158,7 @@ async function runPipelineForStoryboard(sbPath, options = {}) {
     skipVoice = false,
     skipCharacters = false,
     force = false,
+    allowPartial = false,
     channel = null,
     audioMix = null,
     provider = null,
@@ -195,16 +197,29 @@ async function runPipelineForStoryboard(sbPath, options = {}) {
   console.log(`   Chế độ: ${isSilentCinema ? 'SILENT CINEMA (Không TTS)' : 'STANDARD'} | Độ phân giải: ${resolution.toUpperCase()} | Upload: ${noUpload ? 'BỎ QUA (--no-upload)' : (draft ? 'DRAFT / PRIVATE' : (visibility ? visibility.toUpperCase() : 'METADATA PRECEDENCE'))}`);
   console.log(`============================================================`);
 
-  // Ensure bridge connection if browser actions are needed
-  const renderNeedsBridge = !skipRender && providers.storyboardRequiresBridge(sb, {
+  // Ensure bridge connection ONLY when a browser-backed step is actually required
+  const renderBridgeOpts = {
     provider,
     model,
     imageModel,
     skipCharacters
-  });
-  if (!skipBridge && (renderNeedsBridge || !effectiveSkipVoice || !noUpload)) {
+  };
+  const renderNeedsBridge = !skipRender && providers.storyboardRequiresBridge(sb, renderBridgeOpts);
+  const voiceNeedsBridge = !effectiveSkipVoice && tts.ttsProviderRequiresBridge(sb);
+  const uploadNeedsBridge = !noUpload;
+
+  if (!skipBridge && (renderNeedsBridge || voiceNeedsBridge || uploadNeedsBridge)) {
+    const requiredTabs = new Set();
+    if (renderNeedsBridge) {
+      for (const tab of providers.getRequiredBridgeTabs(sb, renderBridgeOpts)) {
+        requiredTabs.add(tab);
+      }
+    }
+    if (voiceNeedsBridge) {
+      requiredTabs.add('elevenlabs');
+    }
     try {
-      await bridge.ensureBridge();
+      await bridge.ensureBridge({ tabs: Array.from(requiredTabs) });
     } catch (err) {
       console.warn(`[!] Cảnh báo kiểm tra bridge: ${err.message}`);
     }
@@ -222,7 +237,7 @@ async function runPipelineForStoryboard(sbPath, options = {}) {
 
   if (!skipRender && shots.length > 0) {
     console.log(`\n[-] [1/4] Kiểm tra & render cảnh quay qua Unified Provider Registry [${resolution.toUpperCase()}]...`);
-    await providers.renderStoryboard(sb, {
+    const renderSummary = await providers.renderStoryboard(sb, {
       resolution,
       sbPath: resolvedPath,
       force,
@@ -230,19 +245,54 @@ async function runPipelineForStoryboard(sbPath, options = {}) {
       model,
       imageModel
     });
+    const summaryByShot = new Map(
+      Array.isArray(renderSummary && renderSummary.results)
+        ? renderSummary.results.map(r => [r.shotId, r])
+        : []
+    );
+    const failedOrMissingShots = [];
+
     for (let i = 0; i < shots.length; i++) {
       const s = shots[i];
-      const shotId = s.id || `shot_${String(i + 1).padStart(2, '0')}`;
+      const rawShotId = s.id || `shot_${String(i + 1).padStart(2, '0')}`;
+      const shotId = config.sanitizeIdentifier(rawShotId, `shot_${i + 1}`);
       const shotTarget = providers.resolveGenerationTarget(s, sb, { provider, model, imageModel });
       const ext = shotTarget.modality === 'image' ? '.png' : '.mp4';
       const outFile = path.join(epRenderDir, `${shotId}${ext}`);
+      const summaryEntry = summaryByShot.get(shotId);
+      const exists = fs.existsSync(outFile);
+
+      let status;
+      if (summaryEntry && summaryEntry.status === 'failed') {
+        status = 'failed';
+        failedOrMissingShots.push(shotId);
+      } else if (!exists) {
+        status = 'missing';
+        failedOrMissingShots.push(shotId);
+      } else {
+        status = (summaryEntry && summaryEntry.status) || 'rendered';
+      }
+
       renderResults.push({
         shotId,
-        status: fs.existsSync(outFile) ? 'rendered' : 'missing',
+        status,
         file: outFile,
         provider: shotTarget.provider,
-        model: shotTarget.model
+        model: shotTarget.model,
+        ...(summaryEntry && summaryEntry.error ? { error: summaryEntry.error } : {})
       });
+    }
+
+    if (failedOrMissingShots.length > 0 && !allowPartial) {
+      throw new Error(
+        `Render thất bại/thiếu cho ${failedOrMissingShots.length} shot(s): ${failedOrMissingShots.join(', ')}. ` +
+        `Dừng pipeline (fail-closed). Dùng --allow-partial để cho phép ghép nối một phần.`
+      );
+    }
+    if (failedOrMissingShots.length > 0 && allowPartial) {
+      console.warn(
+        `    [!] --allow-partial đang bật: bỏ qua ${failedOrMissingShots.length} shot lỗi/thiếu (${failedOrMissingShots.join(', ')}) và tiếp tục.`
+      );
     }
   } else {
     console.log(`\n[-] [1/4] Bỏ qua bước render visual.`);
@@ -253,114 +303,36 @@ async function runPipelineForStoryboard(sbPath, options = {}) {
   if (!effectiveSkipVoice) {
     console.log(`\n[-] [2/4] Tạo giọng đọc thuyết minh...`);
     try {
-      voiceDir = await tts.generateAllVoices(sb, [], resolvedPath);
+      const generatedDir = await tts.generateAllVoices(sb, [], resolvedPath);
+      if (generatedDir) voiceDir = generatedDir;
     } catch (err) {
-      console.warn(`    [!] Cảnh báo tạo voice: ${err.message}. Tiếp tục với audio hiện có.`);
+      if (!allowPartial) {
+        throw new Error(
+          `Tổng hợp giọng đọc (TTS) thất bại: ${err.message}. ` +
+          `Dừng pipeline (fail-closed). Dùng --allow-partial để tiếp tục với audio hiện có.`
+        );
+      }
+      console.warn(`    [!] --allow-partial đang bật: bỏ qua lỗi TTS (${err.message}) và tiếp tục với audio hiện có.`);
     }
   } else {
     console.log(`\n[-] [2/4] Bỏ qua bước voice synthesis${isSilentCinema ? ' (Chế độ Silent-Cinema / tts: false)' : ''}.`);
   }
 
-  // 3. HẬU KỲ & HÒA ÂM MASTER VIDEO
+  // 3. HẬU KỲ & HÒA ÂM MASTER VIDEO (Unified assembly across video-concat, static-cuts, image-mode, and silent-cinema)
   console.log(`\n[-] [3/4] Hòa âm đa tầng & ghép nối master video...`);
-  let masterOutput;
-  let compositeRes;
-
-  if (isSilentCinema) {
-    const sbWithMix = audioMix ? { ...sb, audio_mix: { ...(sb.audio_mix || {}), ...audioMix } } : sb;
-    compositeRes = await compositor.assembleStoryboard(sbWithMix, { noSubs: true, sbPath: resolvedPath });
-    masterOutput = compositeRes.outputVideoPath;
-    console.log(`[✓] Silent-Cinema master video hoàn tất: ${masterOutput} (${compositeRes.duration.toFixed(2)}s)`);
-  } else {
-    const videoFiles = [];
-    const audioFiles = [];
-    const timelines = [];
-    const delays = [];
-
-    let countVoices = 0;
-    for (let i = 0; i < shots.length; i++) {
-      const s = shots[i];
-      const shotId = s.id || `shot_${String(i + 1).padStart(2, '0')}`;
-      let vFile = path.join(epRenderDir, `${shotId}.mp4`);
-      if (!fs.existsSync(vFile)) {
-        vFile = path.join(config.RENDERS_DIR, `${shotId}.mp4`);
-      }
-
-      let aFile = path.join(voiceDir, `voice_${shotId}.mp3`);
-      if (!fs.existsSync(aFile)) {
-        aFile = path.join(epAudioDir, `voice_${shotId}.mp3`);
-      }
-      if (!fs.existsSync(aFile)) {
-        aFile = path.join(config.AUDIO_DIR, baseName, `voice_${shotId}.mp3`);
-      }
-
-      if (fs.existsSync(vFile)) {
-        videoFiles.push(vFile);
-
-        const hasSubOrVo = !!(s.vietnamese_subtitles || s.japanese_voiceover || s.voice || (s.audio && (s.audio.voiceover || s.audio.japanese_voiceover)));
-        const hasAudioFile = hasSubOrVo && fs.existsSync(aFile);
-
-        if (hasAudioFile) {
-          countVoices++;
-          audioFiles.push(aFile);
-        } else {
-          audioFiles.push(null);
-        }
-
-        const delaySec = (s.voice && typeof s.voice.voice_delay_sec === 'number')
-          ? s.voice.voice_delay_sec
-          : ((s.audio && typeof s.audio.voice_delay_sec === 'number') ? s.audio.voice_delay_sec : 0.3);
-        delays.push(delaySec);
-
-        timelines.push({
-          shotId,
-          duration: compositor.getDuration(vFile),
-          audioDuration: hasAudioFile ? compositor.getDuration(aFile) : 0
-        });
-      }
-    }
-
-    if (videoFiles.length === 0) {
-      throw new Error(`Không tìm thấy video clips nào trong ${epRenderDir} hoặc renders/ để ghép nối!`);
-    }
-
-    // Phụ đề ASS
-    const assPath = path.join(epRenderDir, 'master_subtitles.ass');
-    subtitles.generateSubtitles(sb, timelines, assPath);
-    try {
-      fs.copyFileSync(assPath, path.join(config.RENDERS_DIR, 'master_subtitles.ass'));
-    } catch {}
-
-    const isShorts = (sb.aspect_ratio === '9:16') ||
-                     (sb.geometry && sb.geometry.aspect_ratio === '9:16') ||
-                     (sb.format === 'shorts_40s') ||
-                     (sb.project && (sb.project.mode === 'shorts' || sb.project.aspect_ratio === '9:16'));
-    const noHardsub = sb.hardsub === false || (sb.subtitles && sb.subtitles.enabled === false) || (sb.project && sb.project.hardsub === false);
-
-    const effectiveAudioMix = audioMix ? { ...(sb.audio_mix || {}), ...audioMix } : (sb.audio_mix || {});
-    const voiceVolume = typeof effectiveAudioMix.voice_volume === 'number' ? effectiveAudioMix.voice_volume : 1.0;
-    const sfxVolume = typeof effectiveAudioMix.sfx_volume === 'number' ? effectiveAudioMix.sfx_volume : (typeof effectiveAudioMix.ambient_volume === 'number' ? effectiveAudioMix.ambient_volume : 0.25);
-    const bgmVolume = typeof effectiveAudioMix.bgm_volume === 'number' ? effectiveAudioMix.bgm_volume : 0.15;
-    const bgmPath = effectiveAudioMix.bgm_path || null;
-
-    masterOutput = path.join(config.OUTPUT_DIR, `${episodeName}_master_${resolution}.mp4`);
-    compositeRes = await compositor.compositeVideo({
-      videoFiles,
-      audioFiles,
-      assSubtitlePath: noHardsub ? null : assPath,
-      outputVideoPath: masterOutput,
-      ambientVolume: sfxVolume,
-      voiceVolume,
-      bgmVolume,
-      bgmPath,
-      delays,
-      aspectRatio: isShorts ? '9:16' : '16:9',
-      burnSubtitles: !noHardsub,
-      loudness: compositor.resolveLoudnessConfig({ audio_mix: effectiveAudioMix })
-    });
-
-    console.log(`[✓] Master video hoàn tất: ${masterOutput} (${compositeRes.duration.toFixed(2)}s)`);
-  }
+  const compositeRes = await compositor.assembleStoryboard(sb, {
+    noSubs: isSilentCinema ? true : false,
+    sbPath: resolvedPath,
+    resolution,
+    audioMix,
+    allowPartial,
+    voiceDir
+  });
+  const masterOutput = typeof compositeRes === 'string' ? compositeRes : compositeRes.outputVideoPath;
+  const masterDuration = (compositeRes && typeof compositeRes.duration === 'number')
+    ? compositeRes.duration
+    : compositor.getDuration(masterOutput);
+  console.log(`[✓] Master video hoàn tất: ${masterOutput} (${masterDuration.toFixed(2)}s)`);
 
   const artifactHash = fs.existsSync(masterOutput)
     ? crypto.createHash('sha256').update(fs.readFileSync(masterOutput)).digest('hex')
@@ -515,7 +487,7 @@ async function runPipelineForStoryboard(sbPath, options = {}) {
   if (!noUpload) {
     const reqYt = targetPlatform === 'youtube' || targetPlatform === 'both' || targetPlatform === 'all';
     const reqFb = targetPlatform === 'facebook' || targetPlatform === 'both' || targetPlatform === 'all';
-    const reqTt = targetPlatform === 'tiktok';
+    const reqTt = targetPlatform === 'tiktok' || targetPlatform === 'all';
 
     if (reqYt && (!uploadResults.youtube || !uploadResults.youtube.success)) publicationSuccess = false;
     if (reqFb && (!uploadResults.facebook || !uploadResults.facebook.success)) publicationSuccess = false;
@@ -528,7 +500,7 @@ async function runPipelineForStoryboard(sbPath, options = {}) {
     title: episodeTitle,
     masterVideo: masterOutput,
     artifactHash,
-    duration: compositeRes.duration,
+    duration: masterDuration,
     renders: renderResults,
     uploads: uploadResults,
     publicationSuccess: noUpload ? true : publicationSuccess,
@@ -567,6 +539,7 @@ async function runLoop(storyboardPaths = [], options = {}) {
     skipRender = false,
     skipVoice = false,
     force = false,
+    allowPartial = false,
     channel = null,
     audioMix = null,
     provider = null,
@@ -613,6 +586,7 @@ async function runLoop(storyboardPaths = [], options = {}) {
         skipRender,
         skipVoice,
         force,
+        allowPartial,
         channel,
         audioMix,
         provider,

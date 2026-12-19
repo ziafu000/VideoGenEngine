@@ -1590,117 +1590,179 @@ function assembleStaticCuts({
 }
 
 /**
- * High-level orchestration to assemble an entire storyboard (Static cuts demuxer or Video clip concat).
+ * High-level orchestration to assemble an entire storyboard (Static cuts demuxer, Silent-Cinema, or Video clip concat).
  */
 async function assembleStoryboard(sb, options = {}) {
   const {
     noSubs = false,
-    sbPath = ''
+    sbPath = '',
+    resolution = null,
+    audioMix = null,
+    allowPartial = false,
+    voiceDir = null
   } = options;
 
   const shots = sb.shots || [];
   const baseName = sbPath ? path.basename(sbPath, '.json') : 'storyboard';
+  const safeBaseName = config.sanitizeIdentifier(baseName, 'storyboard');
   const rawEpisodeName = sb.series_id || (sb.project && sb.project.id ? sb.project.id : '') || sb.project_name || baseName;
   const episodeName = config.sanitizeIdentifier(rawEpisodeName, 'storyboard');
-  let epRenderDir = path.join(config.RENDERS_DIR, episodeName);
-  let audioDir = path.join(config.AUDIO_DIR, episodeName);
-  if (!fs.existsSync(audioDir) && fs.existsSync(path.join(config.AUDIO_DIR, baseName))) {
-    audioDir = path.join(config.AUDIO_DIR, baseName);
+  let epRenderDir = path.resolve(config.RENDERS_DIR, episodeName);
+  if (!config.isPathContained(config.RENDERS_DIR, epRenderDir)) {
+    throw new Error(`Đường dẫn thư mục render không an toàn: ${epRenderDir}`);
   }
+  let audioDir = path.resolve(config.AUDIO_DIR, episodeName);
+  if (!config.isPathContained(config.AUDIO_DIR, audioDir)) {
+    throw new Error(`Đường dẫn thư mục audio không an toàn: ${audioDir}`);
+  }
+  const fallbackAudioDir = path.resolve(config.AUDIO_DIR, safeBaseName);
+  if (!fs.existsSync(audioDir) && config.isPathContained(config.AUDIO_DIR, fallbackAudioDir) && fs.existsSync(fallbackAudioDir)) {
+    audioDir = fallbackAudioDir;
+  }
+  const candidateAudioDirs = Array.from(new Set([
+    voiceDir,
+    audioDir,
+    path.resolve(config.AUDIO_DIR, episodeName),
+    fallbackAudioDir
+  ].filter(Boolean)));
+  const findAudioFile = (filename) => {
+    for (const dir of candidateAudioDirs) {
+      const candidate = path.join(dir, filename);
+      if (fs.existsSync(candidate)) return candidate;
+    }
+    return path.join(voiceDir || audioDir, filename);
+  };
+  const resolveShotId = (shot, index) => {
+    const rawShotId = (shot && shot.id) || `shot_${String(index + 1).padStart(2, '0')}`;
+    return config.sanitizeIdentifier(String(rawShotId), `shot_${index + 1}`);
+  };
+  const resolveMasterOutputPath = (fileName) => {
+    const outPath = path.resolve(config.OUTPUT_DIR, fileName);
+    if (!config.isPathContained(config.OUTPUT_DIR, outPath)) {
+      throw new Error(`Đường dẫn xuất master video không an toàn: ${outPath}`);
+    }
+    return outPath;
+  };
+  const findStillImageForShot = (shot, shotId) => {
+    const possibleImgs = [
+      path.join(epRenderDir, `${shotId}.png`),
+      path.join(epRenderDir, `${shotId}.jpg`),
+      path.join(config.RENDERS_DIR, `${shotId}.png`),
+      path.join(config.RENDERS_DIR, `${shotId}.jpg`),
+      (shot && shot.image ? path.resolve(config.PROJECT_DIR, shot.image) : null)
+    ].filter(Boolean);
+    return possibleImgs.find(p => fs.existsSync(p)) || null;
+  };
+
+  const effectiveAudioMix = audioMix
+    ? { ...(sb.audio_mix || {}), ...audioMix }
+    : (sb.audio_mix || {});
+  const effectiveSb = audioMix ? { ...sb, audio_mix: effectiveAudioMix } : sb;
+  const rawResolution = resolution || sb.resolution || (sb.project && sb.project.resolution) || '1080p';
+  const effectiveResolution = config.sanitizeIdentifier(String(rawResolution), '1080p');
 
   const isShorts = (sb.aspect_ratio === '9:16') ||
                    (sb.geometry && sb.geometry.aspect_ratio === '9:16') ||
                    (sb.format === 'shorts_40s') ||
                    (sb.project && (sb.project.mode === 'shorts' || sb.project.aspect_ratio === '9:16'));
-  const noHardsub = noSubs || sb.hardsub === false || (sb.subtitles && sb.subtitles.hardsub === false) || (sb.project && sb.project.hardsub === false);
-  const loudnessCfg = resolveLoudnessConfig(sb, options);
+  const noHardsub = noSubs ||
+                    sb.hardsub === false ||
+                    (sb.subtitles && (sb.subtitles.hardsub === false || sb.subtitles.enabled === false)) ||
+                    (sb.project && sb.project.hardsub === false);
+  const loudnessCfg = resolveLoudnessConfig(effectiveSb, options);
 
-  // 1. Static Cuts Demuxer mode (Minimalist Explainer / Static Hard Cuts)
-  const isStaticCuts = (sb.pacing === 'static_cuts' || sb.pacing === 'hard_cuts' || sb.format === 'minimalist_explainer' || sb.motion === 'none');
+  const isSilentCinema = isSilentCinemaStoryboard(sb);
+  const requestsMotion = (
+    sb.pacing === 'motion_video' ||
+    Boolean(sb.visuals && sb.visuals.pacing === 'motion_video') ||
+    shots.some(s => Boolean(s && s.motion_effect))
+  );
+  const isExplicitStaticCuts = (
+    sb.pacing === 'static_cuts' ||
+    sb.pacing === 'hard_cuts' ||
+    Boolean(sb.visuals && (sb.visuals.pacing === 'static_cuts' || sb.visuals.pacing === 'hard_cuts')) ||
+    sb.format === 'minimalist_explainer' ||
+    sb.motion === 'none'
+  );
+  const isImageMode = (
+    sb.render_mode === 'image' ||
+    Boolean(sb.visuals && sb.visuals.engine === 'image_mode')
+  );
+
+  // 1. Static Cuts Demuxer mode (Minimalist Explainer / Static Hard Cuts / Image Mode)
+  const isStaticCuts = isExplicitStaticCuts || (isImageMode && !isSilentCinema && !requestsMotion);
   if (isStaticCuts) {
     console.log(`\n=== CHẾ ĐỘ DỰNG TĨNH SIÊU TỐC (STATIC HARD CUTS / 1-PASS DEMUXER) ===`);
     const staticShots = [];
+    const missingStaticShots = [];
     for (let i = 0; i < shots.length; i++) {
       const s = shots[i];
-      const shotId = s.id || `shot_${String(i + 1).padStart(2, '0')}`;
-      const possibleImgs = [
-        path.join(epRenderDir, `${shotId}.png`),
-        path.join(epRenderDir, `${shotId}.jpg`),
-        path.join(config.RENDERS_DIR, `${shotId}.png`),
-        path.join(config.RENDERS_DIR, `${shotId}.jpg`),
-        (s.image ? path.resolve(config.PROJECT_DIR, s.image) : null)
-      ].filter(Boolean);
-      const foundImg = possibleImgs.find(p => fs.existsSync(p));
+      const shotId = resolveShotId(s, i);
+      const foundImg = findStillImageForShot(s, shotId);
       if (!foundImg) {
-        throw new Error(`[!] Không tìm thấy ảnh cho shot ${shotId} trong ${epRenderDir}`);
+        missingStaticShots.push(shotId);
+        if (allowPartial) {
+          console.warn(`    [!] --allow-partial: Bỏ qua ảnh tĩnh bị thiếu cho shot ${shotId} trong ${epRenderDir}`);
+          continue;
+        }
+        continue;
       }
-      const aFile = path.join(audioDir, `voice_${shotId}.mp3`);
+      const aFile = findAudioFile(`voice_${shotId}.mp3`);
       const audioDur = fs.existsSync(aFile) ? getDuration(aFile) : 0;
-      const shotDur = s.duration || s.duration_seconds || (audioDur > 0 ? audioDur : 2.5);
+      const shotDur = Number(s.duration || s.duration_seconds || s.duration_sec) || (audioDur > 0 ? audioDur : 2.5);
       staticShots.push({ imagePath: foundImg, duration: shotDur });
+    }
+
+    if (missingStaticShots.length > 0 && !allowPartial) {
+      throw new Error(
+        `[!] Không tìm thấy ảnh cho ${missingStaticShots.length} shot bắt buộc (${missingStaticShots.join(', ')}) trong ${epRenderDir} (dùng --allow-partial để bỏ qua).`
+      );
+    }
+    if (staticShots.length === 0) {
+      throw new Error(`[!] Không tìm thấy ảnh tĩnh nào trong ${epRenderDir} để ghép nối!`);
     }
 
     let masterAudio = (sb.audio_master && fs.existsSync(sb.audio_master))
       ? sb.audio_master
-      : path.join(audioDir, 'master_voice_tight.wav');
+      : findAudioFile('master_voice_tight.wav');
     if (!fs.existsSync(masterAudio)) {
-      masterAudio = path.join(audioDir, 'master_voice.wav');
+      masterAudio = findAudioFile('master_voice.wav');
     }
     if (!fs.existsSync(masterAudio)) {
-      masterAudio = path.join(audioDir, 'master_voice_clauses.wav');
+      masterAudio = findAudioFile('master_voice_clauses.wav');
     }
     if (!fs.existsSync(masterAudio)) {
       try {
         const ttsModule = require('./tts');
-        const builtMaster = ttsModule.buildMasterClauseAudio(sb, audioDir, sbPath);
+        const primaryAudioDir = voiceDir || audioDir;
+        const builtMaster = ttsModule.buildMasterClauseAudio(sb, primaryAudioDir, sbPath);
         if (builtMaster && fs.existsSync(builtMaster)) {
           masterAudio = builtMaster;
         }
       } catch {}
     }
 
-    const outVideoName = (sb.project && sb.project.id ? `${sb.project.id}_Master_1080p.mp4` : `${episodeName}_Master_1080p.mp4`);
-    const masterOutPath = path.join(config.OUTPUT_DIR, outVideoName);
+    const rawStaticTitle = (sb.project && sb.project.id) ? sb.project.id : episodeName;
+    const safeStaticTitle = config.sanitizeIdentifier(String(rawStaticTitle), episodeName);
+    const masterOutPath = resolveMasterOutputPath(`${safeStaticTitle}_Master_${effectiveResolution}.mp4`);
     const assembledPath = assembleStaticCuts({
       shots: staticShots,
       audioMasterPath: masterAudio,
       outputPath: masterOutPath,
-      aspectRatio: sb.aspect_ratio || (sb.project && sb.project.aspect_ratio) || '16:9'
+      aspectRatio: sb.aspect_ratio || (sb.geometry && sb.geometry.aspect_ratio) || (sb.project && sb.project.aspect_ratio) || '16:9'
     });
     if (loudnessCfg.enabled) {
       applyLoudnessNormalization(assembledPath, assembledPath, loudnessCfg);
     }
-    return assembledPath;
+    return {
+      outputVideoPath: assembledPath,
+      duration: getDuration(assembledPath),
+      mode: 'static_cuts'
+    };
   }
 
   // 1b. Silent-Cinema / Music-Driven Assembly mode (mode === "cinema_silent" or tts === false)
-  if (isSilentCinemaStoryboard(sb)) {
-    const cinemaVideoFiles = [];
-    for (let i = 0; i < shots.length; i++) {
-      const s = shots[i];
-      const shotId = s.id || `shot_${String(i + 1).padStart(2, '0')}`;
-      let vFile = path.join(epRenderDir, `${shotId}.mp4`);
-      if (!fs.existsSync(vFile)) {
-        vFile = path.join(config.RENDERS_DIR, `${shotId}.mp4`);
-      }
-      if (!fs.existsSync(vFile)) {
-        throw new Error(`Thiếu video clip cho ${shotId} tại ${epRenderDir}. Vui lòng chạy ./videogen render trước.`);
-      }
-      cinemaVideoFiles.push(vFile);
-    }
-
-    const audioMix = sb.audio_mix || {};
-    const sfxVol = typeof audioMix.sfx_volume === 'number'
-      ? audioMix.sfx_volume
-      : (typeof sb.sfx_volume === 'number' ? sb.sfx_volume : 0.35);
-    const bgmVol = typeof audioMix.bgm_volume === 'number'
-      ? audioMix.bgm_volume
-      : (typeof sb.bgm_volume === 'number' ? sb.bgm_volume : 0.85);
-    const rawBgmPath = audioMix.bgm_path || sb.bgm_path || sb.bgm || null;
-    const resolvedBgmPath = rawBgmPath && rawBgmPath !== 'none'
-      ? (path.isAbsolute(rawBgmPath) ? rawBgmPath : path.resolve(config.PROJECT_DIR, rawBgmPath))
-      : null;
-
+  if (isSilentCinema) {
     const outputRes = sb.output_resolution || (sb.geometry && sb.geometry.output_resolution) || null;
     const isVert = isShorts || sb.ratio === '9:16';
     const targetW = (outputRes && Number(outputRes.width)) || (isVert ? 1080 : 1920);
@@ -1708,11 +1770,76 @@ async function assembleStoryboard(sb, options = {}) {
     const targetFps = Number(sb.fps || (sb.geometry && sb.geometry.fps)) || 30;
     const xfadeDuration = typeof sb.xfade_duration === 'number' ? sb.xfade_duration : 0.35;
 
-    const rawTitle = (sb.project && sb.project.id) || sb.project_name || sb.series_id || episodeName || 'master';
-    const safeTitle = config.sanitizeIdentifier(rawTitle, 'master');
-    const masterOutput = path.join(config.OUTPUT_DIR, `${safeTitle}_Master.mp4`);
+    const cinemaVideoFiles = [];
+    const missingCinemaShots = [];
+    for (let i = 0; i < shots.length; i++) {
+      const s = shots[i];
+      const shotId = resolveShotId(s, i);
+      let vFile = path.resolve(epRenderDir, `${shotId}.mp4`);
+      if (!config.isPathContained(epRenderDir, vFile)) {
+        throw new Error(`Đường dẫn clip render không an toàn: ${vFile}`);
+      }
+      if (!fs.existsSync(vFile)) {
+        const fallbackVFile = path.resolve(config.RENDERS_DIR, `${shotId}.mp4`);
+        if (config.isPathContained(config.RENDERS_DIR, fallbackVFile) && fs.existsSync(fallbackVFile)) {
+          vFile = fallbackVFile;
+        }
+      }
+      if (!fs.existsSync(vFile)) {
+        const foundImg = findStillImageForShot(s, shotId);
+        if (foundImg) {
+          const shotDur = Number(s.duration || s.duration_seconds || s.duration_sec) || 2.5;
+          const motionEffects = ['zoom_in', 'pan_left', 'zoom_out', 'pan_right'];
+          const effect = s.motion_effect || motionEffects[i % motionEffects.length];
+          console.log(`    [-] [Silent-Cinema Motion Stills] Chuyển đổi ảnh tĩnh ${path.basename(foundImg)} sang clip Ken Burns ${shotDur.toFixed(2)}s (${effect})...`);
+          renderMotionStill({
+            imagePath: foundImg,
+            duration: shotDur,
+            outputPath: vFile,
+            effect,
+            fps: targetFps,
+            width: targetW,
+            height: targetH
+          });
+        }
+      }
+      if (!fs.existsSync(vFile)) {
+        missingCinemaShots.push(shotId);
+        if (allowPartial) {
+          console.warn(`    [!] --allow-partial: Bỏ qua video clip bị thiếu cho ${shotId} tại ${epRenderDir}`);
+          continue;
+        }
+        continue;
+      }
+      cinemaVideoFiles.push(vFile);
+    }
 
-    const res = await compositeSilentCinema({
+    if (missingCinemaShots.length > 0 && !allowPartial) {
+      throw new Error(
+        `Thiếu video clip cho ${missingCinemaShots.length} shot bắt buộc (${missingCinemaShots.join(', ')}) tại ${epRenderDir}. Vui lòng chạy ./videogen render trước (hoặc dùng --allow-partial).`
+      );
+    }
+    if (cinemaVideoFiles.length === 0) {
+      throw new Error(`Không tìm thấy video clip nào tại ${epRenderDir}. Vui lòng chạy ./videogen render trước.`);
+    }
+
+    const sfxVol = typeof effectiveAudioMix.sfx_volume === 'number'
+      ? effectiveAudioMix.sfx_volume
+      : (typeof sb.sfx_volume === 'number' ? sb.sfx_volume : 0.35);
+    const bgmVol = typeof effectiveAudioMix.bgm_volume === 'number'
+      ? effectiveAudioMix.bgm_volume
+      : (typeof sb.bgm_volume === 'number' ? sb.bgm_volume : 0.85);
+    const rawBgmPath = effectiveAudioMix.bgm_path || sb.bgm_path || sb.bgm || null;
+    const resolvedBgmPath = rawBgmPath && rawBgmPath !== 'none'
+      ? (path.isAbsolute(rawBgmPath) ? rawBgmPath : path.resolve(config.PROJECT_DIR, rawBgmPath))
+      : null;
+
+    const rawTitle = (sb.project && sb.project.id) || sb.project_name || sb.series_id || episodeName || 'master';
+    const safeTitle = config.sanitizeIdentifier(String(rawTitle), 'master');
+    const masterOutput = resolveMasterOutputPath(`${safeTitle}_Master.mp4`);
+    if (!fs.existsSync(config.OUTPUT_DIR)) fs.mkdirSync(config.OUTPUT_DIR, { recursive: true });
+
+    const res = await module.exports.compositeSilentCinema({
       videoFiles: cinemaVideoFiles,
       outputVideoPath: masterOutput,
       width: targetW,
@@ -1722,19 +1849,23 @@ async function assembleStoryboard(sb, options = {}) {
       sfxVolume: sfxVol,
       bgmPath: resolvedBgmPath,
       bgmVolume: bgmVol,
-      bgmStartSec: typeof audioMix.bgm_start_sec === 'number' ? audioMix.bgm_start_sec : (typeof sb.bgm_start_sec === 'number' ? sb.bgm_start_sec : 0),
-      bgmFadeIn: typeof audioMix.bgm_fade_in === 'number' ? audioMix.bgm_fade_in : 1.5,
-      bgmFadeOut: typeof audioMix.bgm_fade_out === 'number' ? audioMix.bgm_fade_out : 3.0,
+      bgmStartSec: typeof effectiveAudioMix.bgm_start_sec === 'number' ? effectiveAudioMix.bgm_start_sec : (typeof sb.bgm_start_sec === 'number' ? sb.bgm_start_sec : 0),
+      bgmFadeIn: typeof effectiveAudioMix.bgm_fade_in === 'number' ? effectiveAudioMix.bgm_fade_in : 1.5,
+      bgmFadeOut: typeof effectiveAudioMix.bgm_fade_out === 'number' ? effectiveAudioMix.bgm_fade_out : 3.0,
       titleCard: sb.title_card || null,
       closingCard: sb.closing_card || null,
       loudness: loudnessCfg
     });
 
-    const lowercaseAlias = path.join(config.OUTPUT_DIR, `${safeTitle}_master.mp4`);
+    const lowercaseAlias = resolveMasterOutputPath(`${safeTitle}_master.mp4`);
     try {
       safeCopyAlias(masterOutput, lowercaseAlias);
     } catch {}
-    return res;
+    return {
+      outputVideoPath: masterOutput,
+      duration: (res && typeof res.duration === 'number') ? res.duration : getDuration(masterOutput),
+      ...(res && typeof res === 'object' ? res : {})
+    };
   }
 
   // 2. Video Clips Concat mode
@@ -1742,30 +1873,30 @@ async function assembleStoryboard(sb, options = {}) {
   const audioFiles = [];
   const timelines = [];
   const delays = [];
+  const missingVideoShots = [];
   let count11LabsVoice = 0;
   let countMissingVoice = 0;
 
   for (let i = 0; i < shots.length; i++) {
     const s = shots[i];
-    const shotId = s.id || `shot_${String(i + 1).padStart(2, '0')}`;
-    let vFile = path.join(epRenderDir, `${shotId}.mp4`);
-    if (!fs.existsSync(vFile)) {
-      vFile = path.join(config.RENDERS_DIR, `${shotId}.mp4`);
+    const shotId = resolveShotId(s, i);
+    let vFile = path.resolve(epRenderDir, `${shotId}.mp4`);
+    if (!config.isPathContained(epRenderDir, vFile)) {
+      throw new Error(`Đường dẫn clip render không an toàn: ${vFile}`);
     }
-    const aFile = path.join(audioDir, `voice_${shotId}.mp3`);
+    if (!fs.existsSync(vFile)) {
+      const fallbackVFile = path.resolve(config.RENDERS_DIR, `${shotId}.mp4`);
+      if (config.isPathContained(config.RENDERS_DIR, fallbackVFile) && fs.existsSync(fallbackVFile)) {
+        vFile = fallbackVFile;
+      }
+    }
+    const aFile = findAudioFile(`voice_${shotId}.mp3`);
 
     if (!fs.existsSync(vFile)) {
-      const possibleImgs = [
-        path.join(epRenderDir, `${shotId}.png`),
-        path.join(epRenderDir, `${shotId}.jpg`),
-        path.join(config.RENDERS_DIR, `${shotId}.png`),
-        path.join(config.RENDERS_DIR, `${shotId}.jpg`),
-        (s.image ? path.resolve(config.PROJECT_DIR, s.image) : null)
-      ].filter(Boolean);
-      const foundImg = possibleImgs.find(p => fs.existsSync(p));
+      const foundImg = findStillImageForShot(s, shotId);
       if (foundImg) {
         const audioDur = fs.existsSync(aFile) ? getDuration(aFile) : 0;
-        const shotDur = audioDur > 0 ? (audioDur + 0.3) : (s.duration || 2.5);
+        const shotDur = audioDur > 0 ? (audioDur + 0.3) : (Number(s.duration || s.duration_seconds || s.duration_sec) || 2.5);
         const motionEffects = ['zoom_in', 'pan_left', 'zoom_out', 'pan_right'];
         const effect = s.motion_effect || motionEffects[i % motionEffects.length];
         console.log(`    [-] [Motion Stills] Chuyển đổi ảnh tĩnh ${path.basename(foundImg)} sang clip Ken Burns ${shotDur.toFixed(2)}s (${effect})...`);
@@ -1797,18 +1928,30 @@ async function assembleStoryboard(sb, options = {}) {
         audioFiles.push(null);
       }
 
-      const delaySec = (s.voice && typeof s.voice.voice_delay_sec === 'number') 
-        ? s.voice.voice_delay_sec 
+      const delaySec = (s.voice && typeof s.voice.voice_delay_sec === 'number')
+        ? s.voice.voice_delay_sec
         : ((s.audio && typeof s.audio.voice_delay_sec === 'number') ? s.audio.voice_delay_sec : 0.0);
       delays.push(delaySec);
 
       timelines.push({
-        shotId,
+        shotId: (s && s.id) || shotId,
         duration: getDuration(vFile),
         audioDuration: hasAudioFile ? getDuration(aFile) : 0,
         voiceDelaySec: delaySec
       });
+    } else {
+      missingVideoShots.push(shotId);
+      if (allowPartial) {
+        console.warn(`    [!] --allow-partial: Bỏ qua video clip bị thiếu cho shot ${shotId}.`);
+      }
     }
+  }
+
+  if (missingVideoShots.length > 0 && !allowPartial) {
+    throw new Error(
+      `Thiếu video clips cho ${missingVideoShots.length} shot bắt buộc (${missingVideoShots.join(', ')}) trong ${epRenderDir}! ` +
+      `Vui lòng chạy ./videogen render trước hoặc dùng --allow-partial.`
+    );
   }
 
   if (videoFiles.length === 0) {
@@ -1825,19 +1968,19 @@ async function assembleStoryboard(sb, options = {}) {
   }
 
   const rawTitle = (sb.project && sb.project.id) || sb.project_name || sb.series_id || episodeName || ((sb.project && sb.project.title) || sb.title || 'master');
-  const safeTitle = config.sanitizeIdentifier(rawTitle, 'master');
-  const masterOutput = path.join(config.OUTPUT_DIR, `${safeTitle}_master_1080p.mp4`);
+  const safeTitle = config.sanitizeIdentifier(String(rawTitle), 'master');
+  const masterOutput = resolveMasterOutputPath(`${safeTitle}_master_${effectiveResolution}.mp4`);
+  if (!fs.existsSync(config.OUTPUT_DIR)) fs.mkdirSync(config.OUTPUT_DIR, { recursive: true });
 
-  const audioMix = sb.audio_mix || {};
-  const ambientVol = typeof audioMix.sfx_volume === 'number'
-    ? audioMix.sfx_volume
-    : (typeof audioMix.ambient_volume === 'number' ? audioMix.ambient_volume : 0.15);
-  const sfxLowpassHz = typeof audioMix.sfx_lowpass_hz === 'number' ? audioMix.sfx_lowpass_hz : 300;
-  const voiceVol = typeof audioMix.voice_volume === 'number' ? audioMix.voice_volume : 1.0;
-  const bgmVol = typeof audioMix.bgm_volume === 'number' ? audioMix.bgm_volume : (typeof sb.bgm_volume === 'number' ? sb.bgm_volume : 0.15);
-  const bgmPath = audioMix.bgm_path || sb.bgm || null;
+  const ambientVol = typeof effectiveAudioMix.sfx_volume === 'number'
+    ? effectiveAudioMix.sfx_volume
+    : (typeof effectiveAudioMix.ambient_volume === 'number' ? effectiveAudioMix.ambient_volume : 0.15);
+  const sfxLowpassHz = typeof effectiveAudioMix.sfx_lowpass_hz === 'number' ? effectiveAudioMix.sfx_lowpass_hz : 300;
+  const voiceVol = typeof effectiveAudioMix.voice_volume === 'number' ? effectiveAudioMix.voice_volume : 1.0;
+  const bgmVol = typeof effectiveAudioMix.bgm_volume === 'number' ? effectiveAudioMix.bgm_volume : (typeof sb.bgm_volume === 'number' ? sb.bgm_volume : 0.15);
+  const bgmPath = effectiveAudioMix.bgm_path || sb.bgm || null;
 
-  const res = await compositeVideo({
+  const res = await module.exports.compositeVideo({
     videoFiles,
     audioFiles,
     assSubtitlePath: noHardsub ? null : assPath,
@@ -1855,11 +1998,15 @@ async function assembleStoryboard(sb, options = {}) {
   });
 
   // Also keep a canonical alias ${safeTitle}_master.mp4 for backward compatibility
-  const legacyAlias = path.join(config.OUTPUT_DIR, `${safeTitle}_master.mp4`);
+  const legacyAlias = resolveMasterOutputPath(`${safeTitle}_master.mp4`);
   try {
     safeCopyAlias(masterOutput, legacyAlias);
   } catch {}
-  return res;
+  return {
+    outputVideoPath: masterOutput,
+    duration: (res && typeof res.duration === 'number') ? res.duration : getDuration(masterOutput),
+    ...(res && typeof res === 'object' ? res : {})
+  };
 }
 
 module.exports = {

@@ -125,8 +125,8 @@ VideoGenEngine is architected with a **100% hard boundary** between the open-sou
 │                     ./videogen Core CLI Orchestrator                   │
 ├────────────────────────────────────────────────────────────────────────┤
 │                                                                        │
-│  1. BRIDGE VERIFICATION (`engine/bridge.js`, `engine/cdp.js`)          │
-│     └── Local Chrome CDP (9222) or WSL2 TCP Proxy (9223 -> 9222)       │
+│  1. BRIDGE VERIFICATION (Conditional — `engine/bridge.js`, `cdp.js`)   │
+│     └── Skipped when headless; opens only required CDP tabs when used  │
 │                                                                        │
 │  2. UNIFIED PROVIDER REGISTRY (`engine/providers/`, `engine/flow.js`)  │
 │     ├── 5-level override: CLI > Shot > Storyboard > .env > Default     │
@@ -194,7 +194,7 @@ mkdir -p storyboards assets/voices renders audio output
 cp examples/voice_profiles.example.json assets/voice_profiles.json
 ```
 
-### 3. Launch Chrome Remote Debugging Bridge
+### 3. Launch Chrome Remote Debugging Bridge (Optional — Browser Adapters Only)
 ```bash
 # Automatic launch (macOS / Linux / WSL2):
 ./videogen bridge
@@ -221,10 +221,10 @@ Or launch Chrome manually with `--remote-debugging-port=9222 --user-data-dir="<A
 | `./videogen character <sb> [--force] [--provider=<name>] [--image-model=<id>]` | **Character Assets** | Automates character creation on Google Flow's `/character` route from `storyboard.characters` (default `Nano Banana 3`; backward-compatible with `Nano Banana Pro`). Skips exact-name matches unless `--force` is set. |
 | `./videogen asset3d <spec.pipe \| "expr"> [--out=...] [--preview] [--view=quad] [--force]` | **3D Parametric Assets** | Compiles Forma-Pipe specs (`forma-3d` / `sculta-3d`) into watertight `.glb` meshes with optional preview PNG and MD5 cache (`assets/3d/_cache/`). |
 | `./videogen previz <sb> [shots...] [--style=clay\|lit\|wireframe\|lookdev] [--fps=24] [--gpu\|--device=auto\|cuda\|optix\|cpu] [--denoise\|--no-denoise] [--still=<N>] [--frames=<start:end>] [--resume] [--force]` | **3D Base Reference & Lookdev** | Renders headless Blender 3D previz / lookdev videos (Cycles GPU + OIDN, PBR materials, studio environments, eased camera tracks, still/slice/resumable modes, backdrop composite & safe color grading) into `renders/<episode>/previz/`. |
-| `./videogen render <sb> [shots...] [--provider=<name>] [--model=<id>] [--image-model=<id>] [--with-previz] [--720p] [--force]` | **Render Visuals** | Renders image/video shots through `engine/providers/` (default `google-flow` with `Nano Banana 3` / `Omni 1.2 Flash`, or `gateway` / `<provider>/<model>`), enforces pre-render capability checks, attaches `@Character` chips & local `video`/`image` references (`reference_video` / `ingredients[]`), and downloads verified media. Use `--with-previz` to run 3D Previz first. |
+| `./videogen render <sb> [shots...] [--provider=<name>] [--model=<id>] [--image-model=<id>] [--with-previz] [--720p] [--force] [--allow-partial]` | **Render Visuals** | Renders image/video shots through `engine/providers/` (default `google-flow` with `Nano Banana 3` / `Omni 1.2 Flash`, or `gateway` / `<provider>/<model>`), enforces pre-render capability checks, attaches `@Character` chips & local `video`/`image` references (`reference_video` / `ingredients[]`), and downloads verified media. Fails closed on shot errors by default (`--allow-partial` opts in to continue). Use `--with-previz` to run 3D Previz first. |
 | `./videogen voice <sb> [shots...]` | **Voiceover** | Synthesizes narration via `vieneu` (`assets/voice_profiles.json`), `f5-tts` (storyboard `voice.ref_audio`/`ref_text` or `F5_REF_AUDIO`/`F5_REF_TEXT` env vars), or `elevenlabs` CDP (inline `storyboard.voice_profiles`). |
 | `./videogen subs <sb>` | **Subtitles** | Generates Dual-Zone ASS or Kinetic Shorts ASS subtitles. |
-| `./videogen assemble <sb>` | **Compositor** | Stitches video clips (single-pass Concat Filter) or static cuts (`ffconcat`), mixes audio tracks (with optional 2-pass `audio_mix.normalize` loudness normalization & `LUFS / dBTP / LRA` telemetry), burns optional hardsubs, or runs silent-cinema mode (`xfade` + Unicode/logo cards). |
+| `./videogen assemble <sb> [--no-subs] [--allow-partial]` | **Compositor** | Unified storyboard assembly (`compositor.assembleStoryboard`): stitches video clips (single-pass Concat Filter), static cuts (`ffconcat`), or silent-cinema (`xfade` + Unicode/logo cards), mixes audio tracks (with optional 2-pass `audio_mix.normalize` loudness normalization & `LUFS / dBTP / LRA` telemetry), and burns optional hardsubs. Fails closed when required shot media is missing (`--allow-partial` skips missing shots). |
 | `./videogen verify <video> [ts...]` | **Visual QA** | Extracts high-resolution keyframes at specified timestamps for visual verification. |
 | `./videogen shorts <sb> [video]` | **Shorts Extraction** | Extracts 9:16 vertical highlight clips from a 16:9 master using cinematic blur framing and ASS hook/CTA overlays. |
 | `./videogen thumb <sb> [prompt] [--vertical] [--count=<N>] [--provider=<name>] [--model=<id>] [--image-model=<id>]` | **Thumbnails** | Generates 16:9 or 9:16 thumbnails via `engine/providers/` (default `google-flow` / `Nano Banana 3`) and upscales to 1080p. |
@@ -233,8 +233,8 @@ Or launch Chrome manually with `--remote-debugging-port=9222 --user-data-dir="<A
 | `./videogen facebook <sb> [video] [--draft] [--schedule "DD/MM/YYYY HH:mm"]` | **Facebook Reels** | Uploads/schedules 9:16 video to Meta Business Suite via CDP (`--draft` saves for review). |
 | `./videogen tiktok <sb \| video.mp4> [thumb.jpg] ["caption"] [--schedule "DD/MM/YYYY HH:mm"]` | **TikTok Studio** | Uploads/schedules 9:16 video to TikTok Studio via CDP. |
 | `./videogen podcast-short <clip_spec.json> [--style=both\|clean\|motion] [--voice=original\|dub] [--out-dir=dir]` | **9:16 Clip & Motion Overlay** | Cuts a 1080×1920 clip using framing crops and renders a clean ASS variant and/or a HyperFrames motion-overlay variant driven purely by `spec.scenes`. |
-| **`./videogen run <sb> [--provider=<name>] [--model=<id>] [--image-model=<id>] [--720p] [--force]`** | **Full Pipeline** | Executes the end-to-end pipeline autonomously from storyboard to master video (auto-creating `characters[]` when defined and skipping TTS in silent-cinema mode). |
-| **`./videogen loop [sbs...] [--provider=<name>] [--model=<id>] [--image-model=<id>] [--draft] [--no-upload] [--720p] [--force]`** | **Batch Loop** | Runs sequential batch production across specified storyboards or all `storyboards/*.json`. |
+| **`./videogen run <sb> [--provider=<name>] [--model=<id>] [--image-model=<id>] [--720p] [--draft] [--no-upload] [--force] [--allow-partial]`** | **Full Pipeline** | Executes the end-to-end pipeline autonomously from storyboard to master video (auto-creating `characters[]` when defined, skipping Chrome CDP when no browser-backed step is needed, skipping TTS in silent-cinema mode, and failing closed on shot/TTS errors unless `--allow-partial` is passed). |
+| **`./videogen loop [sbs...] [--provider=<name>] [--model=<id>] [--image-model=<id>] [--draft] [--no-upload] [--720p] [--force] [--allow-partial]`** | **Batch Loop** | Runs sequential batch production across specified storyboards or all `storyboards/*.json` (skips Chrome CDP when headless; fail-closed by default unless `--allow-partial` is set). |
 
 ### 3D Base Reference, Commercial Lookdev, Forma Parametric Assets & Flow Media References (Opt-In)
 For shots that need exact 3D camera blocking, commercial PBR lookdev, or custom geometry before Google Flow stylization, start from `examples/storyboards/template_3d_previz_16x9.json` or `examples/storyboards/template_3d_lookdev_16x9.json`:
@@ -328,7 +328,7 @@ VideoGen/
 │   ├── cdp.js                # WebSocket & HTTP Chrome DevTools client + screenshot helpers
 │   ├── bridge.js             # Chrome & WSL2 proxy health verification
 │   ├── cdp_proxy.js          # Loopback/WSL-restricted TCP forwarder (9223 -> 9222)
-│   ├── providers/            # Zero-dep Unified Provider Registry (`catalog`, `index`, `google_flow`, `gateway`)
+│   ├── providers/            # Zero-dep Unified Provider Registry (`catalog`, `helpers`, `index`, `google_flow`, `gateway`)
 │   ├── flow.js               # Google Flow automation (generic model selector, chips, media upload, downloads)
 │   ├── previz.js             # Headless Blender 3D Base Reference & Lookdev orchestrator & MD5 cache
 │   ├── blender_templates/    # Headless Blender 4.x Python previz scene/camera renderer
@@ -387,7 +387,8 @@ npm test
 - `tests/test_axi_helpers.js` — CDP diagnostic screenshot helper and `quota-axi` preflight.
 - `tests/test_facebook_uploader.js` — Caption building, storyboard metadata extraction, and Meta Business Suite CDP helpers.
 - `tests/test_tiktok_uploader.js` — TikTok Studio exports, option validation, and modal clearance.
-- `tests/test_pipeline_loop.js` — Storyboard discovery/resolution, end-to-end FFmpeg assembly, and Anti-Video-Doubling MD5 assertions.
+- `tests/test_pipeline_loop.js` — Storyboard discovery/resolution, end-to-end FFmpeg assembly, fail-closed & TikTok `--platform=all` accounting, and Anti-Video-Doubling MD5 assertions.
+- `tests/test_headless_orchestration.js` — Provider-neutral helpers extraction & registry decoupling, selective CDP bridge tabs, headless `gateway` + local TTS orchestration, fail-closed defaults & `--allow-partial` CLI behavior, identifier sanitization, and unified `assembleStoryboard()` image/motion/silent-cinema routing.
 - `tests/test_security_and_pacing_fixes.js` — CDP proxy ACLs, Zero-Leak hook/doctor checks, command injection hygiene, multi-image clause pacing, single-pass FFmpeg composition, CDP connection pooling, VieNeu watermark defaults, and YouTube prechecks handling.
 - `tests/test_youtube_uploader_fixes.js` — YouTube upload-completion detection, checks gate before Save/Schedule, fixed-position confirmation dialogs, and staged-copy cleanup.
 - `tests/test_clip_motion_and_flow_helpers.js` — Generic HyperFrames overlay components, 9:16 framing/subtitles, Flow error/credit helpers, and upload path staging.

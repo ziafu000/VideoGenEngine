@@ -15,7 +15,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const config = require('../config');
-const flow = require('../flow');
+const helpers = require('./helpers');
 const catalog = require('./catalog');
 const googleFlowProvider = require('./google_flow');
 const gatewayProvider = require('./gateway');
@@ -31,10 +31,20 @@ function registerProvider(provider) {
     ? provider.capabilities
     : {};
 
+  const bridgeTabs = Array.isArray(provider.bridgeTabs)
+    ? Array.from(new Set(provider.bridgeTabs.map(t => String(t || '').trim().toLowerCase()).filter(Boolean)))
+    : [];
+  const postImageDelayMs = (typeof provider.postImageDelayMs === 'number' && Number.isFinite(provider.postImageDelayMs) && provider.postImageDelayMs > 0)
+    ? provider.postImageDelayMs
+    : 0;
+
   const normalized = {
     ...provider,
     id,
     name: provider.name || id,
+    requiresBridge: Boolean(provider.requiresBridge),
+    bridgeTabs,
+    postImageDelayMs,
     capabilities: {
       image: Boolean(caps.image),
       video: Boolean(caps.video),
@@ -73,6 +83,8 @@ function listProviders() {
   return Array.from(registry.values()).map(p => ({
     id: p.id,
     name: p.name,
+    requiresBridge: Boolean(p.requiresBridge),
+    bridgeTabs: Array.isArray(p.bridgeTabs) ? [...p.bridgeTabs] : [],
     capabilities: { ...p.capabilities }
   }));
 }
@@ -277,7 +289,7 @@ async function createCharacterAssets(sb, options = {}) {
 }
 
 /**
- * Determine whether any targeted shot in a storyboard requires the Chrome CDP bridge (`google-flow`).
+ * Determine whether any targeted shot (or character sheet) in a storyboard requires the Chrome CDP bridge.
  */
 function storyboardRequiresBridge(sb = {}, options = {}) {
   const env = options.env || process.env;
@@ -297,7 +309,8 @@ function storyboardRequiresBridge(sb = {}, options = {}) {
       { provider: options.provider, imageModel: options.imageModel, modality: 'image' },
       env
     );
-    if (charTarget.provider === 'google-flow') return true;
+    const charProvider = getProvider(charTarget.provider);
+    if (charProvider && charProvider.requiresBridge) return true;
   }
 
   for (let i = 0; i < shots.length; i++) {
@@ -305,9 +318,56 @@ function storyboardRequiresBridge(sb = {}, options = {}) {
     const shotId = config.sanitizeIdentifier(s.id || `shot_${String(i + 1).padStart(2, '0')}`, `shot_${i + 1}`);
     if (targetShots.length > 0 && !targetShots.includes(shotId)) continue;
     const t = resolveGenerationTarget(s, sb, cliOpts, env);
-    if (t.provider === 'google-flow') return true;
+    const shotProvider = getProvider(t.provider);
+    if (shotProvider && shotProvider.requiresBridge) return true;
   }
   return false;
+}
+
+/**
+ * Return the deduplicated list of Chrome CDP bridge tab names required by the storyboard's targeted shots/characters.
+ */
+function getRequiredBridgeTabs(sb = {}, options = {}) {
+  const env = options.env || process.env;
+  const shots = Array.isArray(sb && sb.shots) ? sb.shots : [];
+  const targetShots = Array.isArray(options.targetShots) ? options.targetShots : [];
+  const cliOpts = {
+    provider: options.provider,
+    model: options.model,
+    imageModel: options.imageModel,
+    videoModel: options.videoModel
+  };
+  const tabs = new Set();
+
+  const collectFromProvider = (providerId) => {
+    const p = getProvider(providerId);
+    if (!p || !p.requiresBridge) return;
+    if (Array.isArray(p.bridgeTabs)) {
+      for (const tab of p.bridgeTabs) {
+        if (tab) tabs.add(tab);
+      }
+    }
+  };
+
+  if (Array.isArray(sb && sb.characters) && sb.characters.length > 0 && !options.skipCharacters) {
+    const charTarget = resolveGenerationTarget(
+      {},
+      sb,
+      { provider: options.provider, imageModel: options.imageModel, modality: 'image' },
+      env
+    );
+    collectFromProvider(charTarget.provider);
+  }
+
+  for (let i = 0; i < shots.length; i++) {
+    const s = shots[i];
+    const shotId = config.sanitizeIdentifier(s.id || `shot_${String(i + 1).padStart(2, '0')}`, `shot_${i + 1}`);
+    if (targetShots.length > 0 && !targetShots.includes(shotId)) continue;
+    const t = resolveGenerationTarget(s, sb, cliOpts, env);
+    collectFromProvider(t.provider);
+  }
+
+  return Array.from(tabs);
 }
 
 /**
@@ -371,7 +431,7 @@ async function renderStoryboard(sb, options = {}) {
     const isShotImage = target.modality === 'image';
     const resolvedIngredients = isShotImage
       ? []
-      : flow.resolveShotIngredients(s, { sb, sbPath, episodeName, shotId, rendersDir });
+      : helpers.resolveShotIngredients(s, { sb, sbPath, episodeName, shotId, rendersDir });
 
     const hasIngredients = resolvedIngredients.length > 0;
     validateCapabilities(
@@ -396,7 +456,7 @@ async function renderStoryboard(sb, options = {}) {
     const outFile = path.join(epRenderDir, `${shotId}${ext}`);
     const promptText = s.image_prompt || s.flow_prompt || s.prompt || '';
     const hasLocalMediaIngredients = resolvedIngredients.some(ing => Boolean(ing.path));
-    const contentHash = flow.computeShotContentHash(s, {
+    const contentHash = helpers.computeShotContentHash(s, {
       isShotImage,
       resolution,
       ingredients: resolvedIngredients,
@@ -468,7 +528,7 @@ async function renderStoryboard(sb, options = {}) {
             continue;
           }
         } else if (fs.existsSync(outFile)) {
-          const cacheDecision = flow.shouldSkipCachedVideo(outFile, hashFile, contentHash, hasLocalMediaIngredients);
+          const cacheDecision = helpers.shouldSkipCachedVideo(outFile, hashFile, contentHash, hasLocalMediaIngredients);
           if (cacheDecision.skip) {
             const existingProbe = cacheDecision.probe;
             console.log(`[✓] [${index + 1}/${shots.length}] ${shotId}: Đã tồn tại & đạt kiểm định ffprobe (${existingProbe.width}x${existingProbe.height}, ${existingProbe.duration.toFixed(2)}s), bỏ qua (dùng --force để render lại).`);
@@ -506,8 +566,8 @@ async function renderStoryboard(sb, options = {}) {
           });
           try { fs.writeFileSync(hashFile, contentHash, 'utf8'); } catch {}
           results.push({ shotId, status: 'rendered', file: outFile, provider: target.provider, model: target.model, meta: imgRes });
-          if (provider.id === 'google-flow') {
-            await new Promise(r => setTimeout(r, 3500));
+          if (provider.postImageDelayMs > 0) {
+            await new Promise(r => setTimeout(r, provider.postImageDelayMs));
           }
         } else {
           const hasTypedIngredients = Boolean(shot.reference_video) || (Array.isArray(shot.ingredients) && shot.ingredients.length > 0);
@@ -538,13 +598,8 @@ async function renderStoryboard(sb, options = {}) {
         const msg = String((err && err.message) || err || '');
         console.error(`    [!] Lỗi khi xử lý ${shotId} [${target.qualifiedModel}]: ${msg}`);
         results.push({ shotId, status: 'failed', error: msg, provider: target.provider, model: target.model });
-        const isFatal = Boolean(err && (err.fatal || err.statusCode === 401 || err.statusCode === 403)) ||
-          flow.classifyFlowShotError(msg) === 'insufficient_credits' ||
-          msg.includes('[Flow Preflight Error]') ||
-          msg.includes('[Provider Capability Error]') ||
-          msg.includes('[Provider Config Error]') ||
-          msg.includes('VIDEOGEN_GATEWAY_URL') ||
-          /Gateway HTTP (?:401|403)\b/.test(msg);
+        const isFatal = helpers.isFatalProviderError(err, msg) ||
+          Boolean(typeof provider.isFatalError === 'function' && provider.isFatalError(err, msg));
         if (isFatal) {
           throw err;
         }
@@ -560,11 +615,15 @@ async function renderStoryboard(sb, options = {}) {
     activeSessions.clear();
   }
 
+  const failedShotIds = results.filter(r => r.status === 'failed').map(r => r.shotId);
+  const failedCount = failedShotIds.length;
   console.log('\n✓ Hoàn tất lượt render qua Unified Provider Registry!');
   return {
     episodeName,
     renderDir: epRenderDir,
-    results
+    results,
+    failedCount,
+    failedShotIds
   };
 }
 
@@ -610,6 +669,7 @@ module.exports = {
   resolveGenerationTarget,
   validateCapabilities,
   storyboardRequiresBridge,
+  getRequiredBridgeTabs,
   generateImage,
   generateVideo,
   generateText,
