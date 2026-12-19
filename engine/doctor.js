@@ -26,7 +26,7 @@ async function runDoctor() {
     const ffmpegVer = execFileSync('ffmpeg', ['-version'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).split('\n')[0];
     console.log(`  [✓] FFmpeg: ${ffmpegVer.split(' Copyright')[0]}`);
   } catch {
-    console.log(`  [✗] FFmpeg: Không tìm thấy lệnh 'ffmpeg' trong PATH!`);
+    console.log(`  [✗] FFmpeg: 'ffmpeg' executable not found on PATH.`);
     allOk = false;
   }
 
@@ -34,7 +34,7 @@ async function runDoctor() {
     const ffprobeVer = execFileSync('ffprobe', ['-version'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).split('\n')[0];
     console.log(`  [✓] FFprobe: ${ffprobeVer.split(' Copyright')[0]}`);
   } catch {
-    console.log(`  [✗] FFprobe: Không tìm thấy lệnh 'ffprobe' trong PATH!`);
+    console.log(`  [✗] FFprobe: 'ffprobe' executable not found on PATH.`);
     allOk = false;
   }
 
@@ -49,9 +49,9 @@ async function runDoctor() {
   console.log(`  [✓] Host IP (CDP Target): ${config.WIN_HOST}`);
   console.log(`  [✓] Downloads Path: ${config.WIN_DOWNLOADS_DIR}`);
   if (fs.existsSync(config.WIN_DOWNLOADS_DIR)) {
-    console.log(`      └─ Trạng thái: Tồn tại & có thể truy cập`);
+    console.log(`      └─ Status: Exists and accessible`);
   } else {
-    console.log(`      └─ [!] Cảnh báo: Thư mục Downloads chưa tồn tại (${config.WIN_DOWNLOADS_DIR})`);
+    console.log(`      └─ [!] Warning: Downloads directory does not exist (${config.WIN_DOWNLOADS_DIR})`);
   }
 
   // 4. PowerShell / OS Shell Check
@@ -78,23 +78,23 @@ async function runDoctor() {
       const hasFlow = pageUrls.some(u => u.includes('flow.google.com'));
       const hasEleven = pageUrls.some(u => u.includes('elevenlabs.io'));
 
-      console.log(`  [${hasFlow ? '✓' : '!'}] Tab Google Flow: ${hasFlow ? 'Đã mở' : 'Chưa mở (sẽ tự động mở khi chạy)'}`);
-      console.log(`  [${hasEleven ? '✓' : '!'}] Tab ElevenLabs: ${hasEleven ? 'Đã mở' : 'Chưa mở (sẽ tự động mở khi chạy)'}`);
+      console.log(`  [${hasFlow ? '✓' : '!'}] Google Flow Tab: ${hasFlow ? 'Open' : 'Not open (auto-opened when needed)'}`);
+      console.log(`  [${hasEleven ? '✓' : '!'}] ElevenLabs Tab: ${hasEleven ? 'Open' : 'Not open (auto-opened when needed)'}`);
     } else {
-      console.log(`  [!] CDP Bridge (${config.CDP_URL}): Phản hồi mã HTTP ${res.status}`);
+      console.log(`  [!] CDP Bridge (${config.CDP_URL}): HTTP status ${res.status}`);
     }
   } catch {
-    console.log(`  [!] CDP Bridge (${config.CDP_URL}): OFFLINE (Chưa chạy bridge hoặc Chrome chưa mở)`);
-    console.log(`      └─ Gợi ý: Chạy './videogen bridge' để tự động khởi động`);
+    console.log(`  [!] CDP Bridge (${config.CDP_URL}): OFFLINE (bridge not running or Chrome closed; optional for headless workflows)`);
+    console.log(`      └─ Hint: Run './videogen bridge' when using optional CDP adapters`);
   }
 
   // 7. TypeSafe Jev AI Key Check
   const tsKey = process.env.TYPESAFE_API_KEY;
   if (tsKey && tsKey.trim().length > 0) {
     const masked = tsKey.slice(0, 4) + '...' + tsKey.slice(-4);
-    console.log(`  [✓] TypeSafe AI Key (Jev Decider): Đã cấu hình (${masked})`);
+    console.log(`  [✓] TypeSafe AI Key (Jev Decider): Configured (${masked})`);
   } else {
-    console.log(`  [i] TypeSafe AI Key: Chưa cấu hình (Chế độ heuristic DOM fallback)`);
+    console.log(`  [i] TypeSafe AI Key: Not configured (using heuristic DOM fallback)`);
   }
 
   // 8. Quota Preflight Audit (quota-axi)
@@ -110,33 +110,33 @@ async function runDoctor() {
         const p = data.providers?.find(item => item.provider === 'elevenlabs');
         if (p) {
           if (p.notSetUp || p.state?.status === 'auth_required') {
-            console.log(`  [i] Quota Preflight (ElevenLabs via quota-axi): Chưa cấu hình CLI API key`);
-            console.log(`      └─ Chế độ: Sử dụng VieNeu / F5-TTS (0 cost) hoặc ElevenLabs qua phiên trình duyệt CDP`);
+            console.log(`  [i] Quota Preflight (ElevenLabs via quota-axi): CLI API key not configured`);
+            console.log(`      └─ Mode: Use local VieNeu / F5-TTS or optional ElevenLabs CDP session`);
           } else {
             const avail = p.quotaSemantics?.effectiveAvailability?.[0];
             const win = p.windows?.[0];
             const pct = avail?.effectivePercentRemaining ?? win?.percentRemaining ?? null;
             const resetsAt = win?.resetsAt || 'N/A';
             if (pct !== null && pct <= 0) {
-              console.log(`  [!] Quota Preflight (ElevenLabs): Hạn ngạch cạn (0%)! Reset lúc: ${resetsAt}`);
-              console.log(`      └─ Gợi ý: Chuyển sang voice.provider: "f5-tts" hoặc "vieneu"`);
+              console.log(`  [!] Quota Preflight (ElevenLabs): Quota exhausted (0%)! Resets at: ${resetsAt}`);
+              console.log(`      └─ Hint: Switch voice.provider to "f5-tts" or "vieneu"`);
             } else if (pct !== null) {
-              console.log(`  [✓] Quota Preflight (ElevenLabs): Còn ~${pct}% quota (Reset: ${resetsAt})`);
+              console.log(`  [✓] Quota Preflight (ElevenLabs): ~${pct}% quota remaining (Resets: ${resetsAt})`);
             } else {
-              console.log(`  [✓] Quota Preflight (ElevenLabs): Trạng thái ${p.state?.status || 'Active'}`);
+              console.log(`  [✓] Quota Preflight (ElevenLabs): Status ${p.state?.status || 'Active'}`);
             }
           }
         } else {
-          console.log(`  [i] Quota Preflight: ElevenLabs không có trong danh mục quota-axi`);
+          console.log(`  [i] Quota Preflight: ElevenLabs not listed in quota-axi`);
         }
       } catch {
-        console.log(`  [i] Quota Preflight: Không thể phân tích JSON từ quota-axi`);
+        console.log(`  [i] Quota Preflight: Could not parse JSON output from quota-axi`);
       }
     } else {
-      console.log(`  [i] Quota Preflight: quota-axi chưa cài đặt (bỏ qua tiền kiểm)`);
+      console.log(`  [i] Quota Preflight: quota-axi not installed (preflight skipped)`);
     }
   } catch {
-    console.log(`  [i] Quota Preflight: quota-axi chưa cài đặt (bỏ qua tiền kiểm)`);
+    console.log(`  [i] Quota Preflight: quota-axi not installed (preflight skipped)`);
   }
 
   // 9. Optional 3D Base Reference Engine Capabilities (Blender + Forma — never fails allOk)
@@ -153,9 +153,9 @@ async function runDoctor() {
 
   console.log(`\n============================================================`);
   if (allOk) {
-    console.log(`  ✓ HỆ THỐNG ĐẠT CHUẨN AN TOÀN VÀ SẴN SÀNG VẬN HÀNH!`);
+    console.log(`  ✓ SYSTEM HEALTH & ZERO-LEAK PREFLIGHT PASSED!`);
   } else {
-    console.log(`  ✗ CẦN KHẮC PHỤC CÁC CẢNH BÁO ĐỎ TRƯỚC KHI XUẤT XƯỞNG.`);
+    console.log(`  ✗ RESOLVE THE ERRORS ABOVE BEFORE CONTINUING.`);
   }
   console.log(`============================================================\n`);
   return allOk;
@@ -285,15 +285,20 @@ function buildLeakPatterns(projectDir = config.PROJECT_DIR) {
     try {
       const lines = fs.readFileSync(envFile, 'utf8').split(/\r?\n/);
       for (const line of lines) {
-        const m = line.match(/^(ZERO_LEAK_BLOCKLIST|PRIVATE_BLOCKLIST|LEAK_BLOCKLIST|YOUTUBE_CHANNEL_ID|YOUTUBE_CHANNELS_JSON|VIDEOGEN_GATEWAY_API_KEY|TYPESAFE_API_KEY|FACEBOOK_ASSET_ID|FACEBOOK_BUSINESS_ID)=(.*)$/);
-        if (!m) continue;
-        const key = m[1];
-        const val = m[2];
+        const parsed = config.parseEnvLine(line);
+        if (!parsed) continue;
+        const { key, value: val } = parsed;
         if (key === 'YOUTUBE_CHANNELS_JSON') {
           addTokensFromChannelsJson(val);
         } else if (key === 'ZERO_LEAK_BLOCKLIST' || key === 'PRIVATE_BLOCKLIST' || key === 'LEAK_BLOCKLIST') {
           addTokensFromList(val);
-        } else {
+        } else if (
+          key === 'YOUTUBE_CHANNEL_ID' ||
+          key === 'VIDEOGEN_GATEWAY_API_KEY' ||
+          key === 'TYPESAFE_API_KEY' ||
+          key === 'FACEBOOK_ASSET_ID' ||
+          key === 'FACEBOOK_BUSINESS_ID'
+        ) {
           addSingleToken(val);
         }
       }
@@ -313,7 +318,7 @@ function buildLeakPatterns(projectDir = config.PROJECT_DIR) {
 
 async function runSecurityChecks(projectDir = config.PROJECT_DIR) {
   let secOk = true;
-  console.log(`\n--- KIỂM TRA BẢO MẬT MÃ NGUỒN MỞ (IP PROTECTION) ---`);
+  console.log(`\n--- OPEN-SOURCE SECURITY & ZERO-LEAK AUDIT ---`);
   try {
     // 10a. Check and enforce git core.hooksPath (.githooks/pre-commit)
     const hookFile = path.join(projectDir, '.githooks', 'pre-commit');
@@ -351,9 +356,9 @@ async function runSecurityChecks(projectDir = config.PROJECT_DIR) {
 
     const hookExecOk = fs.existsSync(hookFile) && ((fs.statSync(hookFile).mode & 0o111) !== 0);
     if (hooksPath === '.githooks' && hookExecOk) {
-      console.log(`  [✓] Git Pre-Commit Hook (core.hooksPath): Đã kích hoạt (.githooks/pre-commit)`);
+      console.log(`  [✓] Git Pre-Commit Hook (core.hooksPath): Active (.githooks/pre-commit)`);
     } else {
-      console.log(`  [✗] LỖI BẢO MẬT: Git Pre-Commit Hook chưa kích hoạt chuẩn (core.hooksPath=${hooksPath || 'unset'})`);
+      console.log(`  [✗] SECURITY ERROR: Git Pre-Commit Hook is not active (core.hooksPath=${hooksPath || 'unset'})`);
       secOk = false;
     }
 
@@ -364,17 +369,17 @@ async function runSecurityChecks(projectDir = config.PROJECT_DIR) {
 
     const envTracked = trackedFiles.filter(isBlockedEnvFile);
     if (envTracked.length === 0) {
-      console.log(`  [✓] File bảo mật (.env*): Được bảo vệ an toàn (Không track trên Git)`);
+      console.log(`  [✓] Environment Secrets (.env*): Protected (not tracked in Git)`);
     } else {
-      console.log(`  [✗] LỖI NGUY HIỂM: File bí mật đang bị Git theo dõi: ${envTracked.join(', ')}`);
+      console.log(`  [✗] SECURITY ERROR: Secret env files are tracked by Git: ${envTracked.join(', ')}`);
       secOk = false;
     }
 
     const sbTracked = trackedFiles.filter(f => isBlockedPrivateDirPath(f) && f.replace(/\\/g, '/').startsWith('storyboards/'));
     if (sbTracked.length === 0) {
-      console.log(`  [✓] Bản quyền kịch bản (storyboards/*): 100% Private (Không leak Git)`);
+      console.log(`  [✓] Private Storyboards (storyboards/*): Isolated (not tracked in Git)`);
     } else {
-      console.log(`  [✗] LỖI NGUY HIỂM: Có file kịch bản riêng tư đang bị Git track: ${sbTracked.join(', ')}`);
+      console.log(`  [✗] SECURITY ERROR: Private storyboard files are tracked by Git: ${sbTracked.join(', ')}`);
       secOk = false;
     }
 
@@ -382,9 +387,9 @@ async function runSecurityChecks(projectDir = config.PROJECT_DIR) {
       isBlockedPrivateDirPath(f) && !f.replace(/\\/g, '/').startsWith('storyboards/')
     );
     if (privateAssetsTracked.length === 0) {
-      console.log(`  [✓] Thư mục riêng tư (assets/*, audio/*, output/*, renders/*): Không bị commit file rác/riêng tư`);
+      console.log(`  [✓] Private Workspaces (assets/*, audio/*, output/*, renders/*): Clean`);
     } else {
-      console.log(`  [✗] LỖI NGUY HIỂM: File riêng tư/media đang bị Git track: ${privateAssetsTracked.slice(0, 5).join(', ')}${privateAssetsTracked.length > 5 ? '...' : ''}`);
+      console.log(`  [✗] SECURITY ERROR: Private workspace/media files are tracked by Git: ${privateAssetsTracked.slice(0, 5).join(', ')}${privateAssetsTracked.length > 5 ? '...' : ''}`);
       secOk = false;
     }
 
@@ -407,16 +412,16 @@ async function runSecurityChecks(projectDir = config.PROJECT_DIR) {
     }
 
     if (foundLeaks.length === 0) {
-      console.log(`  [✓] Quét mã nguồn mở (Zero Leak Audit): 100% Sạch (Không lộ Channel ID, IP nội bộ)`);
+      console.log(`  [✓] Zero-Leak Audit: Clean (no channel IDs, API keys, or private paths found)`);
     } else {
-      console.log(`  [✗] NGUY HIỂM: Phát hiện dữ liệu nội bộ trong file theo dõi:`);
+      console.log(`  [✗] SECURITY ERROR: Sensitive data detected in tracked files:`);
       for (const l of foundLeaks) {
-        console.log(`      └─ File: ${l.file} (Loại: ${l.type})`);
+        console.log(`      └─ File: ${l.file} (Type: ${l.type})`);
       }
       secOk = false;
     }
   } catch (err) {
-    console.log(`  [✗] Không thể kiểm tra Git security status: ${err.message}`);
+    console.log(`  [✗] Could not verify Git security status: ${err.message}`);
     secOk = false;
   }
   return secOk;
@@ -436,7 +441,7 @@ function checkOptional3DCapabilities(options = {}) {
   if (blender) {
     log(`  [✓] Blender 3D Previz: ${blender.version} (${blender.bin})`);
   } else {
-    log(`  [i] Blender 3D Previz: Chưa cài đặt (tùy chọn — cài Blender 4.2+ LTS để bật ./videogen previz)`);
+    log(`  [i] Blender 3D Previz: Not installed (optional — install Blender 4.2+ LTS for ./videogen previz)`);
   }
 
   try {
@@ -447,9 +452,9 @@ function checkOptional3DCapabilities(options = {}) {
   if (formaRunner && !formaRunner.isFallback) {
     log(`  [✓] Forma 3D Engine: ${formaRunner.version} (${formaRunner.label})`);
   } else if (formaRunner && formaRunner.isFallback) {
-    log(`  [i] Forma 3D Engine: Chưa cài global — sẵn sàng dùng fallback (${formaRunner.label})`);
+    log(`  [i] Forma 3D Engine: Not installed globally — fallback ready (${formaRunner.label})`);
   } else {
-    log(`  [i] Forma 3D Engine: Chưa cài đặt (tùy chọn — cài npm install -g forma-3d để bật ./videogen asset3d)`);
+    log(`  [i] Forma 3D Engine: Not installed (optional — run npm install -g forma-3d for ./videogen asset3d)`);
   }
 
   return { blender, forma: formaRunner };
@@ -472,9 +477,9 @@ async function checkOptionalProviders(options = {}) {
       if (gwH.configured && gwH.ready) {
         log(`  [✓] Provider gateway (HTTP): ${gwH.detail}`);
       } else if (gwH.configured && !gwH.ready) {
-        log(`  [!] Provider gateway (HTTP): Cấu hình chưa hợp lệ (${gwH.detail})`);
+        log(`  [!] Provider gateway (HTTP): Invalid configuration (${gwH.detail})`);
       } else {
-        log(`  [i] Provider gateway (HTTP): Chưa cấu hình (tùy chọn — đặt VIDEOGEN_GATEWAY_URL trong .env để dùng LiteLLM / Vercel AI Gateway / OpenRouter)`);
+        log(`  [i] Provider gateway (HTTP): Not configured (optional — set VIDEOGEN_GATEWAY_URL in .env for LiteLLM / Vercel AI Gateway / OpenRouter)`);
       }
     }
   } catch (err) {

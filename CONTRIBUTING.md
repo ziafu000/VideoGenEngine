@@ -2,6 +2,8 @@
 
 Thank you for your interest in contributing to **VideoGen Engine**! We welcome bug reports, feature suggestions, documentation improvements, and pull requests from the community.
 
+> **Product Compass:** Read [VISION.md](VISION.md) first for VideoGenEngine's invariants, target audience, and non-goals before proposing features, scope changes, or architectural changes.
+
 ---
 
 ## 🛡️ Intellectual Property & Storyboard Protection

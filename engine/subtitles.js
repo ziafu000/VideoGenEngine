@@ -91,7 +91,7 @@ function generateSubtitles(storyboardData, clipTimelines, outputPath) {
 
     if (shot) {
       const layer = audioConf.sub_layer || shot.subtitle_layer || 'bottom';
-      const text = (shot.voice && shot.voice.text) || audioConf.sub_text || shot.vietnamese_subtitles || shot.subtitles || '';
+      const text = (shot.voice && shot.voice.text) || shot.dialogue || audioConf.sub_text || shot.vietnamese_subtitles || shot.subtitles || '';
       const sysText = audioConf.sys_sub || shot.system_vietnamese || '';
 
       if (layer === 'dual') {
@@ -136,7 +136,7 @@ function generateSubtitles(storyboardData, clipTimelines, outputPath) {
     const subEnd = Math.min(srtTime + dur - 0.1, subStart + aDur + 0.3);
 
     if (shot) {
-      const text = audioConf.sub_text || shot.vietnamese_subtitles || shot.subtitles || '';
+      const text = audioConf.sub_text || shot.vietnamese_subtitles || shot.subtitles || (shot.voice && shot.voice.text) || shot.dialogue || '';
       const sysText = audioConf.sys_sub || shot.system_vietnamese || '';
       let combined = '';
       if (sysText && text && sysText !== text) {

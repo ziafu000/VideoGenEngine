@@ -28,28 +28,16 @@
     </tr>
     <tr>
       <td align="center">
-        <video src="https://github.com/user-attachments/assets/dd685e47-ccd7-4b6f-a211-5bbe2ad513f0" controls width="100%" style="border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,0.4);">
-          <picture>
-            <source srcset="promo/why_videogen/preview.webp" type="image/webp">
-            <img src="promo/why_videogen/preview.gif" alt="Why VideoGen Explainer Animation (English)" width="100%" style="border-radius: 8px;" />
-          </picture>
-        </video>
+        <video src="https://github.com/user-attachments/assets/dd685e47-ccd7-4b6f-a211-5bbe2ad513f0" controls width="100%" style="border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,0.4);"></video>
         <br>
         🎬 <strong>Play 1080p English Above</strong> &bull; <a href="https://github.com/user-attachments/assets/dd685e47-ccd7-4b6f-a211-5bbe2ad513f0">Direct Stream</a><br>
-        <code>promo/why_videogen/why_videogen_en_1080p.mp4</code><br>
-        <small>Source: <a href="https://github.com/ziafu000/VideoGenEngine/blob/main/promo/why_videogen/index.html"><code>index.html</code></a> &bull; <a href="https://github.com/ziafu000/VideoGenEngine/tree/main/promo/why_videogen/compositions"><code>compositions/</code></a></small>
+        <small>HyperFrames Source: <a href="https://github.com/ziafu000/VideoGenEngine/blob/main/promo/why_videogen/index.html"><code>index.html</code></a> &bull; <a href="https://github.com/ziafu000/VideoGenEngine/tree/main/promo/why_videogen/compositions"><code>compositions/</code></a></small>
       </td>
       <td align="center">
-        <video src="https://github.com/user-attachments/assets/aeab9d38-fc5f-4882-ad77-26524ad5a140" controls width="100%" style="border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,0.4);">
-          <picture>
-            <source srcset="promo/why_videogen/preview_vi.webp" type="image/webp">
-            <img src="promo/why_videogen/preview_vi.gif" alt="Why VideoGen Explainer Animation (Vietnamese)" width="100%" style="border-radius: 8px;" />
-          </picture>
-        </video>
+        <video src="https://github.com/user-attachments/assets/aeab9d38-fc5f-4882-ad77-26524ad5a140" controls width="100%" style="border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,0.4);"></video>
         <br>
-        🎬 <strong>Bấm Play Xem 1080p Tiếng Việt Ở Trên</strong> &bull; <a href="https://github.com/user-attachments/assets/aeab9d38-fc5f-4882-ad77-26524ad5a140">Link Trực Tiếp</a><br>
-        <code>promo/why_videogen/why_videogen_vi_1080p.mp4</code><br>
-        <small>Source: <a href="https://github.com/ziafu000/VideoGenEngine/blob/main/promo/why_videogen/index_vi.html"><code>index_vi.html</code></a> &bull; <a href="https://github.com/ziafu000/VideoGenEngine/tree/main/promo/why_videogen/compositions_vi"><code>compositions_vi/</code></a></small>
+        🎬 <strong>Play 1080p Vietnamese Above</strong> &bull; <a href="https://github.com/user-attachments/assets/aeab9d38-fc5f-4882-ad77-26524ad5a140">Direct Stream</a><br>
+        <small>HyperFrames Source: <a href="https://github.com/ziafu000/VideoGenEngine/blob/main/promo/why_videogen/index_vi.html"><code>index_vi.html</code></a> &bull; <a href="https://github.com/ziafu000/VideoGenEngine/tree/main/promo/why_videogen/compositions_vi"><code>compositions_vi/</code></a></small>
       </td>
     </tr>
   </table>
@@ -100,7 +88,7 @@ VideoGenEngine is architected with a **100% hard boundary** between the open-sou
 4. 🎙️ **Multi-Engine Audio Architecture (`vieneu`, `f5-tts`, `elevenlabs`):**
    - **Local Neural TTS (`vieneu` — `engine/vieneu_engine.py`):** 48 kHz local neural synthesis with configurable sampling temperature (`0.4`–`0.5` recommended for crisp articulation), synthesis watermarking preserved by default (configurable per local profile), and private profiles loaded from gitignored `assets/voice_profiles.json`.
    - **Local Zero-Shot Voice Cloning (`f5-tts` — `engine/f5_engine.py`):** Offline CUDA zero-shot voice cloning using your private reference audio configured via storyboard `voice.ref_audio` / `voice.ref_text` (or `F5_REF_AUDIO` / `F5_REF_TEXT` env vars; does not read `assets/voice_profiles.json`), configurable playback speed, automatic trailing dead-silence trimming with 2-tier clause/sentence padding, optional pronunciation dictionary (`assets/pronunciation_dict.json`), broadcast EQ chain, and exact `ffprobe` duration measurement for audio-visual sync.
-   - **Browser CDP Synthesis (`elevenlabs` — `engine/tts.js`):** Reads inline `storyboard.voice_profiles` for automated voice/slider calibration (Stability, Similarity, Style, Speed) with `quota-axi` preflight and `previousHistoryId` polling (does not read `assets/voice_profiles.json`).
+   - **Browser CDP Synthesis (`elevenlabs` — `engine/tts.js`):** Reads inline `storyboard.voice_profiles` (`voice` / `voiceName` / `searchKey`) for automated voice selection, ProseMirror text entry, generation, and `previousHistoryId` history polling with `quota-axi` preflight (does not read `assets/voice_profiles.json` and does not automate ElevenLabs Radix sliders).
    - **Strict Anti-Voice-Doubling Guard:** Mandatory MD5 checksum verification across all audio and video clips in `engine/compositor.js` halts assembly immediately if any duplicate media is detected.
    - **Configurable 3-Channel Audio Bus:** Independent `voice_volume`, `sfx_volume`, and `bgm_volume` (set `bgm_volume: 0` to omit background music completely). Prompts enforce `AUDIO: SFX ONLY` so Flow supplies clean diegetic sound effects without voice clashes.
 5. 🔤 **Dual-Zone & Kinetic Subtitle Engine (`.ass` via `libass`):**
@@ -188,10 +176,23 @@ npm run prepare
 # Optional: Link CLI globally
 npm link
 
-# Initialize private local environment & VieNeu-TTS voice profile config (gitignored)
+# Initialize private local environment (gitignored)
 cp .env.example .env
 mkdir -p storyboards assets/voices renders audio output
-cp examples/voice_profiles.example.json assets/voice_profiles.json
+
+# Optional: stock VieNeu-TTS works out of the box using engine/voice_profiles.example.json.
+# Only copy the template below when you are ready to replace YOUR_VOICE_PRESET with your own preset/clone:
+# cp examples/voice_profiles.example.json assets/voice_profiles.json
+
+# Verify Node.js, FFmpeg, providers, and Zero-Leak guards
+./videogen doctor
+
+# Optional offline "Hello World" smoke test (zero Chrome, zero API keys):
+mkdir -p renders/hello_world_offline
+ffmpeg -y -f lavfi -i color=c=#1E3A5F:s=1280x720:d=1 -frames:v 1 renders/hello_world_offline/shot_01.png
+ffmpeg -y -f lavfi -i color=c=#8C4A1C:s=1280x720:d=1 -frames:v 1 renders/hello_world_offline/shot_02.png
+./videogen assemble examples/storyboards/hello_world_offline.json
+# -> Produces output/hello_world_offline_Master.mp4
 ```
 
 ### 3. Launch Chrome Remote Debugging Bridge (Optional — Browser Adapters Only)
@@ -255,7 +256,7 @@ A parameter-driven compositor turning any source video into a vertical 9:16 clip
 
 ## 📖 Storyboard Specification (SSOT)
 
-Every production is declared in a private JSON storyboard inside `storyboards/` (copy `examples/storyboards/universal_template.json` or `examples/storyboards/template_short_9x16.json` to start):
+Every production is declared in a private JSON storyboard inside `storyboards/` validated against [`examples/storyboards/schema_v2.json`](examples/storyboards/schema_v2.json) by `engine/storyboard_validator.js` (start from `examples/storyboards/hello_world_offline.json`, `examples/storyboards/universal_template.json`, or `examples/storyboards/template_short_9x16.json`; see [WORKFLOW.md §4](WORKFLOW.md#4-storyboard-specification-ssot) for the full field reference):
 
 ```json
 {
@@ -324,7 +325,8 @@ Included under `skills/` (100% channel-agnostic):
 VideoGen/
 ├── videogen                  # Unified Central Executable CLI
 ├── engine/                   # Modular Core Backend (Zero Hardcoded Channel Data)
-│   ├── config.js             # Cross-platform paths, channel routing & auto-directory creation
+│   ├── config.js             # Cross-platform paths, quoted .env parsing, channel routing & sanitization
+│   ├── storyboard_validator.js # Zero-dependency runtime validator matching schema_v2.json
 │   ├── cdp.js                # WebSocket & HTTP Chrome DevTools client + screenshot helpers
 │   ├── bridge.js             # Chrome & WSL2 proxy health verification
 │   ├── cdp_proxy.js          # Loopback/WSL-restricted TCP forwarder (9223 -> 9222)
@@ -358,6 +360,8 @@ VideoGen/
 │   ├── pronunciation_dict.example.json # Generic phonetic pronunciation map
 │   ├── voice_profiles.example.json     # Generic voice profile placeholder schema
 │   └── storyboards/
+│       ├── schema_v2.json              # Canonical JSON Schema (Draft 2020-12) for v2 storyboards
+│       ├── hello_world_offline.json    # Runnable 2-shot offline quickstart storyboard (zero API/Chrome)
 │       ├── universal_template.json     # Universal 6D declarative storyboard template
 │       ├── template_short_9x16.json    # Neutral 9:16 vertical short storyboard template
 │       ├── template_3d_previz_16x9.json # Neutral 16:9 Forma + Blender 3D Previz -> Flow reference template
@@ -401,6 +405,7 @@ npm test
 - `tests/test_provider_registry_and_models.js` — Unified Provider Registry 5-level override chain, `<provider>/<model>` & alias catalog resolution, cache-hash invalidation, capability fail-fast guards, generic Flow DOM selector tests, and local HTTP mock tests for `gateway` (`image`, `video`, `llm` text+vision, SSRF rejection, API key redaction).
 - `tests/test_audit_remediation.js` — Synthetic regression suite covering batch publication failure propagation, CDP proxy/origin/path security, and pipeline hardening (A01–A14).
 - `tests/test_zero_leak_and_explainer_security.js` — JSON-only `explainer.js` scene loading (RCE rejection), neutral default placeholders, Zero-Leak guard parity across `engine/doctor.js` and `.githooks/pre-commit`, binary-file safety, regex escaping, and redacted Meta test IDs.
+- `tests/test_storyboard_schema_and_onboarding.js` — `schema_v2.json` & runtime `storyboard_validator.js` checks across all `examples/storyboards/*.json`, `.env` quote stripping (`parseEnvLine`), SSOT `shots[].dialogue` & `voice_profiles.*.voice` sync, path traversal rejection, unknown CLI flag rejection, English CLI/doctor output, `promo/` binary cleanup verification, and offline E2E assembly of `examples/storyboards/hello_world_offline.json`.
 
 ---
 

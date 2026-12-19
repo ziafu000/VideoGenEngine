@@ -16,7 +16,7 @@ Read `VISION.md` for product compass, invariants, and non-goals before proposing
   - **Tracked Core Backend:** `videogen`, `engine/`, `examples/` (placeholder-only schemas), `skills/` (channel-agnostic playbooks), `tests/`, and technical docs.
   - **Gitignored User Channel Workspace:** `storyboards/`, `assets/` (private voice samples, `voice_profiles.json`, `pronunciation_dict.json`, BGM, SFX, branding), `.env` (channel IDs, `YOUTUBE_CHANNELS_JSON`, credentials, archive paths), and ephemeral build directories (`renders/`, `audio/`, `output/`).
   - Channel routing is resolved purely via storyboard `"youtube": { "channel": "${CHANNEL_ALIAS_OR_ID}" }`, CLI `./videogen upload <sb> --channel <id_or_alias>`, or local gitignored `.env` (`YOUTUBE_CHANNELS_JSON='{"alias":"UC..."}'`).
-- **Zero Paid API Cost Architecture:** Drives the user's existing browser workspaces (Google Flow, ElevenLabs) over Chrome DevTools Protocol (CDP) and local neural TTS engines (`vieneu`, `f5-tts`). Never introduce mandatory paid external API endpoints.
+- **Provider-Agnostic Pure Headless Architecture:** Prioritizes official OpenAI-compatible HTTP API gateways (`gateway`), custom `registerProvider()` adapters, and local open-weight runtimes (`vieneu`, `f5-tts`, headless Blender, Forma 3D, FFmpeg) alongside optional user-owned Chrome DevTools Protocol (CDP) adapters (`google-flow`, `elevenlabs`, studio uploaders). Never introduce mandatory paid external API endpoints or required runtime npm dependencies.
 - **The 6-Dimensional Parameter Matrix:**
   Every video format is declared purely through 6 orthogonal parameter dimensions in storyboard JSON:
   1. **Geometry:** `aspect_ratio` (`9:16`, `16:9`, `1:1`, `4:5`) & `resolution` (`1080p` Cloud Super-Res vs. `720p` Direct CDN).
@@ -38,7 +38,8 @@ VideoGen/
 ├── WORKFLOW.md               # Technical pipeline reference
 ├── videogen                  # Unified Central CLI Orchestrator (v2.0)
 ├── engine/                   # Modular Core Backend
-│   ├── config.js             # Cross-platform paths, host detection, channel routing, sanitization
+│   ├── config.js             # Cross-platform paths, quoted .env parsing, host detection, channel routing, sanitization
+│   ├── storyboard_validator.js # Zero-dependency runtime storyboard validator matching schema_v2.json
 │   ├── cdp.js                # Unified CDP WebSocket/HTTP client, connection pool & screenshots
 │   ├── bridge.js             # Chrome remote debugging & WSL2 proxy verification
 │   ├── cdp_proxy.js          # Loopback/WSL-restricted TCP proxy (9223 -> 9222)
@@ -63,10 +64,12 @@ VideoGen/
 │   ├── facebook.js           # Facebook Reels upload wrapper
 │   ├── facebook_uploader.js  # CDP script for Meta Business Suite (Facebook Reels)
 │   └── tiktok_uploader.js    # CDP script for TikTok Studio upload & scheduling
-├── examples/                 # Placeholder-only public templates (tracked)
+├── examples/                 # Placeholder-only public templates & schema (tracked)
 │   ├── pronunciation_dict.example.json
 │   ├── voice_profiles.example.json
 │   └── storyboards/
+│       ├── schema_v2.json
+│       ├── hello_world_offline.json
 │       ├── universal_template.json
 │       ├── template_short_9x16.json
 │       └── podcast_short_template.json
@@ -116,7 +119,7 @@ Configured via `voice.provider` (`vieneu`, `f5-tts`, `elevenlabs`), each reading
    - Supports configurable `speed`, trailing dead-silence trimming with 2-tier padding (`80ms` intra-clause, `220ms` sentence-end, `5ms`/`10ms` micro-fades), optional `assets/pronunciation_dict.json`, and broadcast EQ chain (70 Hz HPF, 250 Hz +1.2 dB, 3.5 kHz +1.5 dB, 10 kHz +2.0 dB).
    - `ffprobe` measures exact generated clip durations to synchronize static-cut timelines.
 3. **Cloud Browser CDP (`elevenlabs` — `engine/tts.js`):**
-   - Reads inline per-speaker voice/slider maps from `storyboard.voice_profiles` (does not read `assets/voice_profiles.json`).
+   - Reads inline per-speaker voice entries (`voice` / `voiceName` / `searchKey`) from `storyboard.voice_profiles` (does not read `assets/voice_profiles.json` and does not automate Radix sliders).
    - Preflights quotas via `quota-axi` (non-blocking fallback when unconfigured).
    - **Anti-Voice-Doubling Guard:** Captures `previousHistoryId` before synthesis and waits for a new matching history item; `engine/compositor.js` enforces an MD5 uniqueness assertion across all voice files and aborts on duplicate hashes.
 

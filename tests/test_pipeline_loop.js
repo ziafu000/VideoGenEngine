@@ -17,16 +17,20 @@ console.log('  [PASS] All exports present and correctly typed.\n');
 // 2. resolveStoryboard() Unit Tests
 console.log('Test 2: resolveStoryboard() unit tests...');
 
-// Case A: Resolving an example storyboard by relative path
+// Case A: Resolving an example storyboard template by relative path (explicitly allowing placeholders)
 const examplePath = 'examples/storyboards/universal_template.json';
-const res1 = pipelineLoop.resolveStoryboard(examplePath);
+const res1 = pipelineLoop.resolveStoryboard(examplePath, { allowPlaceholders: true });
 assert.ok(res1.data, 'Should load storyboard data');
 assert.strictEqual(res1.data.project_name, '${PROJECT_SLUG}', 'Should correctly match template placeholder');
 assert.ok(res1.path.endsWith('universal_template.json'), 'Should resolve full path');
 
 // Case B: Resolving by base name without .json
-const res2 = pipelineLoop.resolveStoryboard('universal_template');
+const res2 = pipelineLoop.resolveStoryboard('universal_template', { allowPlaceholders: true });
 assert.strictEqual(res2.data.project_name, '${PROJECT_SLUG}', 'Should resolve storyboard without .json extension');
+
+// Case B2: Resolving concrete runnable example strictly without allowPlaceholders
+const resConcrete = pipelineLoop.resolveStoryboard('hello_world_offline');
+assert.strictEqual(resConcrete.data.project_name, 'hello_world_offline', 'Should resolve concrete offline storyboard strictly');
 
 // Case C: Passing raw storyboard object
 const rawSb = { project_name: 'test_obj', shots: [] };

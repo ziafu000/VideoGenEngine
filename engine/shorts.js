@@ -62,8 +62,11 @@ async function renderShort({
   const tempDir = path.join(config.RENDERS_DIR, 'temp_shorts');
   if (!fs.existsSync(tempDir)) fs.mkdirSync(tempDir, { recursive: true });
 
-  const shortId = path.basename(outputVideoPath, '.mp4');
-  const tempAss = path.join(tempDir, `overlay_${shortId}.ass`);
+  const shortId = config.sanitizeIdentifier(path.basename(outputVideoPath, '.mp4'), 'short');
+  const tempAss = path.resolve(tempDir, `overlay_${shortId}.ass`);
+  if (!config.isPathContained(tempDir, tempAss)) {
+    throw new Error(`Unsafe temporary subtitle path outside temp directory: ${tempAss}`);
+  }
 
   console.log(`\n>>> Đang xử lý Short: ${shortId}`);
   console.log(`    - Cắt từ: ${startTime} (Thời lượng: ${duration}s)`);
@@ -171,8 +174,16 @@ async function generateAllShorts({
 
   for (let i = 0; i < shortsList.length; i++) {
     const item = shortsList[i];
-    const shortId = item.id || `short_${String(i + 1).padStart(2, '0')}`;
-    const outPath = path.join(outputDir, `${shortId}_9x16.mp4`);
+    const fallbackId = `short_${String(i + 1).padStart(2, '0')}`;
+    const rawShortId = item.id || fallbackId;
+    if (typeof rawShortId === 'string' && (rawShortId.includes('..') || rawShortId.includes('/') || rawShortId.includes('\\') || rawShortId.includes('\0'))) {
+      throw new Error(`Unsafe short id rejected: ${rawShortId}`);
+    }
+    const shortId = config.sanitizeIdentifier(String(rawShortId), fallbackId);
+    const outPath = path.resolve(outputDir, `${shortId}_9x16.mp4`);
+    if (!config.isPathContained(outputDir, outPath)) {
+      throw new Error(`Unsafe short output path outside outputDir: ${outPath}`);
+    }
 
     const res = await renderShort({
       masterVideoPath,
