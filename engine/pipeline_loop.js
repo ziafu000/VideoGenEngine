@@ -5,7 +5,8 @@
  *   - Visual rendering via Unified Provider Registry (`google-flow`, `gateway`, or custom providers)
  *   - Multi-engine voiceover synthesis (`vieneu`, `f5-tts`, or `elevenlabs`; skipped in silent-cinema mode)
  *   - Unified master assembly via `compositor.assembleStoryboard()` (video-concat, static-cuts, silent-cinema)
- *   - Selective Chrome CDP bridge preflight (skipped completely when no browser-backed step is needed)
+ *   - Per-storyboard atomic lockfile protection (`engine/lifecycle.js`)
+ *   - Selective render Chrome CDP bridge preflight (skipped when render/TTS are headless) & fail-closed publish CDP isolation preflight
  *   - Fail-closed defaults on shot/TTS/assembly errors (opt-in `allowPartial`)
  *   - Optional synchronization to Windows Downloads
  *   - Multi-platform distribution / upload (YouTube Studio, Facebook Reels, and/or TikTok Studio)

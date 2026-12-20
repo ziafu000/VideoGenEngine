@@ -1,6 +1,7 @@
 /**
- * engine/lifecycle.js: Centralized subprocess, CDP, scratch directory, atomic I/O,
- * streaming hash, and OS signal lifecycle management (zero runtime npm dependencies).
+ * engine/lifecycle.js: Centralized subprocess, CDP, per-storyboard atomic lockfile,
+ * scratch directory, atomic I/O, streaming hash, and OS signal lifecycle management
+ * (zero runtime npm dependencies).
  */
 
 const fs = require('fs');

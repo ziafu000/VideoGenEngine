@@ -77,9 +77,13 @@ VideoGenEngine is a **100% pure Node.js engine** supporting **Windows Native (Po
   ```
 
 ### 2.2. Port Architecture & Starting the Bridge
-- **Headless & Selective Bridge Preflight:** Orchestration commands (`render`, `voice`, `character`, `thumb`, `run`, `loop`) skip `bridge.ensureBridge()` completely when no browser-backed step is required (e.g., `gateway` or custom headless provider + local `vieneu`/`f5-tts` or silent-cinema + `--no-upload`). When CDP is required, `ensureBridge({ tabs })` opens only the needed tabs derived from `provider.requiresBridge` / `provider.bridgeTabs` and `tts.ttsProviderRequiresBridge()` (or `tabs: []` for upload-only steps).
-- **Windows Native / macOS / Linux Native:** Connects directly to Chrome on `http://127.0.0.1:9222` (or `9223`).
-- **WSL2 (Optional):** Windows Chrome binds `--remote-debugging-address=127.0.0.1 --remote-debugging-port=9222`, and `engine/cdp_proxy.js` forwards port `9223 -> 9222` strictly restricted to loopback (`127.0.0.1`, `::1`) and WSL (`172.16.0.0/12`). `config.toWinPath()` translates paths transparently when invoking Windows executables from WSL2 and returns native paths on `win32`/`darwin`/native Linux.
+- **Headless & Selective Bridge Preflight:** Orchestration commands (`render`, `voice`, `character`, `thumb`, `run`, `loop`) call `bridge.ensureBridge({ tabs })` only when a render or TTS step needs the render Chrome browser, opening only the required tabs derived from `provider.requiresBridge` / `provider.bridgeTabs` and `tts.ttsProviderRequiresBridge()`. Upload commands (`upload`, `facebook`, `tiktok`) and upload-only `run`/`loop` invocations do **not** call `bridge.ensureBridge()`; they run `cdp.assertCdpPublishIsolation()` and connect directly to the isolated publish Chrome instance.
+- **Isolated Render vs. Publish CDP Contexts (`engine/config.js`, `engine/cdp.js`):**
+  - **Render context** (Google Flow, ElevenLabs): `CDP_RENDER_HOST`, `CDP_RENDER_PORT` (default `9223`; backward-compatible fallback to legacy `CDP_PORT`), `CDP_RENDER_PROFILE` (fallback `CHROME_PROFILE_DIR`), and `CDP_RENDER_USER_DATA_DIR` (fallback `CHROME_USER_DATA_DIR`).
+  - **Publish context** (YouTube Studio, Meta Business Suite / Facebook Reels, TikTok Studio): `CDP_PUBLISH_HOST`, `CDP_PUBLISH_PORT` (default `9224`), `CDP_PUBLISH_PROFILE`, and `CDP_PUBLISH_USER_DATA_DIR` (deliberately never inherits legacy `CDP_PORT`, `CHROME_PROFILE_DIR`, or `CHROME_USER_DATA_DIR`).
+  - **Fail-Closed Isolation Preflight (`verifyCdpIsolation` / `assertCdpPublishIsolation`):** Both `./videogen doctor` and every CDP uploader fail closed if render and publish share a TCP port, normalized profile, or normalized `user-data-dir`, or if a reachable render CDP browser hosts any publish route (`studio.youtube.com`, Meta Business Suite / Facebook Creator, or TikTok Studio). `./videogen bridge status` reports both render and publish endpoints plus the live isolation status.
+- **Windows Native / macOS / Linux Native:** `./videogen bridge` connects to or launches the **render** Chrome instance directly on `http://127.0.0.1:9222` when `CDP_RENDER_PORT` uses its default and `CDP_PUBLISH_PORT !== 9222` (otherwise uses `CDP_RENDER_PORT`). Launch a separate Chrome instance for publishing on `CDP_PUBLISH_PORT` (default `9224`) with a distinct `--user-data-dir` and profile.
+- **WSL2 (Optional):** `./videogen bridge` launches Windows render Chrome bound to `127.0.0.1` (default port `9222`, shifting away if needed to avoid colliding with `CDP_RENDER_PORT` or `CDP_PUBLISH_PORT`) and runs `engine/cdp_proxy.js` forwarding `CDP_RENDER_PORT` to that launch port (default `9223 -> 9222`), strictly restricted to loopback (`127.0.0.1`, `::1`) and WSL (`172.16.0.0/12`). `config.toWinPath()` translates paths transparently when invoking Windows executables from WSL2 and returns native paths on `win32`/`darwin`/native Linux.
 
 ```bash
 # macOS / Linux / WSL2:
@@ -195,7 +199,7 @@ See the [CLI Command Reference in README.md](README.md#-cli-command-reference-vi
 ### Phase 5: Master Assembly & Visual QA (`./videogen assemble`, `./videogen verify`)
 - Validates unique MD5 checksums across video and audio inputs, composites master MP4 into `output/`, computes O(1)-RAM streaming SHA-256 artifact hashes for publication idempotency, and extracts verification frames with `./videogen verify <video> [timestamps...]`.
 - **Opt-In Downloads Sync:** Copying finished masters, Shorts, and thumbnails into `WIN_DOWNLOADS_DIR` is **disabled by default** (keeping headless servers and tests clean). Set `VIDEOGEN_SYNC_DOWNLOADS=1` in `.env` to opt in.
-- **Lifecycle & Bounded Timeouts:** `engine/lifecycle.js` installs `SIGINT`/`SIGTERM` handlers to clean up tracked subprocesses, pooled CDP clients, and registered scratch directories, and enforces configurable timeouts (`VIDEOGEN_FFMPEG_TIMEOUT_MS`, `VIDEOGEN_FFPROBE_TIMEOUT_MS`, `VIDEOGEN_TTS_TIMEOUT_MS`, `VIDEOGEN_HYPERFRAMES_TIMEOUT_MS`, `VIDEOGEN_HTTP_TIMEOUT_MS`).
+- **Lifecycle, Atomic Lockfiles & Bounded Timeouts:** `engine/lifecycle.js` acquires an atomic per-storyboard lockfile (`renders/.locks/<storyboardId>.lock` via `'wx'`, storing PID, hostname, token, and expiry) across `./videogen run`, `loop`, `render`, `voice`, and `assemble` (ref-counted for same-process re-entrancy; stale locks from a dead PID or expired past `VIDEOGEN_LOCK_STALE_MS`, default `3600000` ms, are reclaimed through an atomic `.reclaim` guard). It installs normal-exit and `SIGINT`/`SIGTERM` handlers to release owned locks and clean up tracked subprocesses, pooled CDP clients, and registered scratch directories, and enforces configurable timeouts (`VIDEOGEN_FFMPEG_TIMEOUT_MS`, `VIDEOGEN_FFPROBE_TIMEOUT_MS`, `VIDEOGEN_TTS_TIMEOUT_MS`, `VIDEOGEN_HYPERFRAMES_TIMEOUT_MS`, `VIDEOGEN_HTTP_TIMEOUT_MS`).
 
 ### Phase 6: Publishing & Archival (`./videogen upload`, `facebook`, `tiktok`, `archive`)
 - Publishes or schedules via CDP and optionally archives assets out of the repo working tree.
@@ -293,6 +297,8 @@ Extracts vertical highlight clips from a 16:9 master video (`engine/shorts.js`):
 # TikTok Studio
 ./videogen tiktok storyboards/<project>.json [thumbnail.jpg] ["caption"] [--schedule "DD/MM/YYYY HH:mm"]
 ```
+
+All three uploaders connect exclusively to the isolated **publish** CDP context (`CDP_PUBLISH_*`, default port `9224`) and enforce fail-closed `assertCdpPublishIsolation()` preflight before accessing any browser tab (see [§2.2](#22-port-architecture--starting-the-bridge)).
 
 ### 9.2. Strict YouTube Channel Routing & Fail-Closed Lock
 - Navigating to bare `https://studio.youtube.com` can redirect to a Google account's default personal channel instead of the target brand channel.
