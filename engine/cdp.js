@@ -380,21 +380,340 @@ process.once('exit', () => {
   closeAllClients();
 });
 
+const PUBLISH_ROUTE_RULES = Object.freeze([
+  {
+    platform: 'youtube',
+    label: 'YouTube Studio',
+    match: (u) => u.hostname === 'studio.youtube.com'
+  },
+  {
+    platform: 'facebook',
+    label: 'Meta Business Suite / Facebook Creator',
+    match: (u) => (
+      u.hostname === 'business.facebook.com' ||
+      u.hostname === 'creatorstudio.facebook.com' ||
+      (
+        (u.hostname === 'facebook.com' || u.hostname.endsWith('.facebook.com')) &&
+        /^\/(?:reels\/create|creator_studio|publishing_tools|composer)(?:\/|$)/i.test(u.pathname)
+      )
+    )
+  },
+  {
+    platform: 'tiktok',
+    label: 'TikTok Studio / Creator Upload',
+    match: (u) => (
+      u.hostname === 'studio.tiktok.com' ||
+      (
+        (u.hostname === 'tiktok.com' || u.hostname.endsWith('.tiktok.com')) &&
+        /^\/(?:tiktokstudio|creator-center|upload)(?:\/|$)/i.test(u.pathname)
+      )
+    )
+  }
+]);
+
+function isPublishRouteUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== 'string') {
+    return { matched: false, platform: null, label: null, url: rawUrl || '' };
+  }
+  try {
+    const parsed = new URL(rawUrl);
+    if (!['http:', 'https:'].includes(parsed.protocol)) {
+      return { matched: false, platform: null, label: null, url: rawUrl };
+    }
+    for (const rule of PUBLISH_ROUTE_RULES) {
+      if (rule.match(parsed)) {
+        return { matched: true, platform: rule.platform, label: rule.label, url: rawUrl };
+      }
+    }
+  } catch {}
+  return { matched: false, platform: null, label: null, url: rawUrl };
+}
+
+function findPublishRoutesInPages(pages = []) {
+  if (!Array.isArray(pages)) return [];
+  const matches = [];
+  for (const p of pages) {
+    if (!p || typeof p !== 'object') continue;
+    if (p.type && p.type !== 'page') continue;
+    if (!p.url) continue;
+    const hit = isPublishRouteUrl(p.url);
+    if (hit.matched) {
+      matches.push({
+        platform: hit.platform,
+        label: hit.label,
+        url: p.url,
+        title: p.title || '',
+        id: p.id || ''
+      });
+    }
+  }
+  return matches;
+}
+
+function normalizeCdpHost(host) {
+  const s = (host === undefined || host === null) ? '' : String(host).trim();
+  if (!s) return '127.0.0.1';
+  const lower = s.toLowerCase();
+  if (lower === 'localhost' || lower === '127.0.0.1' || lower === '::1' || lower === '[::1]') {
+    return '127.0.0.1';
+  }
+  return lower;
+}
+
+function resolveEffectiveContextConfig(context = 'render', options = {}) {
+  const norm = String(context || 'render').trim().toLowerCase();
+  if (norm === 'publish') {
+    const base = options.publishConfig ? { ...options.publishConfig } : config.getCdpPublishConfig(options);
+    if (!options.env && !options.publishConfig && config.CDP_PUBLISH_URL && config.CDP_PUBLISH_URL !== config._INITIAL_CDP_PUBLISH_URL) {
+      try {
+        const parsed = new URL(config.CDP_PUBLISH_URL);
+        base.url = config.CDP_PUBLISH_URL.replace(/\/+$/, '');
+        base.host = parsed.hostname;
+        if (parsed.port) base.port = parseInt(parsed.port, 10);
+      } catch {}
+    }
+    return base;
+  }
+  if (norm !== 'render') {
+    throw new Error(`Unsupported CDP context "${context}". Expected "render" or "publish".`);
+  }
+  const base = options.renderConfig ? { ...options.renderConfig } : config.getCdpRenderConfig(options);
+  if (!options.env && !options.renderConfig) {
+    const overrideUrl = (config.CDP_RENDER_URL && config.CDP_RENDER_URL !== config._INITIAL_CDP_RENDER_URL)
+      ? config.CDP_RENDER_URL
+      : ((config.CDP_URL && config.CDP_URL !== config._INITIAL_CDP_URL) ? config.CDP_URL : null);
+    if (overrideUrl) {
+      try {
+        const parsed = new URL(overrideUrl);
+        base.url = overrideUrl.replace(/\/+$/, '');
+        base.host = parsed.hostname;
+        if (parsed.port) base.port = parseInt(parsed.port, 10);
+      } catch {}
+    }
+  }
+  return base;
+}
+
+function resolveCdpUrl(options = {}) {
+  if (options && options.cdpUrl) {
+    return String(options.cdpUrl).replace(/\/+$/, '');
+  }
+  const context = (options && options.context) ? options.context : 'render';
+  return resolveEffectiveContextConfig(context, options).url;
+}
+
+function buildIsolationRemediationHint() {
+  return (
+    'Configure separate render and publish Chrome CDP contexts in .env (and launch two isolated Chrome instances):\n' +
+    '  CDP_RENDER_PORT=9223\n' +
+    '  CDP_RENDER_PROFILE=RenderProfile\n' +
+    '  CDP_RENDER_USER_DATA_DIR=/path/to/chrome-render-user-data\n' +
+    '  CDP_PUBLISH_PORT=9224\n' +
+    '  CDP_PUBLISH_PROFILE=PublishProfile\n' +
+    '  CDP_PUBLISH_USER_DATA_DIR=/path/to/chrome-publish-user-data'
+  );
+}
+
+/**
+ * Validate static render vs. publish CDP isolation configuration (fail-closed).
+ */
+function validateCdpIsolationConfig(options = {}) {
+  const staticRender = options.renderConfig ? { ...options.renderConfig } : config.getCdpRenderConfig(options);
+  const staticPublish = options.publishConfig ? { ...options.publishConfig } : config.getCdpPublishConfig(options);
+  const render = resolveEffectiveContextConfig('render', options);
+  const publish = resolveEffectiveContextConfig('publish', options);
+  const violations = [];
+
+  const staticRenderPortValid = Number.isInteger(staticRender.port) && staticRender.port >= 1 && staticRender.port <= 65535;
+  const effectiveRenderPortValid = Number.isInteger(render.port) && render.port >= 1 && render.port <= 65535;
+  if (!staticRenderPortValid || !effectiveRenderPortValid) {
+    const badPort = !staticRenderPortValid ? staticRender.port : render.port;
+    violations.push({
+      code: 'CDP_INVALID_RENDER_PORT',
+      message: `Invalid render CDP port (${badPort}). Set CDP_RENDER_PORT (or legacy CDP_PORT) to a valid TCP port (1-65535).`
+    });
+  }
+
+  const staticPublishPortValid = Number.isInteger(staticPublish.port) && staticPublish.port >= 1 && staticPublish.port <= 65535;
+  const effectivePublishPortValid = Number.isInteger(publish.port) && publish.port >= 1 && publish.port <= 65535;
+  if (!staticPublishPortValid || !effectivePublishPortValid) {
+    const badPort = !staticPublishPortValid ? staticPublish.port : publish.port;
+    violations.push({
+      code: 'CDP_INVALID_PUBLISH_PORT',
+      message: `Invalid publish CDP port (${badPort}). Set CDP_PUBLISH_PORT to a valid TCP port (1-65535) distinct from CDP_RENDER_PORT.`
+    });
+  }
+
+  if (staticRenderPortValid && staticPublishPortValid && staticRender.port === staticPublish.port) {
+    violations.push({
+      code: 'CDP_SHARED_PORT',
+      message: `Render CDP port (${staticRender.port}) and Publish CDP port (${staticPublish.port}) are identical. Publish must use a dedicated CDP port distinct from render.`
+    });
+  } else if (effectiveRenderPortValid && effectivePublishPortValid && render.port === publish.port) {
+    violations.push({
+      code: 'CDP_SHARED_PORT',
+      message: `Render CDP port (${render.port}) and Publish CDP port (${publish.port}) are identical. Publish must use a dedicated CDP port distinct from render.`
+    });
+  }
+
+  const normRenderDir = config.normalizeCdpPath(render.userDataDir, options);
+  const normPublishDir = config.normalizeCdpPath(publish.userDataDir, options);
+  if (normRenderDir && normPublishDir && normRenderDir === normPublishDir) {
+    violations.push({
+      code: 'CDP_SHARED_USER_DATA_DIR',
+      message: `Render and Publish CDP contexts share the same userDataDir ("${render.userDataDir}" vs "${publish.userDataDir}").`
+    });
+  }
+
+  const normRenderProfile = config.normalizeCdpProfile(render.profile);
+  const normPublishProfile = config.normalizeCdpProfile(publish.profile);
+  if (normRenderProfile && normPublishProfile && normRenderProfile === normPublishProfile) {
+    violations.push({
+      code: 'CDP_SHARED_PROFILE',
+      message: `Render and Publish CDP contexts share the same profile ("${render.profile}" vs "${publish.profile}").`
+    });
+  }
+
+  return {
+    ok: violations.length === 0,
+    render,
+    publish,
+    staticRender,
+    staticPublish,
+    violations
+  };
+}
+
+/**
+ * Full render vs. publish CDP isolation preflight:
+ * 1. Validates port, normalized profile, and normalized userDataDir isolation.
+ * 2. Inspects the live render CDP endpoint target list (when reachable) and fails closed
+ *    if any publish route (YouTube Studio, Meta Business Suite / Facebook Creator, TikTok Studio)
+ *    is hosted on the render browser.
+ */
+async function verifyCdpIsolation(options = {}) {
+  const staticCheck = validateCdpIsolationConfig(options);
+  const violations = [...staticCheck.violations];
+  const { render, publish, staticPublish } = staticCheck;
+  const probeTimeoutMs = (typeof options.timeoutMs === 'number' && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0)
+    ? options.timeoutMs
+    : Math.min(2000, lifecycle.getHttpTimeoutMs());
+
+  let renderEndpointReachable = false;
+  let renderPublishRoutes = [];
+  let probedRenderUrl = render.url;
+
+  if (options.checkRenderTargets !== false) {
+    let pages = null;
+    if (typeof options.listRenderPages === 'function') {
+      try {
+        pages = await options.listRenderPages(render);
+        renderEndpointReachable = Array.isArray(pages);
+      } catch {
+        renderEndpointReachable = false;
+      }
+    } else {
+      const candidateUrls = [];
+      if (Number.isInteger(render.port) && render.port >= 1 && render.port <= 65535) {
+        candidateUrls.push(render.url);
+      }
+      if (
+        render.portSource === 'default' &&
+        normalizeCdpHost(render.host) === '127.0.0.1' &&
+        publish.port !== 9222 &&
+        staticPublish.port !== 9222
+      ) {
+        const nativeFallbackUrl = 'http://127.0.0.1:9222';
+        if (!candidateUrls.includes(nativeFallbackUrl)) {
+          candidateUrls.push(nativeFallbackUrl);
+        }
+      }
+
+      for (const candidateUrl of candidateUrls) {
+        try {
+          const candidatePages = await listPages({
+            context: 'render',
+            cdpUrl: candidateUrl,
+            timeoutMs: probeTimeoutMs,
+            fetchFn: options.fetchFn
+          });
+          if (Array.isArray(candidatePages)) {
+            pages = candidatePages;
+            probedRenderUrl = candidateUrl;
+            renderEndpointReachable = true;
+            break;
+          }
+        } catch {}
+      }
+    }
+
+    if (renderEndpointReachable && Array.isArray(pages)) {
+      renderPublishRoutes = findPublishRoutesInPages(pages);
+      if (renderPublishRoutes.length > 0) {
+        const summary = renderPublishRoutes
+          .map(r => `${r.label} (${r.url})`)
+          .join('; ');
+        violations.push({
+          code: 'CDP_RENDER_HOSTS_PUBLISH_ROUTES',
+          routes: renderPublishRoutes,
+          message: `Render CDP endpoint (${probedRenderUrl}) is hosting publish route(s): ${summary}. Close publish tabs in the render Chrome profile and open them in the isolated publish CDP browser (${publish.url}).`
+        });
+      }
+    }
+  }
+
+  const ok = violations.length === 0;
+  const message = ok
+    ? `CDP isolation verified (render=${render.url}, publish=${publish.url}).`
+    : `CDP render/publish isolation preflight failed:\n` +
+      violations.map(v => `  - [${v.code}] ${v.message}`).join('\n') +
+      `\n\n${buildIsolationRemediationHint()}`;
+
+  return {
+    ok,
+    render,
+    publish,
+    violations,
+    renderEndpointReachable,
+    renderPublishRoutes,
+    message
+  };
+}
+
+/**
+ * Assert render vs. publish CDP isolation and throw an actionable fail-closed error on violation.
+ */
+async function assertCdpPublishIsolation(options = {}) {
+  const result = await verifyCdpIsolation(options);
+  if (!result.ok) {
+    const err = new Error(result.message);
+    err.code = 'CDP_ISOLATION_VIOLATION';
+    err.violations = result.violations;
+    err.isolationResult = result;
+    throw err;
+  }
+  return result;
+}
+
 async function listPages(options = {}) {
-  const jsonUrl = `${config.CDP_URL}/json/list`;
+  const baseUrl = resolveCdpUrl(options);
+  const jsonUrl = `${baseUrl}/json/list`;
   const timeoutMs = (typeof options.timeoutMs === 'number' && Number.isFinite(options.timeoutMs) && options.timeoutMs > 0)
     ? options.timeoutMs
     : lifecycle.getHttpTimeoutMs();
-  const res = await fetch(jsonUrl, { signal: AbortSignal.timeout(timeoutMs) });
+  const fetchFn = typeof options.fetchFn === 'function' ? options.fetchFn : fetch;
+  const res = await fetchFn(jsonUrl, { signal: AbortSignal.timeout(timeoutMs) });
   if (!res.ok) {
-    throw new Error(`Failed to list CDP pages: ${res.statusText}`);
+    throw new Error(`Failed to list CDP pages from ${baseUrl}: ${res.statusText}`);
   }
   return await res.json();
 }
 
 async function getClientForPage(urlPattern, options = {}) {
   const reuse = options.reuse !== false;
-  const patternKey = typeof urlPattern === 'string' ? `pattern:${urlPattern}` : `regex:${String(urlPattern)}`;
+  const baseUrl = resolveCdpUrl(options);
+  const rawPatternKey = typeof urlPattern === 'string' ? `pattern:${urlPattern}` : `regex:${String(urlPattern)}`;
+  const patternKey = `${baseUrl}|${rawPatternKey}`;
 
   if (reuse && clientPool.has(patternKey)) {
     const cached = clientPool.get(patternKey);
@@ -415,16 +734,22 @@ async function getClientForPage(urlPattern, options = {}) {
   }
 
   const acquirePromise = (async () => {
-    const pages = await listPages();
+    const pages = await listPages({
+      context: options.context,
+      cdpUrl: baseUrl,
+      timeoutMs: options.timeoutMs,
+      env: options.env,
+      fetchFn: options.fetchFn
+    });
     const page = pages.find(p => p.type === 'page' && p.url && matchesPageUrl(p.url, urlPattern));
     if (!page) {
-      throw new Error(`No open page found matching pattern: ${urlPattern}`);
+      throw new Error(`No open page found matching pattern: ${urlPattern} (CDP endpoint: ${baseUrl})`);
     }
     if (!page.webSocketDebuggerUrl) {
       throw new Error(`Page found but missing webSocketDebuggerUrl: ${page.url}`);
     }
 
-    const wsKey = `ws:${page.webSocketDebuggerUrl}`;
+    const wsKey = `${baseUrl}|ws:${page.webSocketDebuggerUrl}`;
     if (reuse && clientPool.has(wsKey)) {
       const cachedByWs = clientPool.get(wsKey);
       if (cachedByWs && cachedByWs.isOpen()) {
@@ -543,6 +868,13 @@ async function captureDiagnosticScreenshot(filename = null, dir = null, clientIn
 
 module.exports = {
   CDPClient,
+  PUBLISH_ROUTE_RULES,
+  isPublishRouteUrl,
+  findPublishRoutesInPages,
+  resolveCdpUrl,
+  validateCdpIsolationConfig,
+  verifyCdpIsolation,
+  assertCdpPublishIsolation,
   listPages,
   getClientForPage,
   closeAllClients,

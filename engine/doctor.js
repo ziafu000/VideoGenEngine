@@ -2,7 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const config = require('./config');
 const lifecycle = require('./lifecycle');
-const { listPages } = require('./cdp');
+const { listPages, verifyCdpIsolation, resolveCdpUrl } = require('./cdp');
 
 async function runDoctor() {
   console.log(`\n============================================================`);
@@ -66,18 +66,25 @@ async function runDoctor() {
     console.log(`  [✓] Shell / PowerShell Executable: ${psCmd}`);
   }
 
-  // 5. Chrome DevTools Protocol Bridge Check
+  // 5. Chrome DevTools Protocol Bridges (Isolated Render vs. Publish Contexts)
+  let renderOnline = false;
+  let renderPages = [];
+  const renderUrl = resolveCdpUrl({ context: 'render' });
+  const publishUrl = resolveCdpUrl({ context: 'publish' });
+
   try {
     const bridge = require('./bridge');
-    await bridge.isBridgeRunning();
-    const res = await fetch(`${config.CDP_URL}/json/version`, { signal: AbortSignal.timeout(2000) });
+    await bridge.isBridgeRunning({ context: 'render' });
+    const activeRenderUrl = resolveCdpUrl({ context: 'render' });
+    const res = await fetch(`${activeRenderUrl}/json/version`, { signal: AbortSignal.timeout(2000) });
     if (res.ok) {
       const data = await res.json();
-      console.log(`  [✓] CDP Bridge (${config.CDP_URL}): ONLINE (${data.Browser || 'Chrome'})`);
+      console.log(`  [✓] CDP Render Bridge (${activeRenderUrl}): ONLINE (${data.Browser || 'Chrome'})`);
 
-      // 6. Check Active Tabs
-      const pages = await listPages();
-      const pageUrls = pages.filter(p => p.type === 'page').map(p => p.url);
+      // 6. Check Active Tabs on Render Endpoint
+      renderPages = await listPages({ context: 'render', cdpUrl: activeRenderUrl });
+      renderOnline = Array.isArray(renderPages);
+      const pageUrls = renderPages.filter(p => p.type === 'page').map(p => p.url);
 
       const hasFlow = pageUrls.some(u => u.includes('flow.google.com'));
       const hasEleven = pageUrls.some(u => u.includes('elevenlabs.io'));
@@ -85,11 +92,34 @@ async function runDoctor() {
       console.log(`  [${hasFlow ? '✓' : '!'}] Google Flow Tab: ${hasFlow ? 'Open' : 'Not open (auto-opened when needed)'}`);
       console.log(`  [${hasEleven ? '✓' : '!'}] ElevenLabs Tab: ${hasEleven ? 'Open' : 'Not open (auto-opened when needed)'}`);
     } else {
-      console.log(`  [!] CDP Bridge (${config.CDP_URL}): HTTP status ${res.status}`);
+      console.log(`  [!] CDP Render Bridge (${activeRenderUrl}): HTTP status ${res.status}`);
     }
   } catch {
-    console.log(`  [!] CDP Bridge (${config.CDP_URL}): OFFLINE (bridge not running or Chrome closed; optional for headless workflows)`);
+    renderOnline = false;
+    renderPages = [];
+    console.log(`  [!] CDP Render Bridge (${renderUrl}): OFFLINE (bridge not running or Chrome closed; optional for headless workflows)`);
     console.log(`      └─ Hint: Run './videogen bridge' when using optional CDP adapters`);
+  }
+
+  try {
+    const pubRes = await fetch(`${publishUrl}/json/version`, { signal: AbortSignal.timeout(1500) });
+    if (pubRes.ok) {
+      const pubData = await pubRes.json();
+      console.log(`  [✓] CDP Publish Bridge (${publishUrl}): ONLINE (${pubData.Browser || 'Chrome'})`);
+    } else {
+      console.log(`  [!] CDP Publish Bridge (${publishUrl}): HTTP status ${pubRes.status}`);
+    }
+  } catch {
+    console.log(`  [i] CDP Publish Bridge (${publishUrl}): OFFLINE (optional; start a separate Chrome instance for CDP uploads)`);
+  }
+
+  // 5b. Fail-Closed CDP Render vs. Publish Context Isolation Preflight
+  const cdpIso = await checkCdpIsolation({
+    checkRenderTargets: renderOnline,
+    listRenderPages: renderOnline ? async () => renderPages : undefined
+  });
+  if (!cdpIso.ok) {
+    allOk = false;
   }
 
   // 7. TypeSafe Jev AI Key Check
@@ -236,6 +266,15 @@ function buildLeakPatterns(projectDir = config.PROJECT_DIR) {
 
   const customTokens = new Set();
   const isPlaceholderToken = (tok) => /^YOUR_[A-Z0-9_]+$/i.test(tok) || /^your[-_]/i.test(tok) || /^(?:example|sample|placeholder)$/i.test(tok);
+  const isGenericCdpProfileToken = (tok) => (
+    /^(?:default|guest|system|profile(?:\s+\d+)?|person(?:\s+\d+)?|render|publish|render[-_ ]?profile|publish[-_ ]?profile|automation(?:[-_ ]?profile)?|your[_a-z0-9-]*|example.*|sample.*|placeholder.*|test.*|demo.*)$/i.test(tok)
+  );
+  const isGenericCdpPathToken = (tok) => (
+    tok.length < 6 ||
+    /^\/path\/to\//i.test(tok) ||
+    /^(?:\$env:LOCALAPPDATA|%LOCALAPPDATA%)[\\/]+Google[\\/]+Chrome[\\/]+(?:DailyData|User Data)$/i.test(tok) ||
+    /^(?:chrome-(?:render|publish)-user-data|YOUR_[A-Z0-9_]+|example|sample|placeholder)$/i.test(tok)
+  );
   const stripOuterQuotes = (raw) => {
     const t = String(raw || '').trim();
     if ((t.startsWith('"') && t.endsWith('"')) || (t.startsWith("'") && t.endsWith("'"))) {
@@ -247,6 +286,20 @@ function buildLeakPatterns(projectDir = config.PROJECT_DIR) {
     if (!raw || typeof raw !== 'string') return;
     const tok = stripOuterQuotes(raw);
     if (tok && tok.length >= 3 && !isPlaceholderToken(tok)) {
+      customTokens.add(tok);
+    }
+  };
+  const addCdpProfileToken = (raw) => {
+    if (!raw || typeof raw !== 'string') return;
+    const tok = stripOuterQuotes(raw);
+    if (tok && tok.length >= 4 && !isPlaceholderToken(tok) && !isGenericCdpProfileToken(tok)) {
+      customTokens.add(tok);
+    }
+  };
+  const addCdpPathToken = (raw) => {
+    if (!raw || typeof raw !== 'string') return;
+    const tok = stripOuterQuotes(raw);
+    if (tok && tok.length >= 6 && !isPlaceholderToken(tok) && !isGenericCdpPathToken(tok)) {
       customTokens.add(tok);
     }
   };
@@ -282,6 +335,12 @@ function buildLeakPatterns(projectDir = config.PROJECT_DIR) {
   addSingleToken(process.env.TYPESAFE_API_KEY);
   addSingleToken(process.env.FACEBOOK_ASSET_ID);
   addSingleToken(process.env.FACEBOOK_BUSINESS_ID);
+  addCdpProfileToken(process.env.CDP_RENDER_PROFILE);
+  addCdpProfileToken(process.env.CDP_PUBLISH_PROFILE);
+  addCdpProfileToken(process.env.CHROME_PROFILE_DIR);
+  addCdpPathToken(process.env.CDP_RENDER_USER_DATA_DIR);
+  addCdpPathToken(process.env.CDP_PUBLISH_USER_DATA_DIR);
+  addCdpPathToken(process.env.CHROME_USER_DATA_DIR);
 
   // Also parse local .env directly if present in projectDir
   const envFile = path.join(projectDir, '.env');
@@ -304,6 +363,18 @@ function buildLeakPatterns(projectDir = config.PROJECT_DIR) {
           key === 'FACEBOOK_BUSINESS_ID'
         ) {
           addSingleToken(val);
+        } else if (
+          key === 'CDP_RENDER_PROFILE' ||
+          key === 'CDP_PUBLISH_PROFILE' ||
+          key === 'CHROME_PROFILE_DIR'
+        ) {
+          addCdpProfileToken(val);
+        } else if (
+          key === 'CDP_RENDER_USER_DATA_DIR' ||
+          key === 'CDP_PUBLISH_USER_DATA_DIR' ||
+          key === 'CHROME_USER_DATA_DIR'
+        ) {
+          addCdpPathToken(val);
         }
       }
     } catch {}
@@ -499,9 +570,26 @@ async function checkOptionalProviders(options = {}) {
   return health;
 }
 
+async function checkCdpIsolation(options = {}) {
+  const silent = Boolean(options.silent);
+  const log = silent ? () => {} : (msg) => console.log(msg);
+  const result = await verifyCdpIsolation(options);
+  if (result.ok) {
+    log(`  [✓] CDP Context Isolation: Isolated (render=${result.render.url}, publish=${result.publish.url})`);
+  } else {
+    log(`  [✗] CDP Context Isolation: FAILED`);
+    for (const v of result.violations) {
+      log(`      └─ [${v.code}] ${v.message}`);
+    }
+    log(`      └─ Hint: Configure distinct CDP_RENDER_* and CDP_PUBLISH_* ports, profiles, and user-data-dirs in .env`);
+  }
+  return result;
+}
+
 module.exports = {
   runDoctor,
   runSecurityChecks,
+  checkCdpIsolation,
   buildLeakPatterns,
   escapeRegex,
   isBinaryFile,

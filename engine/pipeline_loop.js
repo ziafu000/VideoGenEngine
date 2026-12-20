@@ -5,7 +5,8 @@
  *   - Visual rendering via Unified Provider Registry (`google-flow`, `gateway`, or custom providers)
  *   - Multi-engine voiceover synthesis (`vieneu`, `f5-tts`, or `elevenlabs`; skipped in silent-cinema mode)
  *   - Unified master assembly via `compositor.assembleStoryboard()` (video-concat, static-cuts, silent-cinema)
- *   - Selective Chrome CDP bridge preflight (skipped completely when no browser-backed step is needed)
+ *   - Per-storyboard atomic lockfile protection (`engine/lifecycle.js`)
+ *   - Selective render Chrome CDP bridge preflight (skipped when render/TTS are headless) & fail-closed publish CDP isolation preflight
  *   - Fail-closed defaults on shot/TTS/assembly errors (opt-in `allowPartial`)
  *   - Optional synchronization to Windows Downloads
  *   - Multi-platform distribution / upload (YouTube Studio, Facebook Reels, and/or TikTok Studio)
@@ -19,6 +20,7 @@ const config = require('./config');
 const lifecycle = require('./lifecycle');
 const { assertValidStoryboard } = require('./storyboard_validator');
 const bridge = require('./bridge');
+const cdp = require('./cdp');
 const providers = require('./providers');
 const tts = require('./tts');
 const compositor = require('./compositor');
@@ -173,18 +175,16 @@ async function runPipelineForStoryboard(sbPath, options = {}) {
   } = options;
 
   const { path: resolvedPath, data: sb } = resolveStoryboard(sbPath);
-  const isSilentCinema = compositor.isSilentCinemaStoryboard(sb);
-  const effectiveSkipVoice = Boolean(skipVoice || isSilentCinema);
-  const resolution = requestedResolution || sb.resolution || (sb.project && sb.project.resolution) || '1080p';
-  const baseName = path.basename(resolvedPath, '.json');
-  const rawEpisodeName = sb.series_id ||
-    (sb.project && sb.project.id ? sb.project.id : '') ||
-    sb.project_name ||
-    baseName;
-  const episodeName = config.sanitizeIdentifier(rawEpisodeName, 'episode');
+  const episodeName = lifecycle.resolveStoryboardLockId(sb, resolvedPath);
+  const lockOpts = options.lockDir ? { lockDir: options.lockDir } : {};
 
-  const epRenderDir = path.resolve(config.RENDERS_DIR, episodeName);
-  const epAudioDir = path.resolve(config.AUDIO_DIR, episodeName);
+  return await lifecycle.withStoryboardLock(episodeName, async () => {
+    const isSilentCinema = compositor.isSilentCinemaStoryboard(sb);
+    const effectiveSkipVoice = Boolean(skipVoice || isSilentCinema);
+    const resolution = requestedResolution || sb.resolution || (sb.project && sb.project.resolution) || '1080p';
+
+    const epRenderDir = path.resolve(config.RENDERS_DIR, episodeName);
+    const epAudioDir = path.resolve(config.AUDIO_DIR, episodeName);
 
   if (!config.isPathContained(config.RENDERS_DIR, epRenderDir)) {
     throw new Error(`Đường dẫn thư mục render không an toàn: ${epRenderDir}`);
@@ -212,9 +212,12 @@ async function runPipelineForStoryboard(sbPath, options = {}) {
   };
   const renderNeedsBridge = !skipRender && providers.storyboardRequiresBridge(sb, renderBridgeOpts);
   const voiceNeedsBridge = !effectiveSkipVoice && tts.ttsProviderRequiresBridge(sb);
-  const uploadNeedsBridge = !noUpload;
 
-  if (!skipBridge && (renderNeedsBridge || voiceNeedsBridge || uploadNeedsBridge)) {
+  if (!noUpload) {
+    await cdp.assertCdpPublishIsolation();
+  }
+
+  if (!skipBridge && (renderNeedsBridge || voiceNeedsBridge)) {
     const requiredTabs = new Set();
     if (renderNeedsBridge) {
       for (const tab of providers.getRequiredBridgeTabs(sb, renderBridgeOpts)) {
@@ -516,12 +519,13 @@ async function runPipelineForStoryboard(sbPath, options = {}) {
     completedAt: new Date().toISOString()
   };
 
-  if (publicationSuccess) {
-    console.log(`\n🎉 HOÀN THÀNH TẬP: ${episodeTitle}`);
-  } else {
-    console.warn(`\n⚠️ HOÀN THÀNH BẢN DỰNG NHƯNG CHƯA XUẤT BẢN THÀNH CÔNG ĐẦY ĐỦ: ${episodeTitle}`);
-  }
-  return report;
+    if (publicationSuccess) {
+      console.log(`\n🎉 HOÀN THÀNH TẬP: ${episodeTitle}`);
+    } else {
+      console.warn(`\n⚠️ HOÀN THÀNH BẢN DỰNG NHƯNG CHƯA XUẤT BẢN THÀNH CÔNG ĐẦY ĐỦ: ${episodeTitle}`);
+    }
+    return report;
+  }, lockOpts);
 }
 
 /**
@@ -554,6 +558,7 @@ async function runLoop(storyboardPaths = [], options = {}) {
     model = null,
     imageModel = null,
     writeBackDurations = false,
+    lockDir = null,
     delayMs = 5000,
     stopOnQuota = true
   } = options;
@@ -601,7 +606,8 @@ async function runLoop(storyboardPaths = [], options = {}) {
         provider,
         model,
         imageModel,
-        writeBackDurations
+        writeBackDurations,
+        lockDir
       });
 
       if (res.publicationSuccess) {

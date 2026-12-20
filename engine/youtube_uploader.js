@@ -14,11 +14,10 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const config = require('./config');
-const { CDPClient, sleep } = require('./cdp');
+const { CDPClient, sleep, assertCdpPublishIsolation, resolveCdpUrl } = require('./cdp');
 const jev = require('./jev');
 const lifecycle = require('./lifecycle');
 
-const PROXY_BASE = config.CDP_URL;
 const STUDIO_URL = 'https://studio.youtube.com';
 
 const POLL_INTERVAL_MS = 2000;
@@ -80,9 +79,16 @@ function postPut(url, method = 'POST', timeoutMs = null) {
   });
 }
 
-async function getStudioTab(channel = null) {
-  const proxyBase = config.CDP_URL;
-  const tabs = await fetchJson(`${proxyBase}/json/list`);
+async function getStudioTab(channel = null, deps = {}) {
+  if (!deps.skipIsolationCheck) {
+    const verifyIsolation = deps.verifyIsolation || assertCdpPublishIsolation;
+    await verifyIsolation(deps.isolationOptions);
+  }
+  const fetchFn = deps.fetchJson || fetchJson;
+  const postFn = deps.postPut || postPut;
+  const pause = deps.sleep || sleep;
+  const proxyBase = deps.cdpUrl || resolveCdpUrl({ context: 'publish', ...(deps.isolationOptions || {}) });
+  const tabs = await fetchFn(`${proxyBase}/json/list`);
   const studioUrl = channel && config.resolveChannelUrl ? config.resolveChannelUrl(channel) : null;
   const targetChannelMatch = studioUrl ? studioUrl.match(/channel\/([^\/\?]+)/) : null;
   const targetCid = targetChannelMatch ? targetChannelMatch[1] : null;
@@ -111,12 +117,12 @@ async function getStudioTab(channel = null) {
     });
   }
   if (!studioTab) {
-    studioTab = await postPut(`${proxyBase}/json/new?${studioUrl || STUDIO_URL}`, 'PUT');
-    await sleep(4000);
+    studioTab = await postFn(`${proxyBase}/json/new?${studioUrl || STUDIO_URL}`, 'PUT');
+    await pause(4000);
   }
   if (studioTab && studioTab.id) {
     try {
-      await postPut(`${proxyBase}/json/activate/${studioTab.id}`, 'GET');
+      await postFn(`${proxyBase}/json/activate/${studioTab.id}`, 'GET');
     } catch {}
   }
   return studioTab;
@@ -165,10 +171,14 @@ function parseScheduleTime(schedule) {
 }
 
 async function cmdStatus(deps = {}) {
+  const verifyIsolation = deps.verifyIsolation || assertCdpPublishIsolation;
   const openTab = deps.openTab || getStudioTab;
   const createClient = deps.createClient || ((wsUrl) => new CDPClient(wsUrl));
   try {
-    const studioTab = await openTab();
+    await verifyIsolation(deps.isolationOptions);
+    const studioTab = openTab === getStudioTab
+      ? await openTab(null, { ...deps, skipIsolationCheck: true })
+      : await openTab();
     const client = createClient(studioTab.webSocketDebuggerUrl);
     let status;
     try {
@@ -285,11 +295,14 @@ async function cmdUpload(args) {
 }
 
 async function runUpload(args, deps = {}) {
+  const verifyIsolation = deps.verifyIsolation || assertCdpPublishIsolation;
   const openTab = deps.openTab || getStudioTab;
   const createClient = deps.createClient || ((wsUrl) => new CDPClient(wsUrl));
   const pause = deps.sleep || sleep;
   const stageUpload = deps.stageUpload || config.stageUploadFile;
   const videoFile = args.video;
+
+  await verifyIsolation(deps.isolationOptions);
 
   const title = args.title || path.basename(videoFile, path.extname(videoFile));
   const description = args.description || '';
@@ -299,13 +312,18 @@ async function runUpload(args, deps = {}) {
 
   const winThumbPath = thumbnail ? (config.toWinUploadPath ? config.toWinUploadPath(thumbnail) : config.toWinPath(thumbnail)) : null;
   const channel = args.channel || null;
+  const acquireStudioTab = () => (
+    openTab === getStudioTab
+      ? openTab(channel, { ...deps, skipIsolationCheck: true })
+      : openTab(channel)
+  );
 
   console.error(`[-] Chuẩn bị upload video lên YouTube Studio...`);
   console.error(`  - Video: ${videoFile}`);
   console.error(`  - Tiêu đề: ${title}`);
   console.error(`  - Chế độ: ${schedData ? `LÊN LỊCH (${schedData.formattedDate} lúc ${schedData.time})` : visibility.toUpperCase()}`);
 
-  const studioTab = await openTab(channel);
+  const studioTab = await acquireStudioTab();
   let client = createClient(studioTab.webSocketDebuggerUrl);
   await client.ready;
 
@@ -708,7 +726,7 @@ async function runUpload(args, deps = {}) {
     } catch {
       try { client.close(true); } catch {}
       await pause(500);
-      const freshTab = await openTab();
+      const freshTab = await acquireStudioTab();
       client = createClient(freshTab.webSocketDebuggerUrl);
       await client.ready;
     }
@@ -735,7 +753,7 @@ async function runUpload(args, deps = {}) {
     } catch {
       try { client.close(true); } catch {}
       await pause(500);
-      const freshTab = await openTab();
+      const freshTab = await acquireStudioTab();
       client = createClient(freshTab.webSocketDebuggerUrl);
       await client.ready;
     }
@@ -754,7 +772,7 @@ async function runUpload(args, deps = {}) {
           // Reconnect CDP client if YouTube Studio popup close froze the WebSocket
           try { client.close(true); } catch {}
           await pause(500);
-          const freshTab = await openTab();
+          const freshTab = await acquireStudioTab();
           client = createClient(freshTab.webSocketDebuggerUrl);
           await client.ready;
           continue;
@@ -1090,6 +1108,7 @@ module.exports = {
   isUploadComplete,
   classifyChecks,
   waitForUploadAndChecks,
+  getStudioTab,
   runUpload,
   cmdStatus,
   fetchJson,

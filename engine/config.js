@@ -159,10 +159,151 @@ function getWinHost() {
   return '127.0.0.1';
 }
 
+const DEFAULT_CDP_RENDER_PORT = 9223;
+const DEFAULT_CDP_PUBLISH_PORT = 9224;
+
+function trimOrNull(val) {
+  if (val === undefined || val === null) return null;
+  const s = String(val).trim();
+  return s.length > 0 ? s : null;
+}
+
+function parseCdpPort(raw, fallback) {
+  const s = trimOrNull(raw);
+  if (s === null) return fallback;
+  if (!/^\d+$/.test(s)) return NaN;
+  const n = parseInt(s, 10);
+  return (n >= 1 && n <= 65535) ? n : NaN;
+}
+
+function normalizeCdpProfile(rawProfile) {
+  const s = trimOrNull(rawProfile);
+  if (!s) return null;
+  return s.replace(/\s+/g, ' ').toLowerCase();
+}
+
+function normalizeCdpPath(rawPath, options = {}) {
+  const s = trimOrNull(rawPath);
+  if (!s) return null;
+  const platform = options.platform || process.platform;
+  const homedir = options.homedir || os.homedir();
+
+  // Detect WSL /mnt/<drive>/... and unify with Windows drive paths
+  const wslDrive = mntToWinDrivePath(s);
+  if (wslDrive) {
+    let winNorm = path.win32.normalize(wslDrive);
+    if (winNorm.length > 3) winNorm = winNorm.replace(/\\+$/, '');
+    return winNorm.toLowerCase();
+  }
+
+  // Windows drive path, UNC path, or Windows env-var path ($env:LOCALAPPDATA\..., %LOCALAPPDATA%\...)
+  if (/^[a-zA-Z]:[\\/]/.test(s) || /^\\\\/.test(s) || /^%[^%]+%/.test(s) || /^\$env:/i.test(s)) {
+    let winStr = s.replace(/\//g, '\\');
+    if (/^[a-zA-Z]:\\/.test(winStr) || /^\\\\/.test(winStr)) {
+      winStr = path.win32.normalize(winStr);
+      if (winStr.length > 3) winStr = winStr.replace(/\\+$/, '');
+    } else {
+      winStr = winStr.replace(/\\{2,}/g, '\\').replace(/\\+$/, '');
+    }
+    return winStr.toLowerCase();
+  }
+
+  // Expand leading ~/ for POSIX paths
+  let expanded = s;
+  if (expanded === '~') {
+    expanded = homedir;
+  } else if (/^~[\\/]/.test(expanded)) {
+    expanded = path.join(homedir, expanded.slice(2));
+  }
+
+  let resolved = path.resolve(expanded);
+  if (options.resolveRealpath !== false) {
+    try {
+      if (fs.existsSync(resolved)) {
+        resolved = fs.realpathSync(resolved);
+      }
+    } catch {}
+  }
+
+  const root = path.parse(resolved).root;
+  if (resolved.length > root.length) {
+    resolved = resolved.replace(/[\\/]+$/, '');
+  }
+  return (platform === 'win32' || platform === 'darwin') ? resolved.toLowerCase() : resolved;
+}
+
 const WIN_USER = getWinUser();
 const WIN_HOST = getWinHost();
-const CDP_PORT = parseInt(process.env.CDP_PORT || '9223', 10);
-const CDP_URL = `http://${WIN_HOST}:${CDP_PORT}`;
+
+/**
+ * Resolve the isolated Render CDP context configuration (Google Flow, ElevenLabs).
+ * Backward-compatible with legacy CDP_PORT, CHROME_PROFILE_DIR, and CHROME_USER_DATA_DIR.
+ */
+function getCdpRenderConfig(options = {}) {
+  const env = options.env || process.env;
+  const host = trimOrNull(env.CDP_RENDER_HOST) || trimOrNull(env.WIN_HOST) || options.defaultHost || WIN_HOST;
+  const hasRenderPort = trimOrNull(env.CDP_RENDER_PORT) !== null;
+  const hasLegacyPort = trimOrNull(env.CDP_PORT) !== null;
+  const port = hasRenderPort
+    ? parseCdpPort(env.CDP_RENDER_PORT, DEFAULT_CDP_RENDER_PORT)
+    : (hasLegacyPort ? parseCdpPort(env.CDP_PORT, DEFAULT_CDP_RENDER_PORT) : DEFAULT_CDP_RENDER_PORT);
+  const portSource = hasRenderPort ? 'CDP_RENDER_PORT' : (hasLegacyPort ? 'CDP_PORT' : 'default');
+  const profile = trimOrNull(env.CDP_RENDER_PROFILE) || trimOrNull(env.CHROME_PROFILE_DIR);
+  const userDataDir = trimOrNull(env.CDP_RENDER_USER_DATA_DIR) || trimOrNull(env.CHROME_USER_DATA_DIR);
+  return {
+    context: 'render',
+    host,
+    port,
+    portSource,
+    url: `http://${host}:${port}`,
+    profile,
+    userDataDir
+  };
+}
+
+/**
+ * Resolve the isolated Publish CDP context configuration (YouTube Studio, Facebook Reels, TikTok Studio).
+ * Deliberately never inherits legacy CDP_PORT, CHROME_PROFILE_DIR, or CHROME_USER_DATA_DIR.
+ */
+function getCdpPublishConfig(options = {}) {
+  const env = options.env || process.env;
+  const host = trimOrNull(env.CDP_PUBLISH_HOST) || trimOrNull(env.WIN_HOST) || options.defaultHost || WIN_HOST;
+  const hasPublishPort = trimOrNull(env.CDP_PUBLISH_PORT) !== null;
+  const port = hasPublishPort
+    ? parseCdpPort(env.CDP_PUBLISH_PORT, DEFAULT_CDP_PUBLISH_PORT)
+    : DEFAULT_CDP_PUBLISH_PORT;
+  const portSource = hasPublishPort ? 'CDP_PUBLISH_PORT' : 'default';
+  const profile = trimOrNull(env.CDP_PUBLISH_PROFILE);
+  const userDataDir = trimOrNull(env.CDP_PUBLISH_USER_DATA_DIR);
+  return {
+    context: 'publish',
+    host,
+    port,
+    portSource,
+    url: `http://${host}:${port}`,
+    profile,
+    userDataDir
+  };
+}
+
+const INITIAL_RENDER_CDP = getCdpRenderConfig();
+const INITIAL_PUBLISH_CDP = getCdpPublishConfig();
+
+const CDP_RENDER_HOST = INITIAL_RENDER_CDP.host;
+const CDP_RENDER_PORT = Number.isInteger(INITIAL_RENDER_CDP.port) ? INITIAL_RENDER_CDP.port : DEFAULT_CDP_RENDER_PORT;
+const CDP_RENDER_URL = `http://${CDP_RENDER_HOST}:${CDP_RENDER_PORT}`;
+const CDP_RENDER_PROFILE = INITIAL_RENDER_CDP.profile;
+const CDP_RENDER_USER_DATA_DIR = INITIAL_RENDER_CDP.userDataDir;
+
+// Backward-compatible render CDP aliases
+const CDP_PORT = CDP_RENDER_PORT;
+const CDP_URL = CDP_RENDER_URL;
+
+const CDP_PUBLISH_HOST = INITIAL_PUBLISH_CDP.host;
+const CDP_PUBLISH_PORT = Number.isInteger(INITIAL_PUBLISH_CDP.port) ? INITIAL_PUBLISH_CDP.port : DEFAULT_CDP_PUBLISH_PORT;
+const CDP_PUBLISH_URL = `http://${CDP_PUBLISH_HOST}:${CDP_PUBLISH_PORT}`;
+const CDP_PUBLISH_PROFILE = INITIAL_PUBLISH_CDP.profile;
+const CDP_PUBLISH_USER_DATA_DIR = INITIAL_PUBLISH_CDP.userDataDir;
 
 const PROJECT_DIR = path.resolve(__dirname, '..');
 const RENDERS_DIR = path.join(PROJECT_DIR, 'renders');
@@ -553,8 +694,28 @@ module.exports = {
   removeStagedUpload,
   WIN_USER,
   WIN_HOST,
+  DEFAULT_CDP_RENDER_PORT,
+  DEFAULT_CDP_PUBLISH_PORT,
   CDP_PORT,
   CDP_URL,
+  CDP_RENDER_HOST,
+  CDP_RENDER_PORT,
+  CDP_RENDER_URL,
+  CDP_RENDER_PROFILE,
+  CDP_RENDER_USER_DATA_DIR,
+  CDP_PUBLISH_HOST,
+  CDP_PUBLISH_PORT,
+  CDP_PUBLISH_URL,
+  CDP_PUBLISH_PROFILE,
+  CDP_PUBLISH_USER_DATA_DIR,
+  _INITIAL_CDP_URL: CDP_URL,
+  _INITIAL_CDP_RENDER_URL: CDP_RENDER_URL,
+  _INITIAL_CDP_PUBLISH_URL: CDP_PUBLISH_URL,
+  parseCdpPort,
+  normalizeCdpPath,
+  normalizeCdpProfile,
+  getCdpRenderConfig,
+  getCdpPublishConfig,
   CHROME_DEVTOOLS_AXI_SESSION,
   toWinUploadPath,
   mntToWinDrivePath,

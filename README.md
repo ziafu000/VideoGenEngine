@@ -68,7 +68,7 @@ VideoGenEngine is architected with a **100% hard boundary** between the open-sou
 | **User Channel Workspace** | `storyboards/`, `assets/`, `.env`, external channel folders | **No (Gitignored)** | Private storyboards and scripts, YouTube/Facebook/TikTok channel IDs & aliases (`.env`), voice reference WAVs (`assets/voices/`), `assets/voice_profiles.json`, `assets/pronunciation_dict.json`, BGM/SFX tracks, logos, and channel-specific art-style / prompt guides. |
 | **Ephemeral Build Artifacts** | `renders/`, `audio/`, `output/` | **No (Gitignored)** | Raw generated clips/stills, synthesized voice tracks, and rendered master MP4s. |
 
-* **Automated Zero-Leak Guards:** Both `.githooks/pre-commit` and `./videogen doctor` enforce this boundary automatically—blocking `.env*` files (except `.env.example`, which is still content-scanned), private directories (`storyboards/*`, `assets/*`, `renders/*`, `audio/*`, `output/*`, allowing only `.gitkeep`), YouTube Channel IDs (`UC...`), API keys/PEM private keys, local home paths, and custom private tokens configured in your local `.env` (`ZERO_LEAK_BLOCKLIST`, `YOUTUBE_CHANNELS_JSON`, etc.).
+* **Automated Zero-Leak Guards:** Both `.githooks/pre-commit` and `./videogen doctor` enforce this boundary automatically—blocking `.env*` files (except `.env.example`, which is still content-scanned), private directories (`storyboards/*`, `assets/*`, `renders/*`, `audio/*`, `output/*`, allowing only `.gitkeep`), YouTube Channel IDs (`UC...`), API keys/PEM private keys, local home paths, private CDP profile/user-data-dir values (`CDP_RENDER_*`, `CDP_PUBLISH_*`, `CHROME_*`), and custom private tokens configured in your local `.env` (`ZERO_LEAK_BLOCKLIST`, `YOUTUBE_CHANNELS_JSON`, etc.).
 
 ---
 
@@ -154,7 +154,7 @@ VideoGenEngine is architected with a **100% hard boundary** between the open-sou
   - **Windows Native:** `winget install Gyan.FFmpeg` (ensure `ffmpeg` and `ffprobe` are on `PATH`); run `node videogen <command>` (or `videogen <command>` after `npm link`).
   - **Linux Native / WSL2:** `sudo apt-get update && sudo apt-get install -y ffmpeg`; run `./videogen <command>`.
   - **macOS (`darwin`):** `brew install ffmpeg`; run `./videogen <command>` or `node videogen <command>`.
-- **Optional Google Chrome (only for browser-adapter workflows):** Required only if using optional CDP browser adapters (`google-flow`, `elevenlabs`, or studio uploaders) with remote debugging enabled on port `9222`; not required for HTTP `gateway` + local TTS/Blender pipelines.
+- **Optional Google Chrome (only for browser-adapter workflows):** Required only if using optional CDP browser adapters (`google-flow`, `elevenlabs`, or studio uploaders); not required for HTTP `gateway` + local TTS/Blender pipelines. Render adapters and studio uploaders require separate Chrome CDP ports, profiles, and user-data directories (defaults: render `9223`/`9222`, publish `9224`; see [WORKFLOW.md §2.2](WORKFLOW.md#22-port-architecture--starting-the-bridge)).
 - **Optional Local Neural TTS (Python 3.10+):** Install `vieneu` and/or `f5-tts` in your Python environment (`requirements.txt`).
 - **Optional 3D Previz & Parametric Assets:** Install Blender 4.2+ LTS and/or `forma-3d` (`npm install -g forma-3d`) to enable `./videogen previz` and `./videogen asset3d` (checked non-blockingly by `./videogen doctor`).
 - **Optional Axi Tooling (`quota-axi`):**
@@ -197,13 +197,13 @@ ffmpeg -y -f lavfi -i color=c=#8C4A1C:s=1280x720:d=1 -frames:v 1 renders/hello_w
 
 ### 3. Launch Chrome Remote Debugging Bridge (Optional — Browser Adapters Only)
 ```bash
-# Automatic launch (macOS / Linux / WSL2):
+# Automatic launch for the Render CDP context (macOS / Linux / WSL2):
 ./videogen bridge
 
-# Automatic launch (Windows Native PowerShell / CMD):
+# Automatic launch for the Render CDP context (Windows Native PowerShell / CMD):
 node videogen bridge
 ```
-Or launch Chrome manually with `--remote-debugging-port=9222 --user-data-dir="<AutomationProfile>"`, then verify:
+Or launch Chrome manually for the **render** context (`--remote-debugging-port=9222 --user-data-dir="<RenderUserDataDir>"`), and when using CDP uploaders (`upload`, `facebook`, `tiktok`), launch a **separate publish** Chrome instance on a distinct port/profile/user-data-dir configured via `CDP_PUBLISH_*` in `.env` (default port `9224`; see [WORKFLOW.md §2.2](WORKFLOW.md#22-port-architecture--starting-the-bridge)), then verify both bridges and isolation preflight:
 ```bash
 ./videogen bridge status
 ./videogen doctor
@@ -215,9 +215,9 @@ Or launch Chrome manually with `--remote-debugging-port=9222 --user-data-dir="<A
 
 | Command | Action | Description |
 | :--- | :--- | :--- |
-| `./videogen doctor` | **Health & Security Audit** | Checks Node.js, FFmpeg/FFprobe, OS paths, CDP bridge, Providers (`google-flow` / `gateway`), `quota-axi` preflight, optional Blender/Forma 3D capabilities, pre-commit hook, and runs the Zero-Leak audit. |
+| `./videogen doctor` | **Health & Security Audit** | Checks Node.js, FFmpeg/FFprobe, OS paths, Render/Publish CDP bridges & fail-closed isolation preflight, Providers (`google-flow` / `gateway`), `quota-axi` preflight, optional Blender/Forma 3D capabilities, pre-commit hook, and runs the Zero-Leak audit. |
 | `./videogen providers` | **Provider Registry** | Lists all registered AI providers (`google-flow`, `gateway`), capabilities (`image`, `video`, `video_ingredients`, `character_sheet`, `llm`), default models, and live readiness (never prints API keys). |
-| `./videogen bridge [status]` | **Bridge Health** | Checks or auto-spawns Chrome remote debugging (and WSL2 TCP proxy if applicable). |
+| `./videogen bridge [status]` | **Bridge Health** | Reports Render/Publish CDP bridges & isolation status (`status`), or auto-spawns the Render Chrome bridge (and WSL2 TCP proxy if applicable). |
 | `./videogen explainer <transcript.txt \| "text"> [--scenes=scenes.json] [--out=storyboard.json]` | **Clause Storyboard Builder** | Segments a transcript into timed visual clauses, assigns visual strategies (`LITERAL`, `METAPHOR`, `TITLE_CARD`, `SPLIT_SCREEN`, `POSE_CHURN`), optionally loads JSON-only scene overrides (`--scenes`), and builds a static-cut storyboard JSON. |
 | `./videogen character <sb> [--force] [--provider=<name>] [--image-model=<id>]` | **Character Assets** | Automates character creation on Google Flow's `/character` route from `storyboard.characters` (default `Nano Banana 3`; backward-compatible with `Nano Banana Pro`). Skips exact-name matches unless `--force` is set. |
 | `./videogen asset3d <spec.pipe \| "expr"> [--out=...] [--preview] [--view=quad] [--force]` | **3D Parametric Assets** | Compiles Forma-Pipe specs (`forma-3d` / `sculta-3d`) into watertight `.glb` meshes with optional preview PNG and MD5 cache (`assets/3d/_cache/`). |
@@ -230,12 +230,12 @@ Or launch Chrome manually with `--remote-debugging-port=9222 --user-data-dir="<A
 | `./videogen shorts <sb> [video]` | **Shorts Extraction** | Extracts 9:16 vertical highlight clips from a 16:9 master using cinematic blur framing and ASS hook/CTA overlays. Opt-in Downloads copy via `VIDEOGEN_SYNC_DOWNLOADS=1`. |
 | `./videogen thumb <sb> [prompt] [--vertical] [--count=<N>] [--provider=<name>] [--model=<id>] [--image-model=<id>]` | **Thumbnails** | Generates 16:9 or 9:16 thumbnails via `engine/providers/` (default `google-flow` / `Nano Banana 3`) and upscales to 1080p. Opt-in Downloads copy via `VIDEOGEN_SYNC_DOWNLOADS=1`. |
 | `./videogen archive <sb>` | **Archival** | Migrates raw clips, audio, and final video to external paths (`DEST_ORIGINAL`, `DEST_FINAL`) and purges temp folders. |
-| `./videogen upload <sb> [--channel <id_or_alias>] [--schedule "DD/MM/YYYY HH:mm"]` | **YouTube Studio** | Uploads and schedules master video with deterministic metadata handling, pre-flight metadata screening, fail-closed channel ID verification, and configurable visibility/scheduling (defaults to `unlisted`; `run`/`loop` default to `private`). |
-| `./videogen facebook <sb> [video] [--draft] [--schedule "DD/MM/YYYY HH:mm"]` | **Facebook Reels** | Uploads/schedules 9:16 video to Meta Business Suite via CDP (`--draft` saves for review). |
-| `./videogen tiktok <sb \| video.mp4> [thumb.jpg] ["caption"] [--schedule "DD/MM/YYYY HH:mm"]` | **TikTok Studio** | Uploads/schedules 9:16 video to TikTok Studio via CDP. |
+| `./videogen upload <sb> [--channel <id_or_alias>] [--schedule "DD/MM/YYYY HH:mm"]` | **YouTube Studio** | Uploads and schedules master video via the isolated publish CDP context (fail-closed isolation preflight, deterministic metadata handling, pre-flight metadata screening, fail-closed channel ID verification, and configurable visibility/scheduling; defaults to `unlisted`, while `run`/`loop` default to `private`). |
+| `./videogen facebook <sb> [video] [--draft] [--schedule "DD/MM/YYYY HH:mm"]` | **Facebook Reels** | Uploads/schedules 9:16 video to Meta Business Suite via the isolated publish CDP context with fail-closed isolation preflight (`--draft` saves for review). |
+| `./videogen tiktok <sb \| video.mp4> [thumb.jpg] ["caption"] [--schedule "DD/MM/YYYY HH:mm"]` | **TikTok Studio** | Uploads/schedules 9:16 video to TikTok Studio via the isolated publish CDP context with fail-closed isolation preflight. |
 | `./videogen podcast-short <clip_spec.json> [--style=both\|clean\|motion] [--voice=original\|dub] [--out-dir=dir]` | **9:16 Clip & Motion Overlay** | Cuts a 1080×1920 clip using framing crops and renders a clean ASS variant and/or a HyperFrames motion-overlay variant driven purely by `spec.scenes`. |
-| **`./videogen run <sb> [--provider=<name>] [--model=<id>] [--image-model=<id>] [--720p] [--draft] [--no-upload] [--force] [--allow-partial] [--write-back-durations]`** | **Full Pipeline** | Executes the end-to-end pipeline autonomously from storyboard to master video (auto-creating `characters[]` when defined, skipping Chrome CDP when no browser-backed step is needed, skipping TTS in silent-cinema mode, and failing closed on shot/TTS errors unless `--allow-partial` is passed). Copying outputs to `WIN_DOWNLOADS_DIR` is opt-in (`VIDEOGEN_SYNC_DOWNLOADS=1`). |
-| **`./videogen loop [sbs...] [--provider=<name>] [--model=<id>] [--image-model=<id>] [--draft] [--no-upload] [--720p] [--force] [--allow-partial] [--write-back-durations]`** | **Batch Loop** | Runs sequential batch production across specified storyboards or all `storyboards/*.json` (skips Chrome CDP when headless; fail-closed by default unless `--allow-partial` is set). |
+| **`./videogen run <sb> [--provider=<name>] [--model=<id>] [--image-model=<id>] [--720p] [--draft] [--no-upload] [--force] [--allow-partial] [--write-back-durations]`** | **Full Pipeline** | Executes the end-to-end pipeline under a per-storyboard atomic lockfile (`renders/.locks/`, also guarding `loop`, `render`, `voice`, and `assemble`), auto-creating `characters[]` when defined, skipping the render Chrome bridge when no render/TTS browser step is needed, enforcing publish CDP isolation when uploading, skipping TTS in silent-cinema mode, and failing closed on shot/TTS errors unless `--allow-partial` is passed. Copying outputs to `WIN_DOWNLOADS_DIR` is opt-in (`VIDEOGEN_SYNC_DOWNLOADS=1`). |
+| **`./videogen loop [sbs...] [--provider=<name>] [--model=<id>] [--image-model=<id>] [--draft] [--no-upload] [--720p] [--force] [--allow-partial] [--write-back-durations]`** | **Batch Loop** | Runs sequential batch production across specified storyboards or all `storyboards/*.json` with per-storyboard atomic lockfiles, skipping the render Chrome bridge when headless, enforcing publish CDP isolation when uploading, and failing closed by default unless `--allow-partial` is set. |
 
 ### 3D Base Reference, Commercial Lookdev, Forma Parametric Assets & Flow Media References (Opt-In)
 For shots that need exact 3D camera blocking, commercial PBR lookdev, or custom geometry before Google Flow stylization, start from `examples/storyboards/template_3d_previz_16x9.json` or `examples/storyboards/template_3d_lookdev_16x9.json`:
@@ -326,10 +326,10 @@ VideoGen/
 ├── videogen                  # Unified Central Executable CLI
 ├── engine/                   # Modular Core Backend (Zero Hardcoded Channel Data)
 │   ├── config.js             # Cross-platform paths, quoted .env parsing, channel routing & sanitization
-│   ├── lifecycle.js          # Subprocess/CDP signal lifecycle, bounded timeouts, atomic I/O & streaming SHA-256
+│   ├── lifecycle.js          # Subprocess/CDP signal lifecycle, atomic storyboard lockfiles, bounded timeouts, atomic I/O & streaming SHA-256
 │   ├── storyboard_validator.js # Zero-dependency runtime validator matching schema_v2.json
-│   ├── cdp.js                # WebSocket & HTTP Chrome DevTools client + screenshot helpers
-│   ├── bridge.js             # Chrome & WSL2 proxy health verification
+│   ├── cdp.js                # WebSocket & HTTP Chrome DevTools client, render/publish isolation preflight & screenshot helpers
+│   ├── bridge.js             # Render/publish Chrome CDP & WSL2 proxy health verification
 │   ├── cdp_proxy.js          # Loopback/WSL-restricted TCP forwarder (9223 -> 9222)
 │   ├── providers/            # Zero-dep Unified Provider Registry (`catalog`, `helpers`, `index`, `google_flow`, `gateway`)
 │   ├── flow.js               # Google Flow automation (generic model selector, chips, media upload, downloads)
@@ -408,6 +408,7 @@ npm test
 - `tests/test_zero_leak_and_explainer_security.js` — JSON-only `explainer.js` scene loading (RCE rejection), neutral default placeholders, Zero-Leak guard parity across `engine/doctor.js` and `.githooks/pre-commit`, binary-file safety, regex escaping, and redacted Meta test IDs.
 - `tests/test_storyboard_schema_and_onboarding.js` — `schema_v2.json` & runtime `storyboard_validator.js` checks across all `examples/storyboards/*.json`, `.env` quote stripping (`parseEnvLine`), SSOT `shots[].dialogue` & `voice_profiles.*.voice` sync, path traversal rejection, unknown CLI flag rejection, English CLI/doctor output, `promo/` binary cleanup verification, and offline E2E assembly of `examples/storyboards/hello_world_offline.json`.
 - `tests/test_lifecycle_and_cache.js` — Centralized signal/timeout lifecycle (`engine/lifecycle.js`), expanded render & TTS content-hash caching with required sidecar `.hash` validation, atomic writes, non-mutating `clause_timings.json` timings, streaming master SHA-256, and opt-in `VIDEOGEN_SYNC_DOWNLOADS`.
+- `tests/test_anti_ban_and_lockfile.js` — Isolated render/publish CDP context config, fail-closed `doctor` and uploader isolation preflight, native/WSL2 bridge port resolution, per-storyboard atomic lockfiles & stale reclaim, `.env.example` parsing validation, and CDP profile/path Zero-Leak checks.
 
 ---
 

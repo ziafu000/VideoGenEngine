@@ -14,7 +14,7 @@ const fs = require('fs');
 const path = require('path');
 const config = require('./config');
 const lifecycle = require('./lifecycle');
-const { CDPClient, listPages, sleep } = require('./cdp');
+const { CDPClient, listPages, sleep, assertCdpPublishIsolation, resolveCdpUrl } = require('./cdp');
 const jev = require('./jev');
 
 const DEFAULT_COMPOSER_URL = config.FACEBOOK_REELS_URL || 'https://business.facebook.com/latest/reels_composer';
@@ -110,10 +110,18 @@ function buildCaption(storyboard, customCaption = '') {
 }
 
 /**
- * Find or create active Facebook / Meta Business Suite tab.
+ * Find or create active Facebook / Meta Business Suite tab in the isolated publish CDP context.
  */
-async function getFacebookTab() {
-  const pages = await listPages();
+async function getFacebookTab(deps = {}) {
+  if (!deps.skipIsolationCheck) {
+    const verifyIsolation = deps.verifyIsolation || assertCdpPublishIsolation;
+    await verifyIsolation(deps.isolationOptions);
+  }
+  const fetchFn = deps.fetchFn || fetch;
+  const pause = deps.sleep || sleep;
+  const publishUrl = deps.cdpUrl || resolveCdpUrl({ context: 'publish', ...(deps.isolationOptions || {}) });
+  const listFn = deps.listPages || listPages;
+  const pages = await listFn({ context: 'publish', cdpUrl: publishUrl, fetchFn, ...(deps.isolationOptions || {}) });
 
   const isSafeFbHost = (urlStr) => {
     try {
@@ -144,7 +152,7 @@ async function getFacebookTab() {
   // 4. If no suitable tab found, open a dedicated tab
   if (!fbTab) {
     console.log(`[-] Mở tab Meta Business Suite mới tại: ${DEFAULT_COMPOSER_URL}`);
-    const res = await fetch(`${config.CDP_URL}/json/new?${DEFAULT_COMPOSER_URL}`, {
+    const res = await fetchFn(`${publishUrl}/json/new?${DEFAULT_COMPOSER_URL}`, {
       method: 'PUT',
       signal: AbortSignal.timeout(lifecycle.getHttpTimeoutMs())
     });
@@ -152,12 +160,12 @@ async function getFacebookTab() {
       throw new Error(`Không thể mở tab Meta Business Suite qua CDP: ${res.statusText}`);
     }
     fbTab = await res.json();
-    await sleep(4000);
+    await pause(4000);
   }
 
   if (fbTab && fbTab.id) {
     try {
-      await fetch(`${config.CDP_URL}/json/activate/${fbTab.id}`, {
+      await fetchFn(`${publishUrl}/json/activate/${fbTab.id}`, {
         signal: AbortSignal.timeout(lifecycle.getHttpTimeoutMs())
       });
     } catch {}
@@ -205,10 +213,14 @@ async function dismissObstacles(client) {
  * Status command: Check Facebook login state and account/page info.
  */
 async function cmdStatus(deps = {}) {
+  const verifyIsolation = deps.verifyIsolation || assertCdpPublishIsolation;
   const openTab = deps.openTab || getFacebookTab;
   const createClient = deps.createClient || ((wsUrl) => new CDPClient(wsUrl));
   try {
-    const fbTab = await openTab();
+    await verifyIsolation(deps.isolationOptions);
+    const fbTab = openTab === getFacebookTab
+      ? await openTab({ ...deps, skipIsolationCheck: true })
+      : await openTab();
     const client = createClient(fbTab.webSocketDebuggerUrl);
     let status;
     try {
@@ -350,12 +362,15 @@ async function uploadReel({
     throw new Error(`Không tìm thấy file video tại: ${videoPath}`);
   }
 
+  const verifyIsolation = deps.verifyIsolation || assertCdpPublishIsolation;
   const openTab = deps.openTab || getFacebookTab;
   const createClient = deps.createClient || ((wsUrl) => new CDPClient(wsUrl));
   const pause = deps.sleep || sleep;
   const stageUpload = deps.stageUpload || config.stageUploadFile;
   const removeStaged = deps.removeStaged || config.removeStagedUpload;
   const jevClient = deps.jev || jev;
+
+  await verifyIsolation(deps.isolationOptions);
 
   // Build final caption from storyboard if not explicitly provided
   const finalCaption = buildCaption(storyboard, caption) || title || path.basename(videoPath, path.extname(videoPath));
@@ -391,7 +406,9 @@ async function uploadReel({
 
     // 1. Kết nối tab Facebook / Meta Business Suite
     console.log(`[-] [1/6] Kết nối tab Facebook / Meta Business Suite qua CDP...`);
-    const fbTab = await openTab();
+    const fbTab = openTab === getFacebookTab
+      ? await openTab({ ...deps, skipIsolationCheck: true })
+      : await openTab();
     client = createClient(fbTab.webSocketDebuggerUrl);
     await client.ready;
 
