@@ -312,15 +312,18 @@ async function runUpload(args, deps = {}) {
 
   const winThumbPath = thumbnail ? (config.toWinUploadPath ? config.toWinUploadPath(thumbnail) : config.toWinPath(thumbnail)) : null;
   const channel = args.channel || null;
+  const acquireStudioTab = () => (
+    openTab === getStudioTab
+      ? openTab(channel, { ...deps, skipIsolationCheck: true })
+      : openTab(channel)
+  );
 
   console.error(`[-] Chuẩn bị upload video lên YouTube Studio...`);
   console.error(`  - Video: ${videoFile}`);
   console.error(`  - Tiêu đề: ${title}`);
   console.error(`  - Chế độ: ${schedData ? `LÊN LỊCH (${schedData.formattedDate} lúc ${schedData.time})` : visibility.toUpperCase()}`);
 
-  const studioTab = openTab === getStudioTab
-    ? await openTab(channel, { ...deps, skipIsolationCheck: true })
-    : await openTab(channel);
+  const studioTab = await acquireStudioTab();
   let client = createClient(studioTab.webSocketDebuggerUrl);
   await client.ready;
 
@@ -723,7 +726,7 @@ async function runUpload(args, deps = {}) {
     } catch {
       try { client.close(true); } catch {}
       await pause(500);
-      const freshTab = await openTab();
+      const freshTab = await acquireStudioTab();
       client = createClient(freshTab.webSocketDebuggerUrl);
       await client.ready;
     }
@@ -750,7 +753,7 @@ async function runUpload(args, deps = {}) {
     } catch {
       try { client.close(true); } catch {}
       await pause(500);
-      const freshTab = await openTab();
+      const freshTab = await acquireStudioTab();
       client = createClient(freshTab.webSocketDebuggerUrl);
       await client.ready;
     }
@@ -769,7 +772,7 @@ async function runUpload(args, deps = {}) {
           // Reconnect CDP client if YouTube Studio popup close froze the WebSocket
           try { client.close(true); } catch {}
           await pause(500);
-          const freshTab = await openTab();
+          const freshTab = await acquireStudioTab();
           client = createClient(freshTab.webSocketDebuggerUrl);
           await client.ready;
           continue;

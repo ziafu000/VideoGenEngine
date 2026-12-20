@@ -22,7 +22,8 @@ const DEFAULT_TIMEOUTS = Object.freeze({
 const DEFAULT_SHUTDOWN_GRACE_MS = 500;
 const DEFAULT_LOCK_STALE_MS = DEFAULT_TIMEOUTS.VIDEOGEN_LOCK_STALE_MS;
 const DEFAULT_LOCK_CORRUPT_GRACE_MS = 2000;
-const HELD_LOCKS_ENV_KEY = 'VIDEOGEN_HELD_LOCKS';
+const DEFAULT_RECLAIM_GUARD_STALE_MS = 10000;
+const RECLAIM_GUARD_RETRY_WAIT_MS = 20;
 const MAX_LOCK_ACQUIRE_ATTEMPTS = 5;
 
 const trackedChildren = new Set();
@@ -422,7 +423,15 @@ function getLockStaleMs(options = {}) {
   if (typeof options.staleMs === 'number' && Number.isFinite(options.staleMs) && options.staleMs > 0) {
     return Math.floor(options.staleMs);
   }
-  return getTimeoutMs('VIDEOGEN_LOCK_STALE_MS', DEFAULT_LOCK_STALE_MS);
+  const env = (options && options.env) ? options.env : process.env;
+  const raw = env.VIDEOGEN_LOCK_STALE_MS;
+  if (raw !== undefined && raw !== null && String(raw).trim() !== '') {
+    const parsed = Number(raw);
+    if (Number.isFinite(parsed) && parsed > 0) {
+      return Math.floor(parsed);
+    }
+  }
+  return DEFAULT_LOCK_STALE_MS;
 }
 
 function getLockDir(options = {}) {
@@ -468,41 +477,101 @@ function isPidAlive(pid) {
   }
 }
 
-function parseHeldLocksEnv(env = process.env) {
-  const raw = env && env[HELD_LOCKS_ENV_KEY];
-  if (!raw || typeof raw !== 'string') return {};
+function sleepSync(ms) {
+  if (!Number.isFinite(ms) || ms <= 0) return;
   try {
-    const parsed = JSON.parse(raw);
-    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      return parsed;
-    }
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, Math.floor(ms));
   } catch {}
-  return {};
 }
 
-function syncHeldLocksEnv() {
-  const inherited = parseHeldLocksEnv(process.env);
-  const merged = {};
-  for (const [k, v] of Object.entries(inherited)) {
-    if (v && typeof v === 'object' && v.pid !== process.pid) {
-      merged[k] = v;
+function tryCreateLockFile(filePath, payload) {
+  let fd = null;
+  try {
+    fd = fs.openSync(filePath, 'wx', 0o600);
+  } catch (err) {
+    if (err && err.code === 'EEXIST') {
+      return false;
+    }
+    throw err;
+  }
+  try {
+    fs.writeFileSync(fd, JSON.stringify(payload, null, 2) + '\n', 'utf8');
+  } catch (writeErr) {
+    try { fs.closeSync(fd); } catch {}
+    try { fs.unlinkSync(filePath); } catch {}
+    throw writeErr;
+  }
+  try { fs.closeSync(fd); } catch {}
+  return true;
+}
+
+function releaseOwnedFile(filePath, token, pid, hostname) {
+  try {
+    const raw = fs.readFileSync(filePath, 'utf8');
+    const disk = JSON.parse(raw);
+    if (
+      disk &&
+      disk.token === token &&
+      disk.pid === pid &&
+      disk.hostname === hostname
+    ) {
+      fs.unlinkSync(filePath);
+      return true;
+    }
+  } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      return false;
     }
   }
-  for (const [lockPath, entry] of activeStoryboardLocks.entries()) {
-    if (entry && entry.owned) {
-      merged[lockPath] = {
-        token: entry.token,
-        pid: entry.pid,
-        hostname: entry.hostname,
-        storyboardId: entry.storyboardId
-      };
+  return false;
+}
+
+function acquireReclaimGuard(guardPath, options = {}) {
+  const now = typeof options.now === 'number' ? options.now : Date.now();
+  const staleMs = (typeof options.reclaimGuardStaleMs === 'number' && Number.isFinite(options.reclaimGuardStaleMs) && options.reclaimGuardStaleMs > 0)
+    ? Math.floor(options.reclaimGuardStaleMs)
+    : DEFAULT_RECLAIM_GUARD_STALE_MS;
+  const hostname = options.hostname || os.hostname();
+  const checkPidAlive = typeof options.isPidAlive === 'function' ? options.isPidAlive : isPidAlive;
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const token = crypto.randomUUID();
+    const payload = {
+      pid: process.pid,
+      hostname,
+      token,
+      acquiredAt: new Date(now).toISOString(),
+      expiresAt: new Date(now + staleMs).toISOString()
+    };
+    if (tryCreateLockFile(guardPath, payload)) {
+      return { guardPath, token, pid: process.pid, hostname };
+    }
+
+    const inspected = inspectStoryboardLock(guardPath, {
+      ...options,
+      now,
+      staleMs,
+      hostname,
+      isPidAlive: checkPidAlive
+    });
+    if (!inspected.exists) {
+      continue;
+    }
+    if (!inspected.reclaimable) {
+      return null;
+    }
+    try {
+      const currentRaw = fs.readFileSync(guardPath, 'utf8');
+      if (currentRaw === inspected.raw) {
+        fs.unlinkSync(guardPath);
+      }
+    } catch (err) {
+      if (!err || err.code !== 'ENOENT') {
+        throw err;
+      }
     }
   }
-  if (Object.keys(merged).length === 0) {
-    delete process.env[HELD_LOCKS_ENV_KEY];
-  } else {
-    process.env[HELD_LOCKS_ENV_KEY] = JSON.stringify(merged);
-  }
+  return null;
 }
 
 function ensureExitLockHandler() {
@@ -633,7 +702,7 @@ function buildStoryboardLockedError(storyboardId, lockPath, inspection) {
   return err;
 }
 
-function createLockHandle(entry, { reentrant = false, inherited = false } = {}) {
+function createLockHandle(entry, { reentrant = false } = {}) {
   let released = false;
   return {
     lockPath: entry.lockPath,
@@ -644,12 +713,11 @@ function createLockHandle(entry, { reentrant = false, inherited = false } = {}) 
     acquiredAt: entry.acquiredAt,
     expiresAt: entry.expiresAt,
     reentrant,
-    inherited,
     owned: Boolean(entry.owned),
     release() {
       if (released) return false;
       released = true;
-      if (inherited || !entry.owned) {
+      if (!entry.owned) {
         return false;
       }
       return releaseStoryboardLock(entry);
@@ -661,71 +729,36 @@ function createLockHandle(entry, { reentrant = false, inherited = false } = {}) 
  * Atomically acquire a per-storyboard lockfile via fs.openSync(lockPath, 'wx').
  * Supports:
  * - Same-process nested re-entrancy via reference counting
- * - Parent-to-child process re-entrancy via VIDEOGEN_HELD_LOCKS verified against on-disk token & live parent PID
  * - Safe stale lock reclamation (dead PID on same host, expired TTL, or corrupt past grace window)
  */
 function acquireStoryboardLock(storyboardId, options = {}) {
   const { safeId, lockDir, lockPath } = getStoryboardLockPath(storyboardId, options);
   const currentHostname = options.hostname || os.hostname();
   const staleMs = getLockStaleMs(options);
-  const now = typeof options.now === 'number' ? options.now : Date.now();
   const checkPidAlive = typeof options.isPidAlive === 'function' ? options.isPidAlive : isPidAlive;
 
   // 1. Same-process re-entrancy
   const existingLocal = activeStoryboardLocks.get(lockPath);
   if (existingLocal && existingLocal.owned) {
     existingLocal.refCount++;
-    return createLockHandle(existingLocal, { reentrant: true, inherited: false });
-  }
-
-  // 2. Parent-to-child-stage re-entrancy via inherited secret token
-  if (options.allowInherited !== false) {
-    const inheritedMap = parseHeldLocksEnv(options.env || process.env);
-    const inherited = inheritedMap[lockPath];
-    if (
-      inherited &&
-      typeof inherited.token === 'string' &&
-      inherited.token.length > 0 &&
-      Number.isInteger(inherited.pid) &&
-      inherited.pid > 0 &&
-      inherited.hostname === currentHostname
-    ) {
-      const inspected = inspectStoryboardLock(lockPath, {
-        ...options,
-        now,
-        staleMs,
-        hostname: currentHostname,
-        isPidAlive: checkPidAlive
-      });
-      if (
-        inspected.exists &&
-        !inspected.reclaimable &&
-        inspected.data &&
-        inspected.data.token === inherited.token &&
-        inspected.data.pid === inherited.pid &&
-        inspected.data.hostname === currentHostname &&
-        checkPidAlive(inherited.pid)
-      ) {
-        return createLockHandle(
-          {
-            lockPath,
-            storyboardId: safeId,
-            pid: inspected.data.pid,
-            hostname: inspected.data.hostname,
-            token: inspected.data.token,
-            acquiredAt: inspected.data.acquiredAt,
-            expiresAt: inspected.data.expiresAt,
-            owned: false
-          },
-          { reentrant: true, inherited: true }
-        );
-      }
-    }
+    return createLockHandle(existingLocal, { reentrant: true });
   }
 
   fs.mkdirSync(lockDir, { recursive: true });
   ensureExitLockHandler();
 
+  const registerOwnedLock = (payload) => {
+    const entry = {
+      ...payload,
+      lockPath,
+      owned: true,
+      refCount: 1
+    };
+    activeStoryboardLocks.set(lockPath, entry);
+    return createLockHandle(entry, { reentrant: false });
+  };
+
+  const reclaimGuardPath = `${lockPath}.reclaim`;
   let lastInspection = null;
   for (let attempt = 0; attempt < MAX_LOCK_ACQUIRE_ATTEMPTS; attempt++) {
     const attemptNow = typeof options.now === 'number' ? options.now : Date.now();
@@ -741,34 +774,8 @@ function acquireStoryboardLock(storyboardId, options = {}) {
       expiresAt
     };
 
-    let fd = null;
-    try {
-      fd = fs.openSync(lockPath, 'wx', 0o600);
-    } catch (err) {
-      if (!err || err.code !== 'EEXIST') {
-        throw err;
-      }
-    }
-
-    if (fd !== null) {
-      try {
-        fs.writeFileSync(fd, JSON.stringify(payload, null, 2) + '\n', 'utf8');
-      } catch (writeErr) {
-        try { fs.closeSync(fd); } catch {}
-        try { fs.unlinkSync(lockPath); } catch {}
-        throw writeErr;
-      }
-      try { fs.closeSync(fd); } catch {}
-
-      const entry = {
-        ...payload,
-        lockPath,
-        owned: true,
-        refCount: 1
-      };
-      activeStoryboardLocks.set(lockPath, entry);
-      syncHeldLocksEnv();
-      return createLockHandle(entry, { reentrant: false, inherited: false });
+    if (tryCreateLockFile(lockPath, payload)) {
+      return registerOwnedLock(payload);
     }
 
     // Lockfile already exists -> inspect for staleness or active ownership
@@ -789,17 +796,46 @@ function acquireStoryboardLock(storyboardId, options = {}) {
       throw buildStoryboardLockedError(safeId, lockPath, inspected);
     }
 
-    // Re-verify the lockfile still matches the stale snapshot before unlinking,
-    // then retry atomic 'wx' creation so concurrent reclaimers cannot both win.
+    const guard = acquireReclaimGuard(reclaimGuardPath, {
+      ...options,
+      now: attemptNow,
+      hostname: currentHostname,
+      isPidAlive: checkPidAlive
+    });
+    if (!guard) {
+      sleepSync(RECLAIM_GUARD_RETRY_WAIT_MS);
+      continue;
+    }
+
     try {
-      const currentRaw = fs.readFileSync(lockPath, 'utf8');
-      if (currentRaw === inspected.raw) {
-        fs.unlinkSync(lockPath);
+      const reinspected = inspectStoryboardLock(lockPath, {
+        ...options,
+        now: attemptNow,
+        staleMs,
+        hostname: currentHostname,
+        isPidAlive: checkPidAlive
+      });
+      lastInspection = reinspected;
+
+      if (reinspected.exists && !reinspected.reclaimable) {
+        throw buildStoryboardLockedError(safeId, lockPath, reinspected);
       }
-    } catch (unlinkErr) {
-      if (!unlinkErr || unlinkErr.code !== 'ENOENT') {
-        throw unlinkErr;
+
+      if (reinspected.exists) {
+        try {
+          fs.unlinkSync(lockPath);
+        } catch (unlinkErr) {
+          if (!unlinkErr || unlinkErr.code !== 'ENOENT') {
+            throw unlinkErr;
+          }
+        }
       }
+
+      if (tryCreateLockFile(lockPath, payload)) {
+        return registerOwnedLock(payload);
+      }
+    } finally {
+      releaseOwnedFile(guard.guardPath, guard.token, guard.pid, guard.hostname);
     }
   }
 
@@ -828,27 +864,7 @@ function releaseStoryboardLock(handleOrEntry, options = {}) {
   }
 
   activeStoryboardLocks.delete(lockPath);
-  syncHeldLocksEnv();
-
-  let unlinked = false;
-  try {
-    const raw = fs.readFileSync(lockPath, 'utf8');
-    const disk = JSON.parse(raw);
-    if (
-      disk &&
-      disk.token === entry.token &&
-      disk.pid === entry.pid &&
-      disk.hostname === entry.hostname
-    ) {
-      fs.unlinkSync(lockPath);
-      unlinked = true;
-    }
-  } catch (err) {
-    if (err && err.code === 'ENOENT') {
-      return false;
-    }
-  }
-  return unlinked;
+  return releaseOwnedFile(lockPath, entry.token, entry.pid, entry.hostname);
 }
 
 function releaseAllStoryboardLocks() {
@@ -860,18 +876,6 @@ function releaseAllStoryboardLocks() {
     }
   }
   return count;
-}
-
-function getActiveStoryboardLocks() {
-  return Array.from(activeStoryboardLocks.values()).map(e => ({
-    storyboardId: e.storyboardId,
-    lockPath: e.lockPath,
-    pid: e.pid,
-    hostname: e.hostname,
-    refCount: e.refCount,
-    acquiredAt: e.acquiredAt,
-    expiresAt: e.expiresAt
-  }));
 }
 
 async function withStoryboardLock(storyboardId, fn, options = {}) {
@@ -887,7 +891,6 @@ module.exports = {
   DEFAULT_TIMEOUTS,
   DEFAULT_LOCK_STALE_MS,
   DEFAULT_LOCK_CORRUPT_GRACE_MS,
-  HELD_LOCKS_ENV_KEY,
   getTimeoutMs,
   getFfmpegTimeoutMs,
   getFfprobeTimeoutMs,
@@ -903,7 +906,6 @@ module.exports = {
   acquireStoryboardLock,
   releaseStoryboardLock,
   releaseAllStoryboardLocks,
-  getActiveStoryboardLocks,
   withStoryboardLock,
   runExecFileSync,
   runSpawnSync,

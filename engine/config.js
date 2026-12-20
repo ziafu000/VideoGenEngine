@@ -176,16 +176,6 @@ function parseCdpPort(raw, fallback) {
   return (n >= 1 && n <= 65535) ? n : NaN;
 }
 
-function normalizeCdpHost(host) {
-  const s = trimOrNull(host);
-  if (!s) return '127.0.0.1';
-  const lower = s.toLowerCase();
-  if (lower === 'localhost' || lower === '127.0.0.1' || lower === '::1' || lower === '[::1]') {
-    return '127.0.0.1';
-  }
-  return lower;
-}
-
 function normalizeCdpProfile(rawProfile) {
   const s = trimOrNull(rawProfile);
   if (!s) return null;
@@ -294,13 +284,6 @@ function getCdpPublishConfig(options = {}) {
     profile,
     userDataDir
   };
-}
-
-function getCdpContextConfig(context = 'render', options = {}) {
-  const norm = String(context || 'render').trim().toLowerCase();
-  if (norm === 'publish') return getCdpPublishConfig(options);
-  if (norm === 'render') return getCdpRenderConfig(options);
-  throw new Error(`Unsupported CDP context "${context}". Expected "render" or "publish".`);
 }
 
 const INITIAL_RENDER_CDP = getCdpRenderConfig();
@@ -729,12 +712,10 @@ module.exports = {
   _INITIAL_CDP_RENDER_URL: CDP_RENDER_URL,
   _INITIAL_CDP_PUBLISH_URL: CDP_PUBLISH_URL,
   parseCdpPort,
-  normalizeCdpHost,
   normalizeCdpPath,
   normalizeCdpProfile,
   getCdpRenderConfig,
   getCdpPublishConfig,
-  getCdpContextConfig,
   CHROME_DEVTOOLS_AXI_SESSION,
   toWinUploadPath,
   mntToWinDrivePath,

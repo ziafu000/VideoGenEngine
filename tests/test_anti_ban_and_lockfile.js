@@ -4,9 +4,9 @@
  * Covers:
  * - Render vs. Publish CDP config resolution & backward compatibility with CDP_PORT / CHROME_*
  * - Fail-closed isolation preflight in engine/cdp.js, engine/doctor.js, and YouTube/Facebook/TikTok uploaders
- * - Per-storyboard atomic lockfile (fs.openSync 'wx'), concurrent refusal, same-process & parent-child re-entrancy,
- *   dead-PID/EPERM/expired-TTL/corrupt-grace reclaim, concurrent reclaim race safety, ownership-safe release,
- *   SIGINT/SIGTERM/exit cleanup, and CLI wrapping for run/loop/render/voice/assemble
+ * - Per-storyboard atomic lockfile (fs.openSync 'wx'), concurrent refusal, same-process re-entrancy,
+ *   dead-PID/EPERM/expired-TTL/corrupt-grace reclaim, atomic reclaim guard, concurrent reclaim race safety,
+ *   ownership-safe release, SIGINT/SIGTERM/exit cleanup, and CLI wrapping for run/loop/render/voice/assemble
  * - .env.example placeholders and Zero-Leak parity in engine/doctor.js & .githooks/pre-commit (Node + POSIX awk)
  */
 
@@ -18,6 +18,7 @@ const path = require('path');
 const { spawn, spawnSync, execFileSync } = require('child_process');
 
 const config = require('../engine/config');
+const bridge = require('../engine/bridge');
 const cdp = require('../engine/cdp');
 const lifecycle = require('../engine/lifecycle');
 const doctor = require('../engine/doctor');
@@ -209,6 +210,44 @@ async function testCdpConfigResolution() {
   assert.strictEqual(badPortCheck.ok, false);
   assert.ok(badPortCheck.violations.some(v => v.code === 'CDP_INVALID_RENDER_PORT'));
 
+  // 1f. Bridge launch port resolution & options.env handling
+  assert.strictEqual(
+    bridge.resolveRenderLaunchPort({ env: { WIN_HOST: '127.0.0.1' } }),
+    9222,
+    'Default render port with non-9222 publish port must launch native Chrome on 9222'
+  );
+  assert.strictEqual(
+    bridge.resolveRenderLaunchPort({ env: { WIN_HOST: '127.0.0.1', CDP_RENDER_PORT: '9225' } }),
+    9225,
+    'Explicit CDP_RENDER_PORT must be used as launch port'
+  );
+  assert.strictEqual(
+    bridge.resolveRenderLaunchPort({ env: { WIN_HOST: '127.0.0.1', CDP_PORT: '9333' } }),
+    9333,
+    'Explicit legacy CDP_PORT must be used as launch port'
+  );
+  assert.strictEqual(
+    bridge.resolveRenderLaunchPort({ env: { WIN_HOST: '127.0.0.1', CDP_PUBLISH_PORT: '9222' } }),
+    9223,
+    'When CDP_PUBLISH_PORT=9222, render launch port must stay on 9223 instead of colliding with publish'
+  );
+
+  const probedBridgeUrls = [];
+  const runningExplicit = await bridge.isBridgeRunning({
+    context: 'render',
+    env: { WIN_HOST: '127.0.0.1', CDP_RENDER_PORT: '9455' },
+    fetchFn: async (url) => {
+      probedBridgeUrls.push(String(url));
+      return { ok: false, status: 500 };
+    }
+  });
+  assert.strictEqual(runningExplicit, false);
+  assert.deepStrictEqual(
+    probedBridgeUrls,
+    ['http://127.0.0.1:9455/json/version'],
+    'isBridgeRunning must respect explicit CDP_RENDER_PORT from options.env without probing 9222'
+  );
+
   console.log('  [PASS] CDP render/publish config resolution and normalization verified.\n');
 }
 
@@ -254,6 +293,70 @@ async function testCdpIsolationPreflightAndUploaders() {
     assert.match(res.message, /CDP_RENDER_PORT/);
     assert.match(res.message, /CDP_PUBLISH_PORT/);
   }
+
+  // 2b-ii. Static port collision MUST still fail closed even if runtime CDP_RENDER_URL was mutated to 9222
+  const prevRenderUrl = config.CDP_RENDER_URL;
+  const prevCdpUrl = config.CDP_URL;
+  const prevPublishPortEnv = process.env.CDP_PUBLISH_PORT;
+  const prevRenderPortEnv = process.env.CDP_RENDER_PORT;
+  const prevLegacyPortEnv = process.env.CDP_PORT;
+  try {
+    delete process.env.CDP_RENDER_PORT;
+    delete process.env.CDP_PORT;
+    process.env.CDP_PUBLISH_PORT = '9223';
+    config.CDP_RENDER_URL = 'http://127.0.0.1:9222';
+    config.CDP_URL = 'http://127.0.0.1:9222';
+    const staticCollision = cdp.validateCdpIsolationConfig();
+    assert.strictEqual(staticCollision.ok, false, 'Static 9223 collision must fail closed despite runtime 9222 fallback');
+    assert.ok(staticCollision.violations.some(v => v.code === 'CDP_SHARED_PORT'));
+  } finally {
+    config.CDP_RENDER_URL = prevRenderUrl;
+    config.CDP_URL = prevCdpUrl;
+    if (prevPublishPortEnv === undefined) delete process.env.CDP_PUBLISH_PORT;
+    else process.env.CDP_PUBLISH_PORT = prevPublishPortEnv;
+    if (prevRenderPortEnv === undefined) delete process.env.CDP_RENDER_PORT;
+    else process.env.CDP_RENDER_PORT = prevRenderPortEnv;
+    if (prevLegacyPortEnv === undefined) delete process.env.CDP_PORT;
+    else process.env.CDP_PORT = prevLegacyPortEnv;
+  }
+
+  // 2b-iii. Native 127.0.0.1:9222 fallback probe catches publish routes when default 9223 is unreachable
+  const fallbackProbed = [];
+  const native9222Fail = await cdp.verifyCdpIsolation({
+    env: { WIN_HOST: '127.0.0.1' },
+    fetchFn: async (url) => {
+      const u = String(url);
+      fallbackProbed.push(u);
+      if (u.startsWith('http://127.0.0.1:9223/')) {
+        throw new Error('ECONNREFUSED');
+      }
+      if (u === 'http://127.0.0.1:9222/json/list') {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => [
+            { id: 'n1', type: 'page', url: 'https://studio.youtube.com/channel/UC_NATIVE_9222', title: 'YouTube Studio' }
+          ]
+        };
+      }
+      throw new Error(`Unexpected URL: ${u}`);
+    }
+  });
+  assert.strictEqual(native9222Fail.ok, false, 'Native 9222 fallback hosting YouTube Studio must fail closed');
+  assert.ok(native9222Fail.violations.some(v => v.code === 'CDP_RENDER_HOSTS_PUBLISH_ROUTES'));
+  assert.deepStrictEqual(fallbackProbed, ['http://127.0.0.1:9223/json/list', 'http://127.0.0.1:9222/json/list']);
+
+  // When CDP_PUBLISH_PORT=9222, 9222 is the publish port and must NOT be probed as render fallback
+  const publish9222Probed = [];
+  const publish9222Pass = await cdp.verifyCdpIsolation({
+    env: { WIN_HOST: '127.0.0.1', CDP_PUBLISH_PORT: '9222' },
+    fetchFn: async (url) => {
+      publish9222Probed.push(String(url));
+      throw new Error('ECONNREFUSED');
+    }
+  });
+  assert.strictEqual(publish9222Pass.ok, true);
+  assert.deepStrictEqual(publish9222Probed, ['http://127.0.0.1:9223/json/list']);
 
   // 2c. Shared userDataDir (including WSL vs Windows and symlink alias) -> FAIL CLOSED
   const realDir = path.join(tmpRoot, 'real-user-data');
@@ -521,37 +624,22 @@ async function testStoryboardAtomicLockfile() {
   }, { lockDir });
   assert.strictEqual(fs.existsSync(outerPath), false, 'Outer release must unlink lockfile');
 
-  // 3c. Parent-to-child-stage re-entrancy vs. independent concurrent process refusal
+  // 3c. Independent concurrent process refusal
   const lifecyclePath = path.resolve(__dirname, '..', 'engine', 'lifecycle.js');
-  await lifecycle.withStoryboardLock('ep_parent_child', async (parentHandle) => {
-    // Child spawned by parent inherits VIDEOGEN_HELD_LOCKS -> re-entrant, does NOT delete parent lock
-    const childOk = spawnSync(process.execPath, ['-e', `
-      const lifecycle = require(${JSON.stringify(lifecyclePath)});
-      const h = lifecycle.acquireStoryboardLock('ep_parent_child', { lockDir: ${JSON.stringify(lockDir)} });
-      if (!h.reentrant || !h.inherited || h.owned) process.exit(42);
-      h.release();
-      console.log('CHILD_REENTRANT_OK');
-    `], { env: { ...process.env }, encoding: 'utf8' });
-    assert.strictEqual(childOk.status, 0, `Inherited child stage must succeed: ${childOk.stderr}`);
-    assert.ok(childOk.stdout.includes('CHILD_REENTRANT_OK'));
-    assert.strictEqual(fs.existsSync(parentHandle.lockPath), true, 'Child exit must NEVER delete parent lockfile');
-
-    // Independent concurrent process (without VIDEOGEN_HELD_LOCKS) -> FAILS CLOSED
-    const indepEnv = { ...process.env };
-    delete indepEnv[lifecycle.HELD_LOCKS_ENV_KEY];
+  await lifecycle.withStoryboardLock('ep_concurrent_refusal', async (parentHandle) => {
     const indepFail = spawnSync(process.execPath, ['-e', `
       const lifecycle = require(${JSON.stringify(lifecyclePath)});
       try {
-        lifecycle.acquireStoryboardLock('ep_parent_child', { lockDir: ${JSON.stringify(lockDir)} });
+        lifecycle.acquireStoryboardLock('ep_concurrent_refusal', { lockDir: ${JSON.stringify(lockDir)} });
         process.exit(0);
       } catch (err) {
         console.error(err.code + ':' + err.message);
         process.exit(7);
       }
-    `], { env: indepEnv, encoding: 'utf8' });
+    `], { env: { ...process.env }, encoding: 'utf8' });
     assert.strictEqual(indepFail.status, 7, 'Independent concurrent process must fail closed');
     assert.ok(indepFail.stderr.includes('STORYBOARD_LOCKED'));
-    assert.ok(indepFail.stderr.includes('ep_parent_child'));
+    assert.ok(indepFail.stderr.includes('ep_concurrent_refusal'));
     assert.ok(indepFail.stderr.includes(String(process.pid)));
     assert.ok(indepFail.stderr.includes(os.hostname()));
     assert.ok(indepFail.stderr.includes(parentHandle.lockPath));
@@ -708,7 +796,6 @@ async function testStoryboardAtomicLockfile() {
     }
   `;
   const cleanEnv = { ...process.env };
-  delete cleanEnv[lifecycle.HELD_LOCKS_ENV_KEY];
   const racers = Array.from({ length: 5 }, () => new Promise((resolve, reject) => {
     const p = spawn(process.execPath, ['-e', raceScript], { env: cleanEnv, stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '';
@@ -727,6 +814,30 @@ async function testStoryboardAtomicLockfile() {
   assert.strictEqual(winners.length, 1, `Exactly 1 concurrent reclaimer must win, got ${winners.length}`);
   assert.strictEqual(blocked.length, 4, `Other 4 concurrent reclaimers must be blocked, got ${blocked.length}`);
   assert.strictEqual(fs.existsSync(raceLockPath), false, 'Winner must clean up lockfile on release');
+  assert.strictEqual(fs.existsSync(`${raceLockPath}.reclaim`), false, 'Reclaim guard must be cleaned up after race');
+
+  // 3h-ii. Stale auxiliary reclaim guard (dead PID) is recovered and cleaned up cleanly
+  const guardLockPath = lifecycle.getStoryboardLockPath('ep_stale_guard', { lockDir }).lockPath;
+  const staleGuardPath = `${guardLockPath}.reclaim`;
+  fs.writeFileSync(guardLockPath, JSON.stringify({
+    pid: deadPid,
+    hostname: os.hostname(),
+    storyboardId: 'ep_stale_guard',
+    token: 'stale-lock-token',
+    acquiredAt: new Date(Date.now() - 60000).toISOString(),
+    expiresAt: new Date(Date.now() - 1000).toISOString()
+  }), 'utf8');
+  fs.writeFileSync(staleGuardPath, JSON.stringify({
+    pid: deadPid,
+    hostname: os.hostname(),
+    token: 'stale-guard-token',
+    acquiredAt: new Date(Date.now() - 60000).toISOString(),
+    expiresAt: new Date(Date.now() - 1000).toISOString()
+  }), 'utf8');
+  const recoveredHandle = lifecycle.acquireStoryboardLock('ep_stale_guard', { lockDir });
+  assert.strictEqual(recoveredHandle.pid, process.pid);
+  assert.strictEqual(fs.existsSync(staleGuardPath), false, 'Reclaim guard must be removed in finally');
+  recoveredHandle.release();
 
   // 3i. Signal cleanup (SIGINT / SIGTERM) and normal process exit cleanup
   for (const [sig, expectedCode] of [['SIGINT', 130], ['SIGTERM', 143]]) {
@@ -770,7 +881,6 @@ async function testCliAndLoopLockWrapping() {
   const { child, info } = await spawnHoldLockChild(sbId, defaultLockDir);
   const videogenBin = path.join(config.PROJECT_DIR, 'videogen');
   const cleanEnv = { ...process.env };
-  delete cleanEnv[lifecycle.HELD_LOCKS_ENV_KEY];
 
   try {
     const cliCases = [
@@ -819,9 +929,17 @@ async function testCliAndLoopLockWrapping() {
 function testEnvExampleAndZeroLeakChecks() {
   console.log('Test 5: .env.example placeholders & Zero-Leak checks in doctor.js and .githooks/pre-commit...');
 
-  // 5a. Verify all new env keys are documented as neutral placeholders in .env.example
+  // 5a. Parse .env.example via config.parseEnvLine and validate semantic isolation & lock TTL
   const envExamplePath = path.join(config.PROJECT_DIR, '.env.example');
   const envExampleText = fs.readFileSync(envExamplePath, 'utf8');
+  const parsedExampleEnv = {};
+  for (const rawLine of envExampleText.split(/\r?\n/)) {
+    const uncommented = rawLine.replace(/^\s*#\s?/, '');
+    const parsed = config.parseEnvLine(uncommented);
+    if (parsed && parsed.key) {
+      parsedExampleEnv[parsed.key] = parsed.value;
+    }
+  }
   const requiredKeys = [
     'CDP_RENDER_PORT',
     'CDP_RENDER_PROFILE',
@@ -833,10 +951,20 @@ function testEnvExampleAndZeroLeakChecks() {
   ];
   for (const key of requiredKeys) {
     assert.ok(
-      new RegExp(`^#?\\s*${key}=`, 'm').test(envExampleText),
-      `.env.example must contain placeholder entry for ${key}`
+      Object.prototype.hasOwnProperty.call(parsedExampleEnv, key) && parsedExampleEnv[key].length > 0,
+      `.env.example must define parseable key ${key}`
     );
   }
+  const exampleRender = config.getCdpRenderConfig({ env: parsedExampleEnv });
+  const examplePublish = config.getCdpPublishConfig({ env: parsedExampleEnv });
+  assert.strictEqual(exampleRender.portSource, 'CDP_RENDER_PORT');
+  assert.strictEqual(examplePublish.portSource, 'CDP_PUBLISH_PORT');
+  assert.notStrictEqual(exampleRender.port, examplePublish.port);
+  const exampleIso = cdp.validateCdpIsolationConfig({ env: parsedExampleEnv });
+  assert.strictEqual(exampleIso.ok, true, `.env.example CDP config must pass validateCdpIsolationConfig: ${JSON.stringify(exampleIso.violations)}`);
+  const exampleLockStaleMs = lifecycle.getLockStaleMs({ env: parsedExampleEnv });
+  assert.ok(Number.isInteger(exampleLockStaleMs) && exampleLockStaleMs > 0);
+  assert.strictEqual(String(exampleLockStaleMs), parsedExampleEnv.VIDEOGEN_LOCK_STALE_MS);
 
   // 5b. No false positives on .env.example or generic profile/path defaults
   const genericEnvDir = path.join(tmpRoot, 'generic-env-repo');
@@ -865,9 +993,11 @@ function testEnvExampleAndZeroLeakChecks() {
   fs.mkdirSync(leakRepo, { recursive: true });
   const privateProfile = 'ZetaVaultStudioProfile99';
   const privateUserData = '/srv/vault-storage/chrome-publish-secret-77';
+  const privateAnchoredUserData = '/srv/my-private-studio/chrome-publish-user-data';
   fs.writeFileSync(path.join(leakRepo, '.env'), [
     `CDP_RENDER_PROFILE=${privateProfile}`,
     `CDP_PUBLISH_USER_DATA_DIR=${privateUserData}`,
+    `CHROME_USER_DATA_DIR=${privateAnchoredUserData}`,
     'CDP_PUBLISH_PROFILE=Default',
     'CDP_RENDER_USER_DATA_DIR=/path/to/chrome-render-user-data'
   ].join('\n'), 'utf8');
@@ -882,6 +1012,11 @@ function testEnvExampleAndZeroLeakChecks() {
     leakPatterns.some(lp => lp.regex.test(`dir=${privateUserData}`)),
     true,
     'doctor.buildLeakPatterns must detect private CDP_PUBLISH_USER_DATA_DIR token'
+  );
+  assert.strictEqual(
+    leakPatterns.some(lp => lp.regex.test(`dir=${privateAnchoredUserData}`)),
+    true,
+    'doctor.buildLeakPatterns must detect private non-home userDataDir ending in chrome-publish-user-data'
   );
   assert.strictEqual(
     leakPatterns.some(lp => lp.regex.test('Default /path/to/chrome-render-user-data')),
@@ -928,6 +1063,19 @@ function testEnvExampleAndZeroLeakChecks() {
     encoding: 'utf8'
   });
   assert.notStrictEqual(awkBlocked.status, 0, `Pre-commit (POSIX awk fallback) must block leaked private CDP userDataDir (PATH=${posixPath})`);
+
+  // Stage leaked private CDP userDataDir ending in chrome-publish-user-data -> blocked in both Node and POSIX awk modes
+  fs.writeFileSync(leakFile, `dir=${privateAnchoredUserData}\n`, 'utf8');
+  execFileSync('git', ['add', 'leaked.txt'], { cwd: leakRepo });
+  const nodeAnchoredBlocked = spawnSync('sh', [hookPath], { cwd: leakRepo, encoding: 'utf8' });
+  assert.notStrictEqual(nodeAnchoredBlocked.status, 0, 'Pre-commit (Node mode) must block private non-home chrome-publish-user-data path');
+
+  const awkAnchoredBlocked = spawnSync('sh', [hookPath], {
+    cwd: leakRepo,
+    env: { ...process.env, PATH: noNodeBin },
+    encoding: 'utf8'
+  });
+  assert.notStrictEqual(awkAnchoredBlocked.status, 0, 'Pre-commit (POSIX awk fallback) must block private non-home chrome-publish-user-data path');
 
   // Ensure POSIX awk fallback also allows clean placeholders without false positives
   fs.writeFileSync(leakFile, 'CDP_RENDER_PROFILE=RenderProfile\nCDP_PUBLISH_USER_DATA_DIR=/path/to/chrome-publish-user-data\n', 'utf8');

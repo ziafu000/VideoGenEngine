@@ -14,6 +14,7 @@ const { execFileSync, spawnSync } = require('child_process');
 
 const config = require('../engine/config');
 const bridge = require('../engine/bridge');
+const cdp = require('../engine/cdp');
 const flow = require('../engine/flow');
 const tts = require('../engine/tts');
 const compositor = require('../engine/compositor');
@@ -497,12 +498,18 @@ function createSyntheticAudio(outPath, freq = 440, duration = 1.0) {
       assert.strictEqual(bridgeCalls.length, 1);
       assert.deepStrictEqual(bridgeCalls[0], { tabs: ['flow'] }, 'google-flow + local TTS must request ONLY ["flow"] tab');
 
-      // 4e. Selective bridge tabs: gateway render + local f5-tts + upload -> tabs: []
+      // 4e. Upload-only headless run (gateway render + local f5-tts + upload) verifies publish isolation without invoking render bridge
       const origYt = youtube.uploadVideo;
       const origFb = facebook.uploadReel;
+      const origAssertIsolation = cdp.assertCdpPublishIsolation;
+      let isolationChecks = 0;
       try {
         youtube.uploadVideo = async () => ({ ok: true });
         facebook.uploadReel = async () => ({ confirmed: true });
+        cdp.assertCdpPublishIsolation = async () => {
+          isolationChecks++;
+          return { ok: true };
+        };
         bridgeCalls = [];
         await pipelineLoop.runPipelineForStoryboard(videoSb, {
           skipBridge: false,
@@ -510,11 +517,12 @@ function createSyntheticAudio(outPath, freq = 440, duration = 1.0) {
           targetPlatform: 'youtube',
           resolution: '720p'
         });
-        assert.strictEqual(bridgeCalls.length, 1);
-        assert.deepStrictEqual(bridgeCalls[0], { tabs: [] }, 'Upload-only browser requirement must pass tabs: []');
+        assert.strictEqual(bridgeCalls.length, 0, 'Upload-only run must NOT invoke render bridge.ensureBridge');
+        assert.strictEqual(isolationChecks, 1, 'Upload-only run must verify publish CDP isolation before pipeline steps');
       } finally {
         youtube.uploadVideo = origYt;
         facebook.uploadReel = origFb;
+        cdp.assertCdpPublishIsolation = origAssertIsolation;
       }
 
       // =========================================================================
@@ -652,8 +660,10 @@ function createSyntheticAudio(outPath, freq = 440, duration = 1.0) {
       const origFbUp = facebook.uploadReel;
       const origTtUp = tiktok.uploadSingleShortToTikTok;
       const origCompVid = compositor.compositeVideo;
+      const origAssertIsoTt = cdp.assertCdpPublishIsolation;
 
       try {
+        cdp.assertCdpPublishIsolation = async () => ({ ok: true });
         youtube.uploadVideo = async () => ({ videoId: 'mock_yt_id' });
         facebook.uploadReel = async () => ({ success: true, confirmed: true });
         tiktok.uploadSingleShortToTikTok = async () => {
@@ -702,6 +712,7 @@ function createSyntheticAudio(outPath, freq = 440, duration = 1.0) {
         assert.strictEqual(reportPassAll.uploads.tiktok.success, true);
         assert.strictEqual(reportPassAll.publicationSuccess, true, 'targetPlatform="all" must succeed when YT, FB, and TikTok all succeed');
       } finally {
+        cdp.assertCdpPublishIsolation = origAssertIsoTt;
         youtube.uploadVideo = origYtUp;
         facebook.uploadReel = origFbUp;
         tiktok.uploadSingleShortToTikTok = origTtUp;

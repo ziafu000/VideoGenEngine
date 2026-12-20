@@ -1063,7 +1063,10 @@ async function main() {
         const voiceNeedsBridge = !effectiveSkipVoice && tts.ttsProviderRequiresBridge(loadedSb);
 
         const runReport = await lifecycle.withStoryboardLock(lockId, async () => {
-          if (renderNeedsBridge || voiceNeedsBridge || !noUpload) {
+          if (!noUpload) {
+            await cdp.assertCdpPublishIsolation();
+          }
+          if (renderNeedsBridge || voiceNeedsBridge) {
             const requiredTabs = new Set();
             if (renderNeedsBridge) {
               for (const tab of providers.getRequiredBridgeTabs(loadedSb, renderBridgeOpts)) {
@@ -1161,7 +1164,10 @@ async function main() {
             }
           }
 
-          if (renderNeedsBridge || voiceNeedsBridge || !noUpload) {
+          if (!noUpload) {
+            await cdp.assertCdpPublishIsolation();
+          }
+          if (renderNeedsBridge || voiceNeedsBridge) {
             await bridge.ensureBridge({ tabs: Array.from(requiredTabs) });
           }
           skipBridgeForLoop = true;

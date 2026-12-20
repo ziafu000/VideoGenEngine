@@ -19,6 +19,7 @@ const config = require('./config');
 const lifecycle = require('./lifecycle');
 const { assertValidStoryboard } = require('./storyboard_validator');
 const bridge = require('./bridge');
+const cdp = require('./cdp');
 const providers = require('./providers');
 const tts = require('./tts');
 const compositor = require('./compositor');
@@ -210,9 +211,12 @@ async function runPipelineForStoryboard(sbPath, options = {}) {
   };
   const renderNeedsBridge = !skipRender && providers.storyboardRequiresBridge(sb, renderBridgeOpts);
   const voiceNeedsBridge = !effectiveSkipVoice && tts.ttsProviderRequiresBridge(sb);
-  const uploadNeedsBridge = !noUpload;
 
-  if (!skipBridge && (renderNeedsBridge || voiceNeedsBridge || uploadNeedsBridge)) {
+  if (!noUpload) {
+    await cdp.assertCdpPublishIsolation();
+  }
+
+  if (!skipBridge && (renderNeedsBridge || voiceNeedsBridge)) {
     const requiredTabs = new Set();
     if (renderNeedsBridge) {
       for (const tab of providers.getRequiredBridgeTabs(sb, renderBridgeOpts)) {

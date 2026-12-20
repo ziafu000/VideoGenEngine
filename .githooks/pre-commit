@@ -21,7 +21,7 @@ if [ -f "$REPO_ROOT/.env" ]; then
       const tokens = new Set();
       const isPlaceholder = (t) => /^YOUR_[A-Z0-9_]+$/i.test(t) || /^your[-_]/i.test(t) || /^(?:example|sample|placeholder)$/i.test(t);
       const isGenericCdpProfile = (t) => /^(?:default|guest|system|profile(?:\s+\d+)?|person(?:\s+\d+)?|render|publish|render[-_ ]?profile|publish[-_ ]?profile|automation(?:[-_ ]?profile)?|your[_a-z0-9-]*|example.*|sample.*|placeholder.*|test.*|demo.*)$/i.test(t);
-      const isGenericCdpPath = (t) => t.length < 6 || /^\/path\/to\//i.test(t) || /^(?:\$env:LOCALAPPDATA|%LOCALAPPDATA%)[\\/]+Google[\\/]+Chrome[\\/]+(?:DailyData|User Data)$/i.test(t) || /(?:chrome-(?:render|publish)-user-data|YOUR_[A-Z0-9_]+|example|sample|placeholder)/i.test(t);
+      const isGenericCdpPath = (t) => t.length < 6 || /^\/path\/to\//i.test(t) || /^(?:\$env:LOCALAPPDATA|%LOCALAPPDATA%)[\\/]+Google[\\/]+Chrome[\\/]+(?:DailyData|User Data)$/i.test(t) || /^(?:chrome-(?:render|publish)-user-data|YOUR_[A-Z0-9_]+|example|sample|placeholder)$/i.test(t);
       const parseEnvLine = (rawLine) => {
         if (typeof rawLine !== "string") return null;
         let line = rawLine.replace(/\r$/, "").trim();
@@ -185,7 +185,7 @@ if [ -f "$REPO_ROOT/.env" ]; then
             }
           } else if (key == "CDP_RENDER_USER_DATA_DIR" || key == "CDP_PUBLISH_USER_DATA_DIR" || key == "CHROME_USER_DATA_DIR") {
             lval = tolower(val)
-            if (length(val) >= 6 && lval !~ /^\/path\/to\// && lval !~ /^(\$env:localappdata|%localappdata%)[\\\/]+google[\\\/]+chrome[\\\/]+(dailydata|user data)$/ && lval !~ /(chrome-(render|publish)-user-data|your_[a-z0-9_]+|example|sample|placeholder)/) {
+            if (length(val) >= 6 && lval !~ /^\/path\/to\// && lval !~ /^(\$env:localappdata|%localappdata%)[\\\/]+google[\\\/]+chrome[\\\/]+(dailydata|user data)$/ && lval !~ /^(chrome-(render|publish)-user-data|your_[a-z0-9_]+|example|sample|placeholder)$/) {
               print val
             }
           } else if (key == "YOUTUBE_CHANNELS_JSON") {

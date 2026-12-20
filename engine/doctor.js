@@ -79,11 +79,11 @@ async function runDoctor() {
     const res = await fetch(`${activeRenderUrl}/json/version`, { signal: AbortSignal.timeout(2000) });
     if (res.ok) {
       const data = await res.json();
-      renderOnline = true;
       console.log(`  [✓] CDP Render Bridge (${activeRenderUrl}): ONLINE (${data.Browser || 'Chrome'})`);
 
       // 6. Check Active Tabs on Render Endpoint
       renderPages = await listPages({ context: 'render', cdpUrl: activeRenderUrl });
+      renderOnline = Array.isArray(renderPages);
       const pageUrls = renderPages.filter(p => p.type === 'page').map(p => p.url);
 
       const hasFlow = pageUrls.some(u => u.includes('flow.google.com'));
@@ -95,6 +95,8 @@ async function runDoctor() {
       console.log(`  [!] CDP Render Bridge (${activeRenderUrl}): HTTP status ${res.status}`);
     }
   } catch {
+    renderOnline = false;
+    renderPages = [];
     console.log(`  [!] CDP Render Bridge (${renderUrl}): OFFLINE (bridge not running or Chrome closed; optional for headless workflows)`);
     console.log(`      └─ Hint: Run './videogen bridge' when using optional CDP adapters`);
   }
@@ -271,7 +273,7 @@ function buildLeakPatterns(projectDir = config.PROJECT_DIR) {
     tok.length < 6 ||
     /^\/path\/to\//i.test(tok) ||
     /^(?:\$env:LOCALAPPDATA|%LOCALAPPDATA%)[\\/]+Google[\\/]+Chrome[\\/]+(?:DailyData|User Data)$/i.test(tok) ||
-    /(?:chrome-(?:render|publish)-user-data|YOUR_[A-Z0-9_]+|example|sample|placeholder)/i.test(tok)
+    /^(?:chrome-(?:render|publish)-user-data|YOUR_[A-Z0-9_]+|example|sample|placeholder)$/i.test(tok)
   );
   const stripOuterQuotes = (raw) => {
     const t = String(raw || '').trim();

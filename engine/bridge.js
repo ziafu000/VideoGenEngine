@@ -6,26 +6,36 @@ const config = require('./config');
 const lifecycle = require('./lifecycle');
 const { sleep, listPages, resolveCdpUrl, verifyCdpIsolation } = require('./cdp');
 
+function resolveRenderLaunchPort(options = {}) {
+  const renderCfg = config.getCdpRenderConfig(options);
+  const publishCfg = config.getCdpPublishConfig(options);
+  if (renderCfg.portSource === 'default' && publishCfg.port !== 9222) {
+    return 9222;
+  }
+  return Number.isInteger(renderCfg.port) ? renderCfg.port : config.DEFAULT_CDP_RENDER_PORT;
+}
+
 async function isBridgeRunning(options = {}) {
   const context = (options && options.context) ? String(options.context).trim().toLowerCase() : 'render';
+  const fetchFn = typeof options.fetchFn === 'function' ? options.fetchFn : fetch;
   if (context === 'publish') {
     const publishUrl = resolveCdpUrl({ context: 'publish', ...options });
     try {
-      const res = await fetch(`${publishUrl}/json/version`, { signal: AbortSignal.timeout(2000) });
+      const res = await fetchFn(`${publishUrl}/json/version`, { signal: AbortSignal.timeout(2000) });
       return Boolean(res.ok);
     } catch {
       return false;
     }
   }
 
+  const renderCfg = config.getCdpRenderConfig(options);
   const renderUrl = resolveCdpUrl({ context: 'render', ...options });
   const publishCfg = config.getCdpPublishConfig(options);
   const candidateUrls = [renderUrl];
-  const hasExplicitPort = Boolean(
-    (process.env.CDP_RENDER_PORT && String(process.env.CDP_RENDER_PORT).trim()) ||
-    (process.env.CDP_PORT && String(process.env.CDP_PORT).trim())
-  );
-  if (!hasExplicitPort && (process.platform === 'win32' || process.platform === 'darwin' || config.WIN_HOST === '127.0.0.1')) {
+  const hasExplicitPort = renderCfg.portSource !== 'default';
+  const hostLower = String(renderCfg.host || '').trim().toLowerCase();
+  const isLocalHost = hostLower === '127.0.0.1' || hostLower === 'localhost' || hostLower === '::1' || hostLower === '[::1]';
+  if (!hasExplicitPort && (process.platform === 'win32' || process.platform === 'darwin' || isLocalHost)) {
     for (const port of [9222, 9223]) {
       if (port === publishCfg.port) continue;
       const localUrl = `http://127.0.0.1:${port}`;
@@ -37,9 +47,9 @@ async function isBridgeRunning(options = {}) {
 
   for (const url of candidateUrls) {
     try {
-      const res = await fetch(`${url}/json/version`, { signal: AbortSignal.timeout(2000) });
+      const res = await fetchFn(`${url}/json/version`, { signal: AbortSignal.timeout(2000) });
       if (res.ok) {
-        if (config.CDP_URL !== url) {
+        if (!options.env && config.CDP_URL !== url) {
           config.CDP_URL = url;
           config.CDP_RENDER_URL = url;
           try {
@@ -100,25 +110,26 @@ async function ensureBridge(options = {}) {
     : ['flow', 'elevenlabs'];
 
   console.log(`[-] [1/3] Kiểm tra kết nối tới CDP bridge (${config.CDP_URL})...`);
-  const running = await isBridgeRunning();
+  const running = await isBridgeRunning(options);
   if (running) {
     console.log(`    [✓] CDP bridge đã sẵn sàng tại ${config.CDP_URL}`);
   } else {
     const { winUser } = syncHardenedProxyScript();
     console.log('    [-] CDP bridge chưa chạy, đang tự động khởi động Chrome...');
 
-    const renderCfg = config.getCdpRenderConfig();
+    const renderCfg = config.getCdpRenderConfig(options);
+    const launchPort = resolveRenderLaunchPort(options);
     const safeQuote = (val) => String(val || '').replace(/["'`$;|&<>]/g, '');
     const chromeUserData = safeQuote(renderCfg.userDataDir);
     const chromeProfile = safeQuote(renderCfg.profile);
-    const chromeFlags = ['--remote-debugging-port=9222', '--remote-debugging-address=127.0.0.1'];
+    const chromeFlags = [`--remote-debugging-port=${launchPort}`, '--remote-debugging-address=127.0.0.1'];
     if (chromeUserData) chromeFlags.push(`--user-data-dir="${chromeUserData}"`);
     if (chromeProfile) chromeFlags.push(`--profile-directory="${chromeProfile}"`);
 
     if (process.platform === 'darwin') {
       const macChrome = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
       const defaultMacDataDir = chromeUserData || path.join(os.homedir(), 'Library', 'Application Support', 'Google', 'Chrome', 'AutomationProfile');
-      const macFlags = ['--remote-debugging-port=9222', '--remote-debugging-address=127.0.0.1', `--user-data-dir=${defaultMacDataDir}`];
+      const macFlags = [`--remote-debugging-port=${launchPort}`, '--remote-debugging-address=127.0.0.1', `--user-data-dir=${defaultMacDataDir}`];
       if (chromeProfile) macFlags.push(`--profile-directory=${chromeProfile}`);
       try {
         if (fs.existsSync(macChrome)) {
@@ -135,7 +146,7 @@ async function ensureBridge(options = {}) {
       }
     } else if (process.platform === 'linux' && !fs.existsSync('/mnt/c/Windows') && !process.env.WSL_DISTRO_NAME) {
       const defaultLinuxDataDir = chromeUserData || path.join(os.homedir(), '.config', 'google-chrome-automation');
-      const linuxFlags = ['--remote-debugging-port=9222', '--remote-debugging-address=127.0.0.1', `--user-data-dir=${defaultLinuxDataDir}`];
+      const linuxFlags = [`--remote-debugging-port=${launchPort}`, '--remote-debugging-address=127.0.0.1', `--user-data-dir=${defaultLinuxDataDir}`];
       if (chromeProfile) linuxFlags.push(`--profile-directory=${chromeProfile}`);
       for (const bin of ['google-chrome', 'google-chrome-stable', 'chromium-browser', 'chromium']) {
         try {
@@ -148,14 +159,14 @@ async function ensureBridge(options = {}) {
     } else {
       const psChromeArgList = chromeFlags.map(f => `'${f}'`).join(', ');
       const psCmd = `
-      $listening = Get-NetTCPConnection -LocalPort 9222 -State Listen -ErrorAction SilentlyContinue
+      $listening = Get-NetTCPConnection -LocalPort ${launchPort} -State Listen -ErrorAction SilentlyContinue
       if (-not $listening) {
           $chromeLnk = if ($env:CHROME_SHORTCUT_PATH -and (Test-Path $env:CHROME_SHORTCUT_PATH)) { $env:CHROME_SHORTCUT_PATH } else { (Get-ChildItem -Path "C:\\Users\\${winUser}\\Desktop\\*Chrome*.lnk" -ErrorAction SilentlyContinue | Select-Object -First 1).FullName }
           if ($chromeLnk -and (Test-Path $chromeLnk)) {
               $sh = New-Object -ComObject WScript.Shell
               $target = $sh.CreateShortcut($chromeLnk)
               $lnkArgs = $target.Arguments
-              if ($lnkArgs -notmatch '--remote-debugging-port=') { $lnkArgs += ' --remote-debugging-port=9222' }
+              if ($lnkArgs -notmatch '--remote-debugging-port=') { $lnkArgs += ' --remote-debugging-port=${launchPort}' }
               if ($lnkArgs -notmatch '--remote-debugging-address=') { $lnkArgs += ' --remote-debugging-address=127.0.0.1' }
               Start-Process $target.TargetPath -ArgumentList $lnkArgs.Trim()
           } else {
@@ -207,7 +218,7 @@ async function ensureBridge(options = {}) {
     let connected = false;
     for (let i = 0; i < 15; i++) {
       await sleep(1000);
-      if (await isBridgeRunning()) {
+      if (await isBridgeRunning(options)) {
         connected = true;
         break;
       }
@@ -282,6 +293,7 @@ async function status() {
 }
 
 module.exports = {
+  resolveRenderLaunchPort,
   isBridgeRunning,
   ensureBridge,
   status
