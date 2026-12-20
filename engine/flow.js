@@ -2053,6 +2053,8 @@ async function openFlowProject(projectUrl, options = {}) {
         if (ready) break;
       }
       await sleep(1000);
+    } else {
+      await inspectFlowPageForCircuitBreaker(cdp, breaker, options);
     }
     return true;
   } finally {
@@ -2308,12 +2310,15 @@ async function createCharacterAssets(sb, options = {}) {
     breaker.assertOpen();
     if (flowProjectUrl) {
       await openFlowProject(flowProjectUrl, { ...options, cdp, circuitBreaker: breaker });
+    } else {
+      await inspectFlowPageForCircuitBreaker(cdp, breaker, options);
     }
     await disableNewAgentExperience(cdp);
 
     const currentUrl = await cdp.evaluate('location.href').catch(() => '');
     const charRouteUrl = buildCharacterRouteUrl(flowProjectUrl, currentUrl);
     if (!charRouteUrl) {
+      await inspectFlowPageForCircuitBreaker(cdp, breaker, options);
       throw new Error('Không xác định được URL dự án Google Flow (cần mở một dự án hoặc đặt flow_project_url).');
     }
 
@@ -2643,7 +2648,8 @@ async function ensureAgentModeOff(cdp) {
  * `button.projects-grid-new-project-button` (or bilingual fallback) when on the home page.
  * New projects may open in the full-screen agent UI, which is switched back to the manual editor.
  */
-async function ensureFlowProjectEditorReady(cdp, { pollTimeoutMs = 10000, pollIntervalMs = 500 } = {}) {
+async function ensureFlowProjectEditorReady(cdp, options = {}) {
+  const { pollTimeoutMs = 10000, pollIntervalMs = 500 } = options;
   await disableNewAgentExperience(cdp);
   const triggerState = await cdp.evaluate(`(() => {
     ${FIND_VISIBLE_SETTINGS_TRIGGER_FN}
@@ -2657,23 +2663,38 @@ async function ensureFlowProjectEditorReady(cdp, { pollTimeoutMs = 10000, pollIn
         const tl = (b.innerText || b.textContent || '').replace(/\\s+/g, ' ').trim().toLowerCase();
         return tl.includes('start creating') || tl.includes('dự án mới') || tl.includes('new project');
       });
-    if (createBtn) {
-      createBtn.click();
-      return 'clicked_create';
-    }
-    return false;
+    return createBtn ? 'needs_create' : false;
   })()`);
 
   if (triggerState === 'ready') {
     await ensureAgentModeOff(cdp);
     return true;
   }
-  if (triggerState === 'clicked_create') {
+
+  const breaker = getFlowCircuitBreaker(options, cdp);
+  await inspectFlowPageForCircuitBreaker(cdp, breaker, options);
+
+  if (triggerState === 'needs_create' || triggerState === 'clicked_create') {
+    if (triggerState === 'needs_create') {
+      await cdp.evaluate(`(() => {
+        const createBtn = document.querySelector('button.projects-grid-new-project-button')
+          || Array.from(document.querySelectorAll('button, a')).find((b) => {
+            const tl = (b.innerText || b.textContent || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+            return tl.includes('start creating') || tl.includes('dự án mới') || tl.includes('new project');
+          });
+        if (createBtn) {
+          createBtn.click();
+          return true;
+        }
+        return false;
+      })()`);
+    }
     cdp._verifiedFlowSettings = null;
     const stepMs = Math.max(50, Math.min(pollIntervalMs, 500));
     let deadline = Date.now() + Math.max(stepMs, pollTimeoutMs);
     while (Date.now() < deadline) {
       await sleep(stepMs);
+      await inspectFlowPageForCircuitBreaker(cdp, breaker, options);
       if (await disableNewAgentExperience(cdp)) {
         deadline = Date.now() + Math.max(stepMs, pollTimeoutMs);
       }
@@ -2747,7 +2768,7 @@ async function ensureFlowSettings(options = {}) {
   const settingsKey = `image:${ratio}:${effectiveSpec.id}`;
   const ratioToken = ratioTriggerToken(ratio);
   try {
-    await ensureFlowProjectEditorReady(cdp);
+    await ensureFlowProjectEditorReady(cdp, options);
 
     const curSettings = await cdp.evaluate(`(() => {
       ${FIND_VISIBLE_SETTINGS_TRIGGER_FN}
@@ -2911,7 +2932,7 @@ async function ensureVideoSettings(options = {}) {
   const wantsFrames = effectiveFlowMode === 'frames' || effectiveFlowMode === 'khung hình';
   const settingsKey = `video:${effectiveFlowMode || 'default'}:${ratio}:${targetResLabel || 'any'}:${effectiveDuration}:${effectiveSpec.id}`;
   try {
-    await ensureFlowProjectEditorReady(cdp);
+    await ensureFlowProjectEditorReady(cdp, options);
 
     // Ensure media library view ('Thư viện' / 'Library' / legacy 'Tất cả nội dung' / 'All media') is selected so flow-video-tile elements render in viewport
     const clickedLibrary = await cdp.evaluate(`(() => {
@@ -3108,7 +3129,7 @@ async function generateImage(options = {}) {
   const pollIntervalMs = options.pollIntervalMs !== undefined ? Math.max(10, Number(options.pollIntervalMs) || 10) : 1500;
   try {
     breaker.assertOpen();
-    await ensureFlowSettings({ mode: 'image', ratio, model: effectiveModel, modelSpec: effectiveSpec, cdp });
+    await ensureFlowSettings({ ...options, mode: 'image', ratio, model: effectiveModel, modelSpec: effectiveSpec, cdp, circuitBreaker: breaker });
     for (let attempt = 1; attempt <= retries; attempt++) {
       // Fail-closed inspection before each submission (CAPTCHA, human verification, rate limit, flow-credit-banner)
       await inspectFlowPageForCircuitBreaker(cdp, breaker, options);
@@ -3239,8 +3260,12 @@ async function generateImage(options = {}) {
               cdp._verifiedFlowSettings = null;
               await cdp.send('Page.reload');
               await sleep(5000);
-              await ensureFlowSettings({ mode: 'image', ratio, model: effectiveModel, modelSpec: effectiveSpec, cdp });
-            } catch {}
+              await ensureFlowSettings({ ...options, mode: 'image', ratio, model: effectiveModel, modelSpec: effectiveSpec, cdp, circuitBreaker: breaker });
+            } catch (reloadErr) {
+              if (isCircuitBreakerError(reloadErr)) {
+                throw reloadErr;
+              }
+            }
           }
           break;
         }
@@ -3378,6 +3403,7 @@ async function generateVideoShot(options = {}) {
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       try {
         await ensureFlowSettings({
+          ...options,
           mode: 'video',
           flowMode: effectiveFlowMode,
           ingredients,
@@ -3387,7 +3413,8 @@ async function generateVideoShot(options = {}) {
           duration: effectiveDurationLabel,
           model: effectiveModel,
           modelSpec: effectiveSpec,
-          cdp
+          cdp,
+          circuitBreaker: breaker
         });
         await clearCharacters({ cdp });
         for (const ing of ingredients || []) {

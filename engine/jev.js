@@ -131,7 +131,7 @@ class JevHelper {
     }
 
     // 2. Immediate halt: Human-verification prompt
-    const humanVerifyRe = /\b(verify\s+(?:that\s+)?you(?:'re|\s+are)\s+human|human\s+verification|confirm\s+you(?:'re|\s+are)\s+human|prove\s+you(?:'re|\s+are)\s+human|are\s+you\s+a\s+robot|verify\s+your\s+identity|unusual\s+traffic\s+from\s+your|detected\s+unusual\s+traffic|checking\s+your\s+browser\s+before\s+accessing|just\s+a\s+moment\.\.\.)\b|xác\s+minh\s+bạn\s+là\s+(?:con\s+)?người|xác\s+nhận\s+bạn\s+là\s+(?:con\s+)?người|bạn\s+có\s+phải\s+là\s+người\s+máy|xác\s+minh\s+danh\s+tính|lưu\s+lượng\s+truy\s+cập\s+bất\s+thường/i;
+    const humanVerifyRe = /\b(verify\s+(?:that\s+)?you(?:'re|\s+are)\s+human|human\s+verification|confirm\s+you(?:'re|\s+are)\s+human|prove\s+you(?:'re|\s+are)\s+human|are\s+you\s+a\s+robot|verify\s+your\s+identity|unusual\s+traffic\s+from\s+your|detected\s+unusual\s+traffic|checking\s+your\s+browser\s+before\s+accessing)\b|\bjust\s+a\s+moment(?:\.\.\.|…)|xác\s+minh\s+bạn\s+là\s+(?:con\s+)?người|xác\s+nhận\s+bạn\s+là\s+(?:con\s+)?người|bạn\s+có\s+phải\s+là\s+người\s+máy|xác\s+minh\s+danh\s+tính|lưu\s+lượng\s+truy\s+cập\s+bất\s+thường/i;
     if (text && humanVerifyRe.test(text)) {
       return {
         triggered: true,

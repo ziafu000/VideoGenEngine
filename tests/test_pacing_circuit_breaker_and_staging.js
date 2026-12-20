@@ -518,7 +518,7 @@ async function testCircuitBreaker() {
   // 2g. Integration with flow.generateImage: human-verification modal halts immediately WITHOUT reload or retries
   const humanImgCdp = makeMockFlowCdp({
     evaluate: async (expr) => {
-      if (expr.includes('findVisibleSettingsTrigger') && expr.includes('clicked_create')) return 'ready';
+      if (expr.includes('findVisibleSettingsTrigger') && expr.includes('isProjectRoute')) return 'ready';
       if (expr.includes('flow-agent-mode-switch')) return 'off';
       if (expr.includes('NEW_AGENT_UI_SELECTOR') || expr.includes('new_agent_ui')) return 'manual_editor';
       if (expr.includes('findVisibleSettingsTrigger')) return 'Nano Banana 3 crop_16_9 x1';
@@ -1101,11 +1101,23 @@ async function testReviewRegressions() {
     (err) => flow.isCircuitBreakerError(err) && err.reason === 'flow_credit_banner'
   );
 
+  // Cloudflare JS-challenge title "Just a moment..." WITHOUT any secondary verification phrase
+  const justAMomentSig = jev.detectCircuitBreakerSignal('Just a moment...', { useJev: false });
+  assert.strictEqual(justAMomentSig.triggered, true);
+  assert.strictEqual(justAMomentSig.immediate, true);
+  assert.strictEqual(justAMomentSig.reason, 'human_verification');
+  assert.strictEqual(justAMomentSig.action, 'halt');
+
+  const justAMomentEllipsisSig = jev.detectCircuitBreakerSignal('Just a moment… Enable JavaScript and cookies to continue', { useJev: false });
+  assert.strictEqual(justAMomentEllipsisSig.triggered, true);
+  assert.strictEqual(justAMomentEllipsisSig.immediate, true);
+  assert.strictEqual(justAMomentEllipsisSig.reason, 'human_verification');
+
   const interstitialCdp = makeMockFlowCdp({
     evaluate: async (expr) => {
       const sandbox = createSimulatedDomSandbox({
         title: 'Just a moment...',
-        bodyInnerText: 'Checking your browser before accessing flow.google.com',
+        bodyInnerText: 'Enable JavaScript and cookies to continue',
         selectors: {}
       });
       return vm.runInNewContext(expr, sandbox);
@@ -1117,7 +1129,7 @@ async function testReviewRegressions() {
       new flow.FlowCircuitBreaker({ env: {}, useJev: false })
     ),
     (err) => flow.isCircuitBreakerError(err) && err.reason === 'human_verification',
-    'Full-page Cloudflare/human-verification interstitial without .ProseMirror must halt immediately'
+    'Full-page Cloudflare "Just a moment..." interstitial without .ProseMirror or secondary phrases must halt immediately'
   );
 
   const http429InterstitialCdp = makeMockFlowCdp({
@@ -1265,7 +1277,7 @@ async function testReviewRegressions() {
 
   const staleImgCdp = makeMockFlowCdp({
     evaluate: async (expr) => {
-      if (expr.includes('findVisibleSettingsTrigger') && expr.includes('clicked_create')) return 'ready';
+      if (expr.includes('findVisibleSettingsTrigger') && expr.includes('isProjectRoute')) return 'ready';
       if (expr.includes('flow-agent-mode-switch')) return 'off';
       if (expr.includes('NEW_AGENT_UI_SELECTOR') || expr.includes('new_agent_ui')) return 'manual_editor';
       if (expr.includes('findVisibleSettingsTrigger')) return 'Nano Banana 3 crop_16_9 x1';
@@ -1499,6 +1511,97 @@ async function testReviewRegressions() {
   });
   assert.ok(stagedLowerThumb.thumbnailPath && fs.existsSync(stagedLowerThumb.thumbnailPath), 'Must discover thumbnail in lowercased storyboardId dir on case-sensitive filesystems');
   assert.deepStrictEqual(fs.readFileSync(stagedLowerThumb.thumbnailPath), lowerThumbBytes, 'Staged thumbnail must match lowercased dir thumbnail bytes');
+
+  // 5i. Preflight interstitials in generateImage, generateVideoShot, ensureFlowSettings, and createCharacterAssets must throw FlowCircuitBreakerError immediately
+  const makeInterstitialPageCdp = ({ title, bodyInnerText, href = 'https://www.google.com/sorry/index', extraSelectors = {} }) => makeMockFlowCdp({
+    evaluate: async (expr) => {
+      if (expr === 'location.href') return href;
+      const sandbox = createSimulatedDomSandbox({
+        title,
+        bodyInnerText,
+        selectors: extraSelectors
+      });
+      sandbox.location = { href, pathname: new URL(href).pathname };
+      return vm.runInNewContext(expr, sandbox);
+    }
+  });
+
+  const preflightImgCdp = makeInterstitialPageCdp({
+    title: 'Just a moment...',
+    bodyInnerText: 'Enable JavaScript and cookies to continue'
+  });
+  await assert.rejects(
+    () => flow.generateImage({
+      prompt: 'Test image',
+      outputPath: path.join(tmpRoot, 'preflight_never.png'),
+      retries: 2,
+      cdp: preflightImgCdp,
+      circuitBreaker: new flow.FlowCircuitBreaker({ env: {}, useJev: false }),
+      env: { FLOW_JITTER_MIN_MS: '0', FLOW_JITTER_MAX_MS: '0' },
+      useJev: false
+    }),
+    (err) => flow.isCircuitBreakerError(err) && err.reason === 'human_verification',
+    'generateImage preflight on full-page interstitial must throw FlowCircuitBreakerError instead of Flow Preflight Error'
+  );
+
+  const preflightVidCdp = makeInterstitialPageCdp({
+    title: 'Error 429 (Too Many Requests)',
+    bodyInnerText: 'Too many requests from your network.'
+  });
+  await assert.rejects(
+    () => flow.generateVideoShot({
+      shotId: 'shot_interstitial',
+      prompt: 'Test video',
+      outputPath: path.join(tmpRoot, 'preflight_never.mp4'),
+      maxAttempts: 2,
+      cdp: preflightVidCdp,
+      circuitBreaker: new flow.FlowCircuitBreaker({ env: {}, useJev: false }),
+      env: { FLOW_JITTER_MIN_MS: '0', FLOW_JITTER_MAX_MS: '0' },
+      useJev: false
+    }),
+    (err) => flow.isCircuitBreakerError(err) && err.reason === 'rate_limit',
+    'generateVideoShot preflight on full-page HTTP 429 interstitial must throw FlowCircuitBreakerError instead of Flow Preflight Error'
+  );
+
+  // createCharacterAssets without flowProjectUrl on redirected /sorry page must throw FlowCircuitBreakerError
+  const preflightCharNoUrlCdp = makeInterstitialPageCdp({
+    title: 'Sorry...',
+    bodyInnerText: 'Our systems have detected unusual traffic from your computer network.',
+    href: 'https://www.google.com/sorry/index'
+  });
+  await assert.rejects(
+    () => flow.createCharacterAssets({
+      characters: [{ name: 'Hero', portrait_prompt: 'Portrait' }]
+    }, {
+      cdp: preflightCharNoUrlCdp,
+      circuitBreaker: new flow.FlowCircuitBreaker({ env: {}, useJev: false }),
+      env: { FLOW_JITTER_MIN_MS: '0', FLOW_JITTER_MAX_MS: '0' },
+      useJev: false
+    }),
+    (err) => flow.isCircuitBreakerError(err) && err.reason === 'human_verification',
+    'createCharacterAssets without flowProjectUrl on interstitial must throw FlowCircuitBreakerError'
+  );
+
+  // createCharacterAssets when flowProjectUrl already matches current URL (early openFlowProject return) on 429 page must throw FlowCircuitBreakerError
+  const sameProjectUrl = 'https://flow.google.com/project/existing-proj';
+  const preflightCharSameUrlCdp = makeInterstitialPageCdp({
+    title: 'Error 429 (Too Many Requests)',
+    bodyInnerText: 'Rate limit exceeded.',
+    href: sameProjectUrl
+  });
+  await assert.rejects(
+    () => flow.createCharacterAssets({
+      flow_project_url: sameProjectUrl,
+      characters: [{ name: 'Hero', portrait_prompt: 'Portrait' }]
+    }, {
+      cdp: preflightCharSameUrlCdp,
+      circuitBreaker: new flow.FlowCircuitBreaker({ env: {}, useJev: false }),
+      env: { FLOW_JITTER_MIN_MS: '0', FLOW_JITTER_MAX_MS: '0' },
+      useJev: false
+    }),
+    (err) => flow.isCircuitBreakerError(err) && err.reason === 'rate_limit',
+    'createCharacterAssets with matching flowProjectUrl on 429 interstitial must throw FlowCircuitBreakerError'
+  );
 
   console.log('  [PASS] All review regression tests verified.\n');
 }
