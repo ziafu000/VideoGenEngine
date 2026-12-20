@@ -644,6 +644,11 @@ async function testStageOnlyAndDefaultCdp() {
   const rawMetaStr = JSON.stringify(meta);
   assert.strictEqual(rawMetaStr.includes(secretToken), false, 'metadata.json must scrub secret tokens');
   assert.strictEqual(rawMetaStr.includes(tmpRoot), false, 'metadata.json must not leak local absolute paths');
+  assert.strictEqual(
+    stage.sanitizeMetadataText(`Auth Bearer abcdef123456 and key ${secretToken}`),
+    'Auth Bearer [REDACTED] and key [REDACTED]',
+    'sanitizeMetadataText must replace non-capturing secret patterns cleanly without prepending match offsets'
+  );
 
   // 3b. Fallback thumbnail extraction from video.mp4 when no thumbnail file exists
   const extracted = stage.stagePublishBundle({

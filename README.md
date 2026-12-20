@@ -136,8 +136,9 @@ VideoGenEngine is architected with a **100% hard boundary** between the open-sou
 │     ├── Static hard-cut `ffconcat` & silent-cinema `xfade` / cards     │
 │     └── MD5 integrity guard + 3-bus audio mix (Voice + SFX + BGM)      │
 │                                                                        │
-│  6. PUBLISHING & ARCHIVAL (`youtube*.js`, `facebook*.js`, `tiktok*.js`, `archive.js`)
+│  6. PUBLISHING, STAGING & ARCHIVAL (`youtube*.js`, `facebook*.js`, `tiktok*.js`, `stage.js`, `archive.js`)
 │     ├── Fail-closed CDP uploaders (YouTube / Facebook Reels / TikTok)  │
+│     ├── Optional `--stage-only` bundle export (`output/ready_to_publish`)│
 │     └── External drive archival & local temp workspace cleanup         │
 └────────────────────────────────────────────────────────────────────────┘
 ```
@@ -215,7 +216,7 @@ Or launch Chrome manually for the **render** context (`--remote-debugging-port=9
 
 | Command | Action | Description |
 | :--- | :--- | :--- |
-| `./videogen doctor` | **Health & Security Audit** | Checks Node.js, FFmpeg/FFprobe, OS paths, Render/Publish CDP bridges & fail-closed isolation preflight, Providers (`google-flow` / `gateway`), `quota-axi` preflight, optional Blender/Forma 3D capabilities, pre-commit hook, and runs the Zero-Leak audit. |
+| `./videogen doctor` | **Health & Security Audit** | Checks Node.js, FFmpeg/FFprobe, OS paths, Render/Publish CDP bridges & fail-closed isolation preflight, Flow anti-ban pacing & circuit-breaker guardrails (`FLOW_JITTER_*`, `FLOW_CIRCUIT_BREAKER_THRESHOLD`), Providers (`google-flow` / `gateway`), `quota-axi` preflight, optional Blender/Forma 3D capabilities, pre-commit hook, and runs the Zero-Leak audit. |
 | `./videogen providers` | **Provider Registry** | Lists all registered AI providers (`google-flow`, `gateway`), capabilities (`image`, `video`, `video_ingredients`, `character_sheet`, `llm`), default models, and live readiness (never prints API keys). |
 | `./videogen bridge [status]` | **Bridge Health** | Reports Render/Publish CDP bridges & isolation status (`status`), or auto-spawns the Render Chrome bridge (and WSL2 TCP proxy if applicable). |
 | `./videogen explainer <transcript.txt \| "text"> [--scenes=scenes.json] [--out=storyboard.json]` | **Clause Storyboard Builder** | Segments a transcript into timed visual clauses, assigns visual strategies (`LITERAL`, `METAPHOR`, `TITLE_CARD`, `SPLIT_SCREEN`, `POSE_CHURN`), optionally loads JSON-only scene overrides (`--scenes`), and builds a static-cut storyboard JSON. |
@@ -351,6 +352,7 @@ VideoGen/
 │   ├── doctor.js             # System diagnostics, quota preflight & Zero-Leak audit
 │   ├── jev.js                # TypeSafe Jev System One AI wrapper
 │   ├── pipeline_loop.js      # Continuous sequential batch production runner
+│   ├── stage.js              # Ready-to-publish local staging exporter (`--stage-only`)
 │   ├── youtube.js            # YouTube Studio upload wrapper
 │   ├── youtube_uploader.js   # CDP script for YouTube Studio (fail-closed channel lock)
 │   ├── facebook.js           # Facebook Reels upload wrapper
@@ -409,6 +411,7 @@ npm test
 - `tests/test_storyboard_schema_and_onboarding.js` — `schema_v2.json` & runtime `storyboard_validator.js` checks across all `examples/storyboards/*.json`, `.env` quote stripping (`parseEnvLine`), SSOT `shots[].dialogue` & `voice_profiles.*.voice` sync, path traversal rejection, unknown CLI flag rejection, English CLI/doctor output, `promo/` binary cleanup verification, and offline E2E assembly of `examples/storyboards/hello_world_offline.json`.
 - `tests/test_lifecycle_and_cache.js` — Centralized signal/timeout lifecycle (`engine/lifecycle.js`), expanded render & TTS content-hash caching with required sidecar `.hash` validation, atomic writes, non-mutating `clause_timings.json` timings, streaming master SHA-256, and opt-in `VIDEOGEN_SYNC_DOWNLOADS`.
 - `tests/test_anti_ban_and_lockfile.js` — Isolated render/publish CDP context config, fail-closed `doctor` and uploader isolation preflight, native/WSL2 bridge port resolution, per-storyboard atomic lockfiles & stale reclaim, `.env.example` parsing validation, and CDP profile/path Zero-Leak checks.
+- `tests/test_pacing_circuit_breaker_and_staging.js` — Bounded Flow pacing jitter, fail-closed circuit breaker (CAPTCHA, human verification, rate-limit/429, visible `flow-credit-banner`, consecutive policy refusals & success reset), `--stage-only` ready-to-publish export & path-traversal/secret-scrubbing guards, and `.env.example` / `doctor` / pre-commit coverage.
 
 ---
 

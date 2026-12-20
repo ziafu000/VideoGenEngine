@@ -67,7 +67,7 @@ function sanitizeMetadataText(value) {
   if (value === undefined || value === null) return '';
   let text = String(value).replace(/\0/g, '').trim();
   for (const pat of SECRET_REDACT_PATTERNS) {
-    text = text.replace(pat, (match, prefix) => (prefix ? `${prefix}[REDACTED]` : '[REDACTED]'));
+    text = text.replace(pat, (match, prefix) => (typeof prefix === 'string' && prefix ? `${prefix}[REDACTED]` : '[REDACTED]'));
   }
   return text;
 }

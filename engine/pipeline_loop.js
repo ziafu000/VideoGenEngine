@@ -8,8 +8,9 @@
  *   - Per-storyboard atomic lockfile protection (`engine/lifecycle.js`)
  *   - Selective render Chrome CDP bridge preflight (skipped when render/TTS are headless) & fail-closed publish CDP isolation preflight
  *   - Fail-closed defaults on shot/TTS/assembly errors (opt-in `allowPartial`)
+ *   - Bounded random inter-episode pacing (`FLOW_JITTER_MIN_MS`/`FLOW_JITTER_MAX_MS`) & fail-closed Flow circuit-breaker halt propagation
  *   - Optional synchronization to Windows Downloads
- *   - Multi-platform distribution / upload (YouTube Studio, Facebook Reels, and/or TikTok Studio)
+ *   - Multi-platform distribution / upload (YouTube Studio, Facebook Reels, and/or TikTok Studio) or local `--stage-only` bundle export (`engine/stage.js`)
  *
  * Respects existing renders/assets so completed steps are not redundantly re-executed.
  */
@@ -148,6 +149,7 @@ function discoverStoryboards(customDir = null) {
  * @param {object} options
  * @param {boolean} [options.draft=false] - When uploading to Facebook/YouTube, use draft/private visibility
  * @param {boolean} [options.noUpload=false] - Skip upload step completely
+ * @param {boolean} [options.stageOnly=false] - Export ready_to_publish bundle without publishing via CDP
  * @param {string} [options.resolution='1080p'] - Video render resolution ('1080p' or '720p')
  * @param {string} [options.targetPlatform='youtube'] - 'youtube', 'facebook', or 'both'
  * @param {boolean} [options.skipBridge=false] - Skip bridge readiness check
