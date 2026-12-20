@@ -1072,7 +1072,7 @@ async function main() {
             storyboardId: episodeName,
             channel: channelArg,
             visibility: isDraft ? 'private' : (scheduleVal ? 'scheduled' : 'public'),
-            schedule: scheduleVal
+            schedule: isDraft ? null : (scheduleVal || undefined)
           });
           console.log(`[✓] Staged ready-to-publish bundle (Facebook --stage-only): ${staged.dir}`);
           break;

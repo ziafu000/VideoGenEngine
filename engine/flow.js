@@ -3142,6 +3142,7 @@ async function generateImage(options = {}) {
         const stillPending = await cdp.evaluate('!!document.querySelector("flow-pending-tile")');
         if (!stillPending) break;
         await sleep(1000);
+        await inspectFlowPageForCircuitBreaker(cdp, breaker, options);
       }
 
       const initialUrls = await cdp.evaluate(`(() => Array.from(document.querySelectorAll('flow-image-tile img, flow-media-tile img')).slice(0, 12).map(i => i.src).filter(Boolean))()`);
@@ -3216,10 +3217,12 @@ async function generateImage(options = {}) {
       let hasPending = false;
       for (let p = 0; p < 15; p++) {
         await sleep(300);
+        await inspectFlowPageForCircuitBreaker(cdp, breaker, options);
         hasPending = await cdp.evaluate('!!document.querySelector("flow-pending-tile")');
         if (hasPending) break;
       }
       if (!hasPending) {
+        await inspectFlowPageForCircuitBreaker(cdp, breaker, options);
         btnRect = await readBtnRect();
         if (btnRect && typeof cdp.clickMouse === 'function') {
           await cdp.clickMouse(btnRect.x, btnRect.y);

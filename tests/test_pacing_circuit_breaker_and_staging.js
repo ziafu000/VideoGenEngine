@@ -1603,6 +1603,131 @@ async function testReviewRegressions() {
     'createCharacterAssets with matching flowProjectUrl on 429 interstitial must throw FlowCircuitBreakerError'
   );
 
+  // 5j. generateImage post-submit challenge halts immediately without waiting 4.5s or dispatching a second retry click
+  let postSubmitCaptchaActive = false;
+  let postSubmitGenerateClicks = 0;
+  const postSubmitCdp = makeMockFlowCdp({
+    evaluate: async (expr) => {
+      if (expr.includes('findVisibleSettingsTrigger') && expr.includes('isProjectRoute')) return 'ready';
+      if (expr.includes('flow-agent-mode-switch')) return 'off';
+      if (expr.includes('NEW_AGENT_UI_SELECTOR') || expr.includes('new_agent_ui')) return 'manual_editor';
+      if (expr.includes('findVisibleSettingsTrigger')) return 'Nano Banana 3 crop_16_9 x1';
+      if (expr.includes('hasCaptchaIframe')) {
+        return {
+          warnLabel: '',
+          creditBannerText: '',
+          hasCreditBanner: false,
+          hasCaptchaIframe: postSubmitCaptchaActive,
+          hasCaptchaElement: false,
+          alertText: '',
+          interstitialText: ''
+        };
+      }
+      if (expr === '!!document.querySelector("flow-pending-tile")') return false;
+      if (expr.includes('flow-error-tile, [class*="error"], mat-card')) return [];
+      if (expr.includes('flow-image-tile img, flow-media-tile img')) return [];
+      if (expr.includes("document.querySelector('.ProseMirror')") && expr.includes('getBoundingClientRect')) {
+        return { x: 100, y: 100 };
+      }
+      if (expr.includes('selectAll') || expr.includes('dispatchEvent')) return true;
+      if (expr.includes('mat-mdc-button-disabled') && expr.includes('Boolean(b')) return true;
+      if (expr.includes('mat-mdc-button-disabled') && expr.includes('getBoundingClientRect')) {
+        return { x: 200, y: 200 };
+      }
+      return null;
+    },
+    clickMouse: async (x, y) => {
+      if (x === 200 && y === 200) {
+        postSubmitGenerateClicks++;
+        postSubmitCaptchaActive = true;
+      }
+    }
+  });
+  const postSubmitStart = Date.now();
+  await assert.rejects(
+    () => flow.generateImage({
+      prompt: 'Post submit challenge test',
+      outputPath: path.join(tmpRoot, 'post_submit_never.png'),
+      retries: 2,
+      pollIntervalMs: 10,
+      cdp: postSubmitCdp,
+      circuitBreaker: new flow.FlowCircuitBreaker({ env: {}, useJev: false }),
+      env: { FLOW_JITTER_MIN_MS: '0', FLOW_JITTER_MAX_MS: '0' },
+      useJev: false
+    }),
+    (err) => flow.isCircuitBreakerError(err) && err.reason === 'captcha',
+    'Post-submit CAPTCHA must halt immediately in post-submit check'
+  );
+  const postSubmitElapsed = Date.now() - postSubmitStart;
+  assert.strictEqual(postSubmitGenerateClicks, 1, 'Must never dispatch a second Generate click after CAPTCHA appears post-submit');
+  assert.ok(postSubmitElapsed < 3000, `Post-submit CAPTCHA must halt immediately rather than waiting 4.5s (took ${postSubmitElapsed}ms)`);
+
+  // 5k. Explicit schedule: null (from --draft --stage-only) must NOT restore storyboard youtube.schedule / schedule
+  const scheduledSb = {
+    project: { id: 'draft_sched_ep', title: 'Scheduled Storyboard' },
+    schedule: '25/12/2026 18:00',
+    youtube: {
+      channel: 'draft_ch',
+      title: 'Scheduled Storyboard',
+      visibility: 'scheduled',
+      schedule: '25/12/2026 18:00'
+    },
+    shots: [{ id: 'shot_01', prompt: 'Ocean', duration: 1 }]
+  };
+  const draftStaged = stage.stagePublishBundle({
+    videoPath: synthVideoForThumb,
+    storyboard: scheduledSb,
+    storyboardId: 'draft_sched_ep',
+    channel: 'draft_ch',
+    visibility: 'private',
+    schedule: null,
+    outputDir: path.join(tmpRoot, 'stage_draft_sched'),
+    projectDir: tmpRoot,
+    extractFallbackThumbnail: false
+  });
+  assert.strictEqual(draftStaged.metadata.visibility, 'private');
+  assert.strictEqual(draftStaged.metadata.schedule, null, 'Explicit schedule: null must not fall back to storyboard schedule');
+
+  const omittedSchedStaged = stage.stagePublishBundle({
+    videoPath: synthVideoForThumb,
+    storyboard: scheduledSb,
+    storyboardId: 'omitted_sched_ep',
+    channel: 'draft_ch',
+    outputDir: path.join(tmpRoot, 'stage_draft_sched'),
+    projectDir: tmpRoot,
+    extractFallbackThumbnail: false
+  });
+  assert.strictEqual(omittedSchedStaged.metadata.schedule, '25/12/2026 18:00', 'Omitted schedule (undefined) must still fall back to storyboard schedule');
+
+  // Verify videogen facebook --draft --stage-only emits visibility: private and schedule: null
+  const fbDraftSbId = `fb_draft_stage_${process.pid}`;
+  const fbDraftSbPath = path.join(tmpRoot, `${fbDraftSbId}.json`);
+  fs.writeFileSync(fbDraftSbPath, JSON.stringify({
+    project: { id: fbDraftSbId, title: 'FB Draft Stage' },
+    schedule: '25/12/2026 18:00',
+    youtube: { channel: 'fb_draft_ch', title: 'FB Draft Stage', schedule: '25/12/2026 18:00' },
+    shots: [{ id: 'shot_01', prompt: 'Ocean', duration: 1 }]
+  }, null, 2), 'utf8');
+  try {
+    const fbDraftRes = spawnSync(process.execPath, [
+      path.join(config.PROJECT_DIR, 'videogen'),
+      'facebook',
+      fbDraftSbPath,
+      synthVideoForThumb,
+      '--draft',
+      '--stage-only'
+    ], { encoding: 'utf8' });
+    assert.strictEqual(fbDraftRes.status, 0, `videogen facebook --draft --stage-only must exit 0: ${fbDraftRes.stdout} ${fbDraftRes.stderr}`);
+    const fbMetaPath = path.join(config.OUTPUT_DIR, 'ready_to_publish', 'fb_draft_ch', fbDraftSbId, 'metadata.json');
+    const fbMeta = JSON.parse(fs.readFileSync(fbMetaPath, 'utf8'));
+    assert.strictEqual(fbMeta.visibility, 'private');
+    assert.strictEqual(fbMeta.schedule, null, 'facebook --draft --stage-only must emit schedule: null');
+  } finally {
+    try { fs.rmSync(path.join(config.OUTPUT_DIR, 'ready_to_publish', 'fb_draft_ch', fbDraftSbId), { recursive: true, force: true }); } catch {}
+    try { fs.rmdirSync(path.join(config.OUTPUT_DIR, 'ready_to_publish', 'fb_draft_ch')); } catch {}
+    try { fs.rmdirSync(path.join(config.OUTPUT_DIR, 'ready_to_publish')); } catch {}
+  }
+
   console.log('  [PASS] All review regression tests verified.\n');
 }
 

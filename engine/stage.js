@@ -274,7 +274,7 @@ function stagePublishBundle(options = {}) {
     description: explicitDescription = null,
     tags: explicitTags = null,
     visibility = null,
-    schedule = null,
+    schedule = undefined,
     durationSec = null,
     artifactHash = null,
     outputDir = config.OUTPUT_DIR,
@@ -358,7 +358,9 @@ function stagePublishBundle(options = {}) {
     description: resolvedDescription,
     tags: resolvedTags,
     visibility: sanitizeMetadataText(visibility || ytMeta.visibility || 'private') || 'private',
-    schedule: schedule ? sanitizeMetadataText(schedule) : (ytMeta.schedule || sb.schedule ? sanitizeMetadataText(ytMeta.schedule || sb.schedule) : null),
+    schedule: schedule !== undefined
+      ? (schedule ? sanitizeMetadataText(schedule) : null)
+      : ((ytMeta.schedule || sb.schedule) ? sanitizeMetadataText(ytMeta.schedule || sb.schedule) : null),
     durationSec: (typeof durationSec === 'number' && Number.isFinite(durationSec)) ? Number(durationSec.toFixed(3)) : null,
     artifactHash: artifactHash ? sanitizeMetadataText(artifactHash) : null,
     stagedAt: new Date().toISOString(),
