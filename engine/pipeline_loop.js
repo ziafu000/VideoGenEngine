@@ -21,9 +21,11 @@ const lifecycle = require('./lifecycle');
 const { assertValidStoryboard } = require('./storyboard_validator');
 const bridge = require('./bridge');
 const cdp = require('./cdp');
+const flow = require('./flow');
 const providers = require('./providers');
 const tts = require('./tts');
 const compositor = require('./compositor');
+const stage = require('./stage');
 const youtube = require('./youtube');
 const facebook = require('./facebook');
 const tiktok = require('./tiktok_uploader');
@@ -158,6 +160,9 @@ async function runPipelineForStoryboard(sbPath, options = {}) {
     draft = false,
     visibility = null,
     noUpload = false,
+    stageOnly = false,
+    thumbnailPath = null,
+    storyboardId: explicitStoryboardId = null,
     resolution: requestedResolution = null,
     targetPlatform = 'all',
     skipBridge = false,
@@ -171,7 +176,13 @@ async function runPipelineForStoryboard(sbPath, options = {}) {
     provider = null,
     model = null,
     imageModel = null,
-    writeBackDurations = false
+    writeBackDurations = false,
+    circuitBreaker = null,
+    jitterMinMs = undefined,
+    jitterMaxMs = undefined,
+    rng = undefined,
+    sleepFn = undefined,
+    env = process.env
   } = options;
 
   const { path: resolvedPath, data: sb } = resolveStoryboard(sbPath);
@@ -197,10 +208,15 @@ async function runPipelineForStoryboard(sbPath, options = {}) {
   if (!fs.existsSync(epAudioDir)) fs.mkdirSync(epAudioDir, { recursive: true });
 
   const episodeTitle = sb.episode_title || (sb.project && sb.project.title) || sb.title || episodeName;
+  const uploadModeLabel = stageOnly
+    ? 'STAGE-ONLY (output/ready_to_publish)'
+    : (noUpload
+      ? 'BỎ QUA (--no-upload)'
+      : (draft ? 'DRAFT / PRIVATE' : (visibility ? visibility.toUpperCase() : 'METADATA PRECEDENCE')));
   console.log(`\n============================================================`);
   console.log(`🎬 BẮT ĐẦU SẢN XUẤT TẬP: ${episodeTitle}`);
   console.log(`   Storyboard: ${resolvedPath}`);
-  console.log(`   Chế độ: ${isSilentCinema ? 'SILENT CINEMA (Không TTS)' : 'STANDARD'} | Độ phân giải: ${resolution.toUpperCase()} | Upload: ${noUpload ? 'BỎ QUA (--no-upload)' : (draft ? 'DRAFT / PRIVATE' : (visibility ? visibility.toUpperCase() : 'METADATA PRECEDENCE'))}`);
+  console.log(`   Chế độ: ${isSilentCinema ? 'SILENT CINEMA (Không TTS)' : 'STANDARD'} | Độ phân giải: ${resolution.toUpperCase()} | Upload: ${uploadModeLabel}`);
   console.log(`============================================================`);
 
   // Ensure bridge connection ONLY when a browser-backed step is actually required
@@ -213,7 +229,7 @@ async function runPipelineForStoryboard(sbPath, options = {}) {
   const renderNeedsBridge = !skipRender && providers.storyboardRequiresBridge(sb, renderBridgeOpts);
   const voiceNeedsBridge = !effectiveSkipVoice && tts.ttsProviderRequiresBridge(sb);
 
-  if (!noUpload) {
+  if (!noUpload && !stageOnly) {
     await cdp.assertCdpPublishIsolation();
   }
 
@@ -237,7 +253,17 @@ async function runPipelineForStoryboard(sbPath, options = {}) {
   // 0. OPTIONAL CHARACTER ASSETS CREATION (if storyboard.characters is defined)
   if (!skipRender && !skipCharacters && Array.isArray(sb.characters) && sb.characters.length > 0) {
     console.log(`\n[-] [0/4] Kiểm tra & tạo tài sản nhân vật (${sb.characters.length} nhân vật) qua Unified Provider Registry...`);
-    await providers.createCharacterAssets(sb, { force, provider, imageModel });
+    await providers.createCharacterAssets(sb, {
+      force,
+      provider,
+      imageModel,
+      circuitBreaker,
+      jitterMinMs,
+      jitterMaxMs,
+      rng,
+      sleepFn,
+      env
+    });
   }
 
   // 1. RENDER VISUALS VIA UNIFIED PROVIDER REGISTRY (skips valid cached shots unless --force)
@@ -252,7 +278,13 @@ async function runPipelineForStoryboard(sbPath, options = {}) {
       force,
       provider,
       model,
-      imageModel
+      imageModel,
+      circuitBreaker,
+      jitterMinMs,
+      jitterMaxMs,
+      rng,
+      sleepFn,
+      env
     });
     const summaryByShot = new Map(
       Array.isArray(renderSummary && renderSummary.results)
@@ -361,31 +393,53 @@ async function runPipelineForStoryboard(sbPath, options = {}) {
     }
   }
 
-  // 4. UPLOAD (YouTube Studio / Facebook Reels) with Positive Proof & Idempotency (A01, A02, A10)
+  // 4. STAGE-ONLY EXPORT OR UPLOAD (YouTube Studio / Facebook Reels / TikTok) with Positive Proof & Idempotency (A01, A02, A10)
   const uploadResults = {};
+  let stagedBundle = null;
 
-  if (!noUpload) {
+  const ytMeta = sb.youtube || {};
+  // Safe visibility precedence (A10):
+  // 1. Explicit CLI draft flag -> 'private'
+  // 2. Explicit CLI visibility flag (e.g. --visibility=private, --public)
+  // 3. Storyboard metadata (sb.youtube?.visibility)
+  // 4. Default -> 'private' (NEVER default to 'public' implicitly!)
+  let ytVisibility = 'private';
+  if (draft) {
+    ytVisibility = 'private';
+  } else if (visibility) {
+    ytVisibility = visibility;
+  } else if (ytMeta.visibility) {
+    ytVisibility = ytMeta.visibility;
+  } else {
+    ytVisibility = 'private';
+  }
+
+  const ytTitle = ytMeta.title || episodeTitle;
+  const ytDescription = ytMeta.description || sb.description || (sb.project && sb.project.series) || '';
+  const effectiveChannel = channel || ytMeta.channel || ytMeta.channel_id || sb.channel || null;
+  const ytSchedule = (!draft && (ytMeta.schedule || sb.schedule)) || null;
+
+  if (stageOnly) {
+    console.log(`\n[-] [4/4] Cờ --stage-only được bật: Xuất gói ready_to_publish (bỏ qua upload CDP)...`);
+    const rawStageStoryboardId = explicitStoryboardId !== null && explicitStoryboardId !== undefined
+      ? explicitStoryboardId
+      : (sb.series_id || (sb.project && sb.project.id) || sb.project_name || episodeName);
+    stagedBundle = stage.stagePublishBundle({
+      videoPath: masterOutput,
+      storyboard: sb,
+      storyboardId: rawStageStoryboardId,
+      channel: effectiveChannel,
+      thumbnailPath,
+      title: ytTitle,
+      description: ytDescription,
+      visibility: ytVisibility,
+      schedule: ytSchedule,
+      durationSec: masterDuration,
+      artifactHash
+    });
+    console.log(`    [✓] Đã xuất gói staging tại: ${stagedBundle.dir}`);
+  } else if (!noUpload) {
     console.log(`\n[-] [4/4] Tự động tải video lên nền tảng phân phối...`);
-    const ytMeta = sb.youtube || {};
-    // Safe visibility precedence (A10):
-    // 1. Explicit CLI draft flag -> 'private'
-    // 2. Explicit CLI visibility flag (e.g. --visibility=private, --public)
-    // 3. Storyboard metadata (sb.youtube?.visibility)
-    // 4. Default -> 'private' (NEVER default to 'public' implicitly!)
-    let ytVisibility = 'private';
-    if (draft) {
-      ytVisibility = 'private';
-    } else if (visibility) {
-      ytVisibility = visibility;
-    } else if (ytMeta.visibility) {
-      ytVisibility = ytMeta.visibility;
-    } else {
-      ytVisibility = 'private';
-    }
-
-    const ytTitle = ytMeta.title || episodeTitle;
-    const ytDescription = ytMeta.description || sb.description || (sb.project && sb.project.series) || '';
-    const effectiveChannel = channel || ytMeta.channel || ytMeta.channel_id || sb.channel || null;
 
     // Upload to YouTube
     if (targetPlatform === 'youtube' || targetPlatform === 'both' || targetPlatform === 'all') {
@@ -395,7 +449,6 @@ async function runPipelineForStoryboard(sbPath, options = {}) {
         uploadResults.youtube = { success: true, cached: true, visibility: ytVisibility, channel: effectiveChannel };
       } else {
         try {
-          const ytSchedule = (!draft && (ytMeta.schedule || sb.schedule)) || null;
           console.log(`    [-] Đang tải lên YouTube Studio (Chế độ: ${ytSchedule ? `SCHEDULED (${ytSchedule})` : ytVisibility.toUpperCase()})...`);
           const ytRes = await youtube.uploadVideo({
             videoPath: masterOutput,
@@ -495,7 +548,7 @@ async function runPipelineForStoryboard(sbPath, options = {}) {
 
   // Publication Success Accounting (A01)
   let publicationSuccess = true;
-  if (!noUpload) {
+  if (!noUpload && !stageOnly) {
     const reqYt = targetPlatform === 'youtube' || targetPlatform === 'both' || targetPlatform === 'all';
     const reqFb = targetPlatform === 'facebook' || targetPlatform === 'both' || targetPlatform === 'all';
     const reqTt = targetPlatform === 'tiktok' || targetPlatform === 'all';
@@ -514,8 +567,10 @@ async function runPipelineForStoryboard(sbPath, options = {}) {
     duration: masterDuration,
     renders: renderResults,
     uploads: uploadResults,
-    publicationSuccess: noUpload ? true : publicationSuccess,
-    productionOnly: Boolean(noUpload),
+    staged: stagedBundle,
+    stageOnly: Boolean(stageOnly),
+    publicationSuccess: (noUpload || stageOnly) ? true : publicationSuccess,
+    productionOnly: Boolean(noUpload && !stageOnly),
     completedAt: new Date().toISOString()
   };
 
@@ -535,8 +590,9 @@ async function runPipelineForStoryboard(sbPath, options = {}) {
  * @param {object} [options={}]
  * @param {boolean} [options.draft=false] - Draft/private visibility
  * @param {boolean} [options.noUpload=false] - Skip uploads
+ * @param {boolean} [options.stageOnly=false] - Export ready_to_publish bundles without publishing
  * @param {string} [options.resolution='1080p'] - '1080p' or '720p'
- * @param {number} [options.delayMs=5000] - Delay between episodes in milliseconds
+ * @param {number|null} [options.delayMs=null] - Explicit fixed inter-episode delay override (defaults to bounded random Flow jitter)
  * @param {boolean} [options.stopOnQuota=true] - Stop loop if quota exhausted
  * @returns {Promise<object>} Summary report of the batch run
  */
@@ -545,6 +601,8 @@ async function runLoop(storyboardPaths = [], options = {}) {
     draft = false,
     visibility = null,
     noUpload = false,
+    stageOnly = false,
+    thumbnailPath = null,
     resolution = null,
     targetPlatform = 'both',
     skipBridge = false,
@@ -559,7 +617,13 @@ async function runLoop(storyboardPaths = [], options = {}) {
     imageModel = null,
     writeBackDurations = false,
     lockDir = null,
-    delayMs = 5000,
+    delayMs = null,
+    jitterMinMs = undefined,
+    jitterMaxMs = undefined,
+    rng = undefined,
+    sleepFn = undefined,
+    env = process.env,
+    circuitBreaker = null,
     stopOnQuota = true
   } = options;
 
@@ -574,10 +638,35 @@ async function runLoop(storyboardPaths = [], options = {}) {
     return { success: false, total: 0, completed: [], failed: [] };
   }
 
+  const activeCircuitBreaker = circuitBreaker || new flow.FlowCircuitBreaker({ env });
+  const effectiveSleep = typeof sleepFn === 'function'
+    ? sleepFn
+    : ((ms) => new Promise(r => setTimeout(r, ms)));
+
+  const paceBetweenEpisodes = async () => {
+    if (delayMs !== null && delayMs !== undefined) {
+      if (delayMs > 0) {
+        console.log(`\n⏳ Tạm nghỉ ${(delayMs / 1000).toFixed(1)}s trước khi xử lý tập tiếp theo...\n`);
+        await effectiveSleep(delayMs);
+      }
+      return;
+    }
+    const waitMs = config.computeFlowJitterMs({
+      minMs: jitterMinMs,
+      maxMs: jitterMaxMs,
+      env,
+      rng
+    });
+    if (waitMs > 0) {
+      console.log(`\n⏳ [Loop Pacing] Tạm nghỉ ngẫu nhiên ${(waitMs / 1000).toFixed(2)}s trước khi xử lý tập tiếp theo...\n`);
+      await effectiveSleep(waitMs);
+    }
+  };
+
   console.log(`\n============================================================`);
   console.log(`🔄 VIDEOGEN PRODUCTION LOOP: BẮT ĐẦU VÒNG LẶP SẢN XUẤT`);
   console.log(`   Tổng số tập trong hàng đợi: ${queue.length}`);
-  console.log(`   Độ phân giải: ${(resolution || 'AUTO').toUpperCase()} | Visibility: ${visibility || (draft ? 'PRIVATE' : 'METADATA')} | No-Upload: ${noUpload}`);
+  console.log(`   Độ phân giải: ${(resolution || 'AUTO').toUpperCase()} | Visibility: ${visibility || (draft ? 'PRIVATE' : 'METADATA')} | Mode: ${stageOnly ? 'STAGE-ONLY' : (noUpload ? 'NO-UPLOAD' : 'UPLOAD')}`);
   console.log(`============================================================`);
 
   const completed = [];
@@ -594,6 +683,8 @@ async function runLoop(storyboardPaths = [], options = {}) {
         draft,
         visibility,
         noUpload,
+        stageOnly,
+        thumbnailPath,
         resolution,
         targetPlatform,
         skipBridge,
@@ -607,7 +698,13 @@ async function runLoop(storyboardPaths = [], options = {}) {
         model,
         imageModel,
         writeBackDurations,
-        lockDir
+        lockDir,
+        circuitBreaker: activeCircuitBreaker,
+        jitterMinMs,
+        jitterMaxMs,
+        rng,
+        sleepFn,
+        env
       });
 
       if (res.publicationSuccess) {
@@ -617,11 +714,15 @@ async function runLoop(storyboardPaths = [], options = {}) {
         failed.push({ storyboard: sbItem, error: 'Upload unverified or failed on one or more platforms', report: res });
       }
 
-      if (idx < queue.length - 1 && delayMs > 0) {
-        console.log(`\n⏳ Tạm nghỉ ${(delayMs / 1000).toFixed(1)}s trước khi xử lý tập tiếp theo...\n`);
-        await new Promise(r => setTimeout(r, delayMs));
+      if (idx < queue.length - 1) {
+        await paceBetweenEpisodes();
       }
     } catch (err) {
+      if (flow.isCircuitBreakerError(err)) {
+        console.error(`\n🛑 [CIRCUIT BREAKER TRIPPED] Dừng ngay toàn bộ vòng lặp tại ${sbItem} (${err.reason}): ${err.message}`);
+        throw err;
+      }
+
       console.error(`\n❌ LỖI TRONG QUY TRÌNH TẠI ${sbItem}: ${err.message}`);
       failed.push({ storyboard: sbItem, error: err.message });
 
@@ -637,6 +738,9 @@ async function runLoop(storyboardPaths = [], options = {}) {
         break;
       }
       console.error(`Bỏ qua tập này và tiếp tục tập kế tiếp trong hàng đợi...`);
+      if (idx < queue.length - 1) {
+        await paceBetweenEpisodes();
+      }
     }
   }
 

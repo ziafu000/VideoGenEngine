@@ -386,7 +386,12 @@ async function renderStoryboard(sb, options = {}) {
     imageModel: cliImageModel = null,
     videoModel: cliVideoModel = null,
     env = process.env,
-    rendersDir = config.RENDERS_DIR
+    rendersDir = config.RENDERS_DIR,
+    circuitBreaker = null,
+    jitterMinMs = undefined,
+    jitterMaxMs = undefined,
+    rng = undefined,
+    sleepFn = undefined
   } = options;
 
   const cliOpts = {
@@ -555,7 +560,16 @@ async function renderStoryboard(sb, options = {}) {
       // Lazy-open provider session (e.g. shared CDP tab for google-flow)
       let session = activeSessions.get(provider.id) || null;
       if (!session && typeof provider.openSession === 'function') {
-        session = await provider.openSession({ sb, options });
+        session = await provider.openSession({
+          sb,
+          options,
+          env,
+          circuitBreaker,
+          jitterMinMs,
+          jitterMaxMs,
+          rng,
+          sleepFn
+        });
         activeSessions.set(provider.id, session);
       }
 
@@ -574,7 +588,12 @@ async function renderStoryboard(sb, options = {}) {
             flowProjectUrl,
             seenHashes,
             session,
-            env
+            env,
+            circuitBreaker,
+            jitterMinMs,
+            jitterMaxMs,
+            rng,
+            sleepFn
           });
           try { lifecycle.writeFileAtomically(hashFile, contentHash, 'utf8'); } catch {}
           results.push({ shotId, status: 'rendered', file: outFile, provider: target.provider, model: target.model, meta: imgRes });
@@ -600,7 +619,12 @@ async function renderStoryboard(sb, options = {}) {
             ingredients: resolvedIngredients,
             seenVideoHashes,
             session,
-            env
+            env,
+            circuitBreaker,
+            jitterMinMs,
+            jitterMaxMs,
+            rng,
+            sleepFn
           });
           try { lifecycle.writeFileAtomically(hashFile, contentHash, 'utf8'); } catch {}
           results.push({ shotId, status: 'rendered', file: outFile, provider: target.provider, model: target.model, meta: vidRes });

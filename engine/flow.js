@@ -18,13 +18,301 @@ const {
   isFatalProviderError
 } = require('./providers/helpers');
 
-async function getFlowClient(existingCdp = null) {
+class FlowCircuitBreakerError extends Error {
+  constructor({
+    reason = 'unknown',
+    message = '',
+    detail = '',
+    consecutiveRefusals = 0,
+    threshold = config.DEFAULT_FLOW_CIRCUIT_BREAKER_THRESHOLD,
+    immediate = true
+  } = {}) {
+    super(message || `[Flow Circuit Breaker] Halted immediately (${reason}): ${detail || 'safety protection triggered'}`);
+    this.name = 'FlowCircuitBreakerError';
+    this.code = 'FLOW_CIRCUIT_BREAKER_TRIPPED';
+    this.circuitBreakerTripped = true;
+    this.fatal = true;
+    this.reason = reason;
+    this.detail = detail;
+    this.consecutiveRefusals = consecutiveRefusals;
+    this.threshold = threshold;
+    this.immediate = Boolean(immediate);
+  }
+}
+
+function isCircuitBreakerError(err) {
+  return Boolean(
+    err && (
+      err instanceof FlowCircuitBreakerError ||
+      err.circuitBreakerTripped === true ||
+      err.code === 'FLOW_CIRCUIT_BREAKER_TRIPPED'
+    )
+  );
+}
+
+/**
+ * Fail-closed circuit breaker for Google Flow automation.
+ *
+ * - Halts immediately on CAPTCHA, human-verification, rate-limit / HTTP 429, or flow-credit-banner.
+ * - Counts consecutive policy refusals and halts when reaching `threshold` (default 2).
+ * - Resets consecutive policy-refusal count to 0 on any successful turn.
+ * - Safety invariant: NEVER solves, clicks through, waits out, or bypasses CAPTCHAs or human verification.
+ */
+class FlowCircuitBreaker {
+  constructor(options = {}) {
+    this.threshold = config.getFlowCircuitBreakerThreshold(options);
+    this.consecutivePolicyRefusals = 0;
+    this.tripped = false;
+    this.tripReason = null;
+    this.tripError = null;
+    this.useJev = options.useJev !== false;
+    this.obstacleFn = typeof options.obstacleFn === 'function' ? options.obstacleFn : null;
+  }
+
+  assertOpen() {
+    if (this.tripped && this.tripError) {
+      throw this.tripError;
+    }
+  }
+
+  recordSuccess() {
+    this.consecutivePolicyRefusals = 0;
+  }
+
+  trip({ reason, detail = '', message = null, immediate = true }) {
+    const cleanDetail = String(detail || '').replace(/[\r\n\t]+/g, ' ').trim();
+    const finalMessage = message ||
+      `[Flow Circuit Breaker] Halted immediately (${reason}): ${cleanDetail || 'account/safety protection triggered'}. Manual intervention required; do not bypass challenges.`;
+    const err = new FlowCircuitBreakerError({
+      reason,
+      message: finalMessage,
+      detail: cleanDetail,
+      consecutiveRefusals: this.consecutivePolicyRefusals,
+      threshold: this.threshold,
+      immediate
+    });
+    this.tripped = true;
+    this.tripReason = reason;
+    this.tripError = err;
+    throw err;
+  }
+
+  recordPolicyRefusal(detail = '') {
+    this.assertOpen();
+    this.consecutivePolicyRefusals += 1;
+    if (this.consecutivePolicyRefusals >= this.threshold) {
+      this.trip({
+        reason: 'consecutive_policy_refusals',
+        detail,
+        immediate: false,
+        message: `[Flow Circuit Breaker] Halted after ${this.consecutivePolicyRefusals} consecutive policy refusals (threshold=${this.threshold}): ${String(detail || '').replace(/[\r\n\t]+/g, ' ').trim() || 'policy refusal'}`
+      });
+    }
+    return {
+      tripped: false,
+      consecutivePolicyRefusals: this.consecutivePolicyRefusals,
+      threshold: this.threshold
+    };
+  }
+
+  inspect(input = {}, inspectOptions = {}) {
+    this.assertOpen();
+    const signal = jev.detectCircuitBreakerSignal(input, {
+      useJev: this.useJev,
+      obstacleFn: this.obstacleFn
+    });
+    if (!signal || !signal.triggered) {
+      return { triggered: false, signal: null };
+    }
+    if (signal.immediate) {
+      const msg = signal.reason === 'flow_credit_banner'
+        ? `[Flow Circuit Breaker] [Google Flow] Insufficient credits (flow-credit-banner): ${signal.detail}`
+        : `[Flow Circuit Breaker] Halted immediately (${signal.reason}): ${signal.detail}`;
+      this.trip({
+        reason: signal.reason,
+        detail: signal.detail,
+        message: msg,
+        immediate: true
+      });
+    }
+    if (signal.reason === 'policy_refusal') {
+      if (inspectOptions && inspectOptions.immediateOnly) {
+        return {
+          triggered: true,
+          tripped: false,
+          signal,
+          consecutivePolicyRefusals: this.consecutivePolicyRefusals,
+          threshold: this.threshold
+        };
+      }
+      const refusalState = this.recordPolicyRefusal(signal.detail);
+      return { triggered: true, signal, ...refusalState };
+    }
+    return { triggered: false, signal };
+  }
+
+  reset() {
+    this.consecutivePolicyRefusals = 0;
+    this.tripped = false;
+    this.tripReason = null;
+    this.tripError = null;
+  }
+}
+
+function getFlowCircuitBreaker(options = {}, cdp = null) {
+  if (options && options.circuitBreaker instanceof FlowCircuitBreaker) {
+    if (cdp && typeof cdp === 'object') cdp._circuitBreaker = options.circuitBreaker;
+    return options.circuitBreaker;
+  }
+  if (cdp && cdp._circuitBreaker instanceof FlowCircuitBreaker) {
+    return cdp._circuitBreaker;
+  }
+  const breaker = new FlowCircuitBreaker({
+    env: options && options.env,
+    threshold: options && options.circuitBreakerThreshold,
+    useJev: options && options.useJev,
+    obstacleFn: options && options.obstacleFn
+  });
+  if (cdp && typeof cdp === 'object') {
+    cdp._circuitBreaker = breaker;
+  }
+  return breaker;
+}
+
+function buildJitterOptions(options = {}) {
+  return {
+    env: options && options.env,
+    minMs: options && options.jitterMinMs,
+    maxMs: options && options.jitterMaxMs,
+    rng: options && options.rng,
+    sleepFn: options && options.sleepFn
+  };
+}
+
+let hasActivatedFlowTab = false;
+
+async function paceTabSwitch(options = {}, contextLabel = 'tab switch') {
+  const delayMs = await config.sleepWithFlowJitter(buildJitterOptions(options));
+  if (delayMs > 0) {
+    console.log(`    [-] [Flow Pacing] Bounded jitter ${(delayMs / 1000).toFixed(2)}s before ${contextLabel}...`);
+  }
+  return delayMs;
+}
+
+async function pacePromptSubmission(cdp, options = {}) {
+  const shouldPace = Boolean(
+    (cdp && cdp._hasSubmittedPrompt) ||
+    (options && options.paceBeforeSubmit)
+  );
+  if (!shouldPace) return 0;
+  const delayMs = await config.sleepWithFlowJitter(buildJitterOptions(options));
+  if (delayMs > 0) {
+    console.log(`    [-] [Flow Pacing] Bounded jitter ${(delayMs / 1000).toFixed(2)}s before next prompt submission...`);
+  }
+  return delayMs;
+}
+
+/**
+ * Inspect active Google Flow DOM state for fail-closed circuit-breaker triggers
+ * (CAPTCHA iframes/widgets, human-verification dialogs, rate limits, and flow-credit-banner).
+ * Never interacts with or attempts to solve/click through any CAPTCHA or verification gate.
+ */
+async function inspectFlowPageForCircuitBreaker(cdp, breaker, options = {}) {
+  if (!cdp || typeof cdp.evaluate !== 'function') return { triggered: false, signal: null };
+  const activeBreaker = breaker || getFlowCircuitBreaker(options, cdp);
+  activeBreaker.assertOpen();
+
+  const snapshot = await cdp.evaluate(`(() => {
+    const isVisible = (el) => {
+      if (!el || el.hidden) return false;
+      if (typeof el.getAttribute === 'function' && el.getAttribute('hidden') !== null) return false;
+      if (typeof getComputedStyle === 'function') {
+        const cs = getComputedStyle(el);
+        if (cs && (cs.display === 'none' || cs.visibility === 'hidden')) return false;
+      }
+      if (typeof el.getBoundingClientRect === 'function') {
+        const r = el.getBoundingClientRect();
+        if (r && (r.width <= 0 || r.height <= 0)) return false;
+      }
+      return true;
+    };
+
+    const warnBtn = document.querySelector('.prompt-warning-button');
+    const warnLabel = warnBtn ? (warnBtn.getAttribute('aria-label') || '') : '';
+
+    const bannerNodes = Array.from(document.querySelectorAll('flow-credit-banner, .credit-banner, [class*="credit-banner"]'));
+    const creditBannerText = bannerNodes
+      .map(el => (el.innerText || el.textContent || '').trim())
+      .filter(Boolean)
+      .join(' ');
+
+    const iframes = Array.from(document.querySelectorAll('iframe'));
+    const hasCaptchaIframe = iframes.some((fr) => {
+      const src = String((fr && (fr.src || (typeof fr.getAttribute === 'function' ? fr.getAttribute('src') : ''))) || '').toLowerCase();
+      if (!src) return false;
+      const isInteractiveChallenge = (
+        src.includes('recaptcha/api2/bframe') ||
+        src.includes('recaptcha/enterprise/bframe') ||
+        src.includes('hcaptcha.com') ||
+        src.includes('challenges.cloudflare.com') ||
+        src.includes('turnstile') ||
+        src.includes('arkoselabs') ||
+        src.includes('funcaptcha')
+      );
+      return isInteractiveChallenge && isVisible(fr);
+    });
+
+    const captchaEls = Array.from(document.querySelectorAll('.g-recaptcha, .h-captcha, .cf-turnstile, .captcha-challenge, [data-captcha]'));
+    const hasCaptchaElement = captchaEls.some(isVisible);
+
+    const alertNodes = Array.from(document.querySelectorAll(
+      '[role="alert"], [role="alertdialog"], [role="dialog"], snack-bar-container, .mat-mdc-snack-bar-container, flow-error-tile'
+    ));
+    const alertText = alertNodes
+      .filter(isVisible)
+      .map(el => (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim())
+      .filter(Boolean)
+      .join(' ');
+
+    return {
+      warnLabel,
+      creditBannerText,
+      hasCreditBanner: creditBannerText.length > 0,
+      hasCaptchaIframe,
+      hasCaptchaElement,
+      alertText
+    };
+  })()`).catch(() => null);
+
+  if (!snapshot || typeof snapshot !== 'object') {
+    return { triggered: false, signal: null };
+  }
+
+  return activeBreaker.inspect({
+    text: snapshot.alertText || '',
+    domSignals: {
+      hasCaptchaIframe: Boolean(snapshot.hasCaptchaIframe),
+      hasCaptchaElement: Boolean(snapshot.hasCaptchaElement),
+      hasCreditBanner: Boolean(snapshot.hasCreditBanner),
+      creditBannerText: snapshot.creditBannerText || '',
+      warnLabel: snapshot.warnLabel || ''
+    }
+  }, { immediateOnly: options.immediateOnly !== false });
+}
+
+async function getFlowClient(existingCdp = null, options = {}) {
   if (existingCdp && typeof existingCdp.isOpen === 'function' && existingCdp.isOpen()) {
     existingCdp.retain();
     return existingCdp;
   }
-  const client = await getClientForPage('flow.google.com');
+  const getClientFn = typeof options.getClientFn === 'function' ? options.getClientFn : getClientForPage;
+  const shouldPaceSwitch = Boolean(options.paceTabSwitch || hasActivatedFlowTab);
+  if (shouldPaceSwitch) {
+    await paceTabSwitch(options, 'Google Flow tab switch');
+  }
+  const client = await getClientFn('flow.google.com');
   await client.send('Page.bringToFront').catch(() => {});
+  hasActivatedFlowTab = true;
   return client;
 }
 
@@ -925,25 +1213,14 @@ async function submitPrompt(promptText, options = {}) {
     console.warn(`[!] [SOP TIMELINE PROMPTING] Lưu ý: Prompt video chưa chứa mốc thời gian (ví dụ: [0.0s - 3.0s]). Đảm bảo áp dụng Timeline Prompting theo WORKFLOW.md §8.10 để tối ưu camera choreography.`);
   }
 
-  const cdp = await getFlowClient(options.cdp);
+  const cdp = await getFlowClient(options.cdp, options);
+  const breaker = getFlowCircuitBreaker(options, cdp);
   try {
-    // Check if Google Flow is out of credits before submitting
-    const creditState = await cdp.evaluate(`(() => {
-      const warnBtn = document.querySelector('.prompt-warning-button');
-      const bannerNodes = Array.from(document.querySelectorAll('flow-credit-banner, .credit-banner, [class*="credit-banner"]'));
-      const bannerText = bannerNodes
-        .map(el => (el.innerText || el.textContent || '').trim())
-        .filter(Boolean)
-        .join(' ');
-      return {
-        warnLabel: warnBtn ? (warnBtn.getAttribute('aria-label') || '') : '',
-        bannerText
-      };
-    })()`);
-    const creditCheck = detectInsufficientCredits(creditState);
-    if (creditCheck.outOfCredits) {
-      throw new Error(`[Google Flow] Insufficient credits: ${creditCheck.msg}`);
-    }
+    // Fail-closed pre-submission inspection (CAPTCHA, human verification, rate limit, flow-credit-banner)
+    await inspectFlowPageForCircuitBreaker(cdp, breaker, options);
+
+    // Bounded random jitter between consecutive prompt submissions
+    await pacePromptSubmission(cdp, options);
 
     const inputRes = await cdp.evaluate(`(() => {
       const pm = document.querySelector('.ProseMirror');
@@ -1012,8 +1289,15 @@ async function submitPrompt(promptText, options = {}) {
       }
     }
 
+    if (clickRes && clickRes.submitted && cdp && typeof cdp === 'object') {
+      cdp._hasSubmittedPrompt = true;
+    }
+
     // Give 3.5s for Google Flow + reCAPTCHA Enterprise to register the generation and insert the pending tile
-    await sleep(3500);
+    const postSubmitWaitMs = options.postSubmitWaitMs !== undefined ? Math.max(0, Number(options.postSubmitWaitMs) || 0) : 3500;
+    if (postSubmitWaitMs > 0) {
+      await sleep(postSubmitWaitMs);
+    }
 
     return { ...inputRes, ...clickRes };
   } finally {
@@ -1043,14 +1327,20 @@ function classifyPromptRefusal(text) {
 
 // 5. Wait for render to complete (pending tile appears then disappears)
 async function waitForRender(timeoutSec = 240, options = {}) {
-  const cdp = await getFlowClient(options.cdp);
+  const cdp = await getFlowClient(options.cdp, options);
+  const breaker = getFlowCircuitBreaker(options, cdp);
+  const pollIntervalMs = options.pollIntervalMs !== undefined ? Math.max(10, Number(options.pollIntervalMs) || 10) : 3000;
   try {
+    breaker.assertOpen();
     let hasSeenPending = false;
     const start = Date.now();
     process.stdout.write('[-] Đang render trên Google Flow: ');
 
     while ((Date.now() - start) < timeoutSec * 1000) {
-      await sleep(3000);
+      await sleep(pollIntervalMs);
+      // Fail-closed check for CAPTCHA, human verification, rate limit, or flow-credit-banner
+      await inspectFlowPageForCircuitBreaker(cdp, breaker, options);
+
       const state = await cdp.evaluate(`(() => {
         const tiles = Array.from(document.querySelectorAll('flow-video-tile'));
         const tile0 = tiles[0];
@@ -1083,8 +1373,23 @@ async function waitForRender(timeoutSec = 240, options = {}) {
 
       const refusalCandidate = state.refusal || state.error;
       if (refusalCandidate) {
+        // Inspect immediately for CAPTCHA / human verification / rate limit / credit banner / policy refusal
+        const inspection = breaker.inspect({ text: refusalCandidate });
+        if (inspection.triggered && inspection.signal && inspection.signal.reason === 'policy_refusal') {
+          process.stdout.write('\n');
+          const refErr = new Error(`Google Flow từ chối câu lệnh chính sách [Policy Refusal ${breaker.consecutivePolicyRefusals}/${breaker.threshold}]: ${refusalCandidate}`);
+          refErr.isPolicyRefusal = true;
+          throw refErr;
+        }
         const jRef = classifyPromptRefusal(refusalCandidate);
-        if (jRef.choice === 'refusal' || jRef.choice === 'error') {
+        if (jRef.choice === 'refusal') {
+          breaker.recordPolicyRefusal(refusalCandidate);
+          process.stdout.write('\n');
+          const refErr = new Error(`Google Flow từ chối câu lệnh chính sách [TypeSafe Jev: ${jRef.choice}]: ${refusalCandidate}`);
+          refErr.isPolicyRefusal = true;
+          throw refErr;
+        }
+        if (jRef.choice === 'error') {
           process.stdout.write('\n');
           throw new Error(`Google Flow từ chối câu lệnh chính sách [TypeSafe Jev: ${jRef.choice}]: ${refusalCandidate}`);
         }
@@ -1094,6 +1399,7 @@ async function waitForRender(timeoutSec = 240, options = {}) {
         hasSeenPending = true;
         process.stdout.write(state.pct ? `[${state.pct}]` : '*');
       } else if (hasSeenPending && state.isReady) {
+        breaker.recordSuccess();
         process.stdout.write(' ✓ XONG!\n');
         return true;
       } else {
@@ -1654,11 +1960,14 @@ function buildCharacterRouteUrl(flowProjectUrl, currentUrl = '') {
 async function openFlowProject(projectUrl, options = {}) {
   if (!projectUrl) return false;
   const targetBase = String(projectUrl).replace(/\/+$/, '');
-  const cdp = await getFlowClient(options.cdp);
+  const cdp = await getFlowClient(options.cdp, options);
   try {
     const currentUrl = await cdp.evaluate('location.href').catch(() => '');
     const currentNorm = String(currentUrl || '').split('?')[0].replace(/\/+$/, '');
     if (currentNorm !== targetBase) {
+      if (currentNorm.length > 0 || options.paceTabSwitch) {
+        await paceTabSwitch(options, 'Google Flow project switch');
+      }
       console.log(`    [-] Mở dự án Google Flow chỉ định: ${targetBase}`);
       cdp._verifiedFlowSettings = null;
       await cdp.send('Page.navigate', { url: targetBase });
@@ -1950,6 +2259,9 @@ async function createCharacterAssets(sb, options = {}) {
       }
 
       console.log(`\n>>> [${i + 1}/${characters.length}] Tạo tài sản nhân vật trên Flow /character: "${ch.name}"`);
+      if (i > 0) {
+        await paceTabSwitch(options, 'Google Flow /character tab switch');
+      }
       cdp._verifiedFlowSettings = null;
       await cdp.send('Page.navigate', { url: charRouteUrl });
       const navStart = Date.now();
@@ -1972,7 +2284,7 @@ async function createCharacterAssets(sb, options = {}) {
       // Submit portrait prompt
       console.log(`    [-] Gửi portrait_prompt (${charModelSpec.displayName})...`);
       const portraitBaseline = await getCharacterGenerationSnapshot(cdp);
-      const portraitSubmit = await submitPrompt(ch.portrait_prompt, { cdp });
+      const portraitSubmit = await submitPrompt(ch.portrait_prompt, { ...options, cdp });
       if (!portraitSubmit || portraitSubmit.error || !portraitSubmit.submitted) {
         throw new Error(`Không thể gửi portrait_prompt cho "${ch.name}": ${(portraitSubmit && (portraitSubmit.error || portraitSubmit.reason)) || 'submit failed'}`);
       }
@@ -2029,7 +2341,7 @@ async function createCharacterAssets(sb, options = {}) {
         await selectCharacterImageModel(cdp, charModelSpec);
         await clearCharacters({ cdp });
         const bodyBaseline = await getCharacterGenerationSnapshot(cdp);
-        const bodySubmit = await submitPrompt(ch.body_prompt, { cdp });
+        const bodySubmit = await submitPrompt(ch.body_prompt, { ...options, cdp });
         if (!bodySubmit || bodySubmit.error || !bodySubmit.submitted) {
           throw new Error(`Không thể gửi body_prompt cho "${ch.name}": ${(bodySubmit && (bodySubmit.error || bodySubmit.reason)) || 'submit failed'}`);
         }
@@ -2691,17 +3003,18 @@ function toOriginalFlowImageUrl(src) {
 }
 
 // 8. Generate image via Google Flow (default: Nano Banana 3) with in-browser Base64 fetch & Zero-Dupe Guard
-async function generateImage({
-  prompt,
-  outputPath,
-  ratio = '16:9',
-  model = null,
-  modelSpec = null,
-  seenHashes = null,
-  timeoutSec = 80,
-  retries = 3,
-  cdp: existingCdp = null
-}) {
+async function generateImage(options = {}) {
+  const {
+    prompt,
+    outputPath,
+    ratio = '16:9',
+    model = null,
+    modelSpec = null,
+    seenHashes = null,
+    timeoutSec = 80,
+    retries = 3,
+    cdp: existingCdp = null
+  } = options;
   const effectiveSpec = (modelSpec && typeof modelSpec === 'object' && modelSpec.domLabels)
     ? modelSpec
     : catalog.resolveModelSpec(model || catalog.DEFAULT_IMAGE_MODEL_ID, { modality: 'image', provider: 'google-flow' });
@@ -2709,10 +3022,19 @@ async function generateImage({
     throw new Error(`[Flow Preflight Error] Model "${model}" không tương thích với chế độ tạo ảnh (image) của Google Flow.`);
   }
   const effectiveModel = effectiveSpec.displayName;
-  const cdp = await getFlowClient(existingCdp);
+  const cdp = await getFlowClient(existingCdp, options);
+  const breaker = getFlowCircuitBreaker(options, cdp);
+  const pollIntervalMs = options.pollIntervalMs !== undefined ? Math.max(10, Number(options.pollIntervalMs) || 10) : 1500;
   try {
+    breaker.assertOpen();
     await ensureFlowSettings({ mode: 'image', ratio, model: effectiveModel, modelSpec: effectiveSpec, cdp });
     for (let attempt = 1; attempt <= retries; attempt++) {
+      // Fail-closed inspection before each submission (CAPTCHA, human verification, rate limit, flow-credit-banner)
+      await inspectFlowPageForCircuitBreaker(cdp, breaker, options);
+
+      // Bounded random jitter between consecutive prompt submissions
+      await pacePromptSubmission(cdp, options);
+
       // Wait for any pre-existing pending tile from previous shot to complete
       for (let w0 = 0; w0 < 45; w0++) {
         const stillPending = await cdp.evaluate('!!document.querySelector("flow-pending-tile")');
@@ -2782,6 +3104,9 @@ async function generateImage({
         await cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', windowsVirtualKeyCode: 13, text: '\r' });
         await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', windowsVirtualKeyCode: 13, text: '\r' });
       }
+      if (cdp && typeof cdp === 'object') {
+        cdp._hasSubmittedPrompt = true;
+      }
 
       // Wait up to 4.5s for reCAPTCHA + pending tile to appear
       let hasPending = false;
@@ -2803,32 +3128,51 @@ async function generateImage({
       let seenPending = hasPending;
 
       while (Date.now() - startWait < timeoutSec * 1000) {
-        await sleep(1500);
+        await sleep(pollIntervalMs);
+
+        // Fail-closed inspection on every poll tick (never wait out or bypass CAPTCHA/human verification/rate limits)
+        await inspectFlowPageForCircuitBreaker(cdp, breaker, options);
 
         // Track pending state
         const curPending = await cdp.evaluate('!!document.querySelector("flow-pending-tile")');
         if (curPending) seenPending = true;
 
-        // Check for error tile or rate limit card
+        // Check for error tile, policy refusal, or rate limit card
         const errText = await cdp.evaluate(`(() => {
           const cards = document.querySelectorAll('flow-error-tile, [class*="error"], mat-card');
           for (const c of cards) {
-            if (c.innerText && (c.innerText.includes('Không thành công') || c.innerText.includes('hoạt động bất thường') || c.innerText.includes('unusual activity'))) {
-              return c.innerText;
+            const txt = (c.innerText || c.textContent || '').trim();
+            if (txt && (
+              txt.includes('Không thành công') ||
+              txt.includes('hoạt động bất thường') ||
+              txt.includes('unusual activity') ||
+              txt.includes('vi phạm') ||
+              /policy|violate|refused|blocked|rate limit|too many requests|429|captcha|verify you are human/i.test(txt)
+            )) {
+              return txt;
             }
           }
           return null;
         })()`);
 
         if (errText) {
-          console.warn(`    └─ [!] Phát hiện cảnh báo giãn cách Google Flow ("${errText.replace(/\\n/g, ' ').slice(0, 50)}..."), tạm dừng 10s và tải lại trang...`);
-          await sleep(10000);
-          try {
-            cdp._verifiedFlowSettings = null;
-            await cdp.send('Page.reload');
-            await sleep(5000);
-            await ensureFlowSettings({ mode: 'image', ratio, model: effectiveModel, modelSpec: effectiveSpec, cdp });
-          } catch {}
+          // Circuit breaker inspects first: halts immediately on CAPTCHA/human-verify/rate-limit/credit-banner
+          // or consecutive policy refusals >= threshold (NEVER retries or reloads when tripped).
+          const inspection = breaker.inspect({ text: errText });
+          if (!inspection.triggered && classifyPromptRefusal(errText).choice === 'refusal') {
+            breaker.recordPolicyRefusal(errText);
+          }
+
+          console.warn(`    └─ [!] Phát hiện cảnh báo Google Flow ("${errText.replace(/\n/g, ' ').slice(0, 60)}..."), tạm dừng và tải lại trang...`);
+          if (attempt < retries) {
+            await sleep(10000);
+            try {
+              cdp._verifiedFlowSettings = null;
+              await cdp.send('Page.reload');
+              await sleep(5000);
+              await ensureFlowSettings({ mode: 'image', ratio, model: effectiveModel, modelSpec: effectiveSpec, cdp });
+            } catch {}
+          }
           break;
         }
 
@@ -2913,6 +3257,7 @@ async function generateImage({
       lifecycle.writeFileAtomically(outputPath, buf);
       const byteSize = buf.length;
       if (seenHashes) seenHashes.add(hash);
+      breaker.recordSuccess();
       await pruneFlowDomMemory(cdp);
       console.log(`    [✓] Đã lưu ảnh (${effectiveModel}): ${outputPath} (${(byteSize / 1024).toFixed(1)} KB, MD5: ${hash.slice(0, 8)})`);
       return { path: outputPath, hash, size: byteSize, model: effectiveModel };
@@ -2928,23 +3273,24 @@ async function generateImage({
  * and automatic recovery on unusual-activity / timeout cards. Used by both `renderStoryboard`
  * and `engine/providers/google_flow.js`.
  */
-async function generateVideoShot({
-  shotId = 'shot_01',
-  prompt,
-  outputPath,
-  ratio = '16:9',
-  resolution = '1080p',
-  clipDuration = 10,
-  durationLabel = null,
-  flowMode = null,
-  model = null,
-  modelSpec = null,
-  ingredients = [],
-  seenVideoHashes = null,
-  maxAttempts = 3,
-  timeoutSec = 240,
-  cdp: existingCdp = null
-}) {
+async function generateVideoShot(options = {}) {
+  const {
+    shotId = 'shot_01',
+    prompt,
+    outputPath,
+    ratio = '16:9',
+    resolution = '1080p',
+    clipDuration = 10,
+    durationLabel = null,
+    flowMode = null,
+    model = null,
+    modelSpec = null,
+    ingredients = [],
+    seenVideoHashes = null,
+    maxAttempts = 3,
+    timeoutSec = 240,
+    cdp: existingCdp = null
+  } = options;
   const effectiveSpec = (modelSpec && typeof modelSpec === 'object' && modelSpec.domLabels)
     ? modelSpec
     : catalog.resolveModelSpec(model || catalog.DEFAULT_VIDEO_MODEL_ID, { modality: 'video', provider: 'google-flow' });
@@ -2954,9 +3300,11 @@ async function generateVideoShot({
   const effectiveModel = effectiveSpec.displayName;
   const effectiveDurationLabel = durationLabel || `${clipDuration} giây`;
   const effectiveFlowMode = resolveEffectiveFlowMode(flowMode, ingredients);
-  const cdp = await getFlowClient(existingCdp);
+  const cdp = await getFlowClient(existingCdp, options);
+  const breaker = getFlowCircuitBreaker(options, cdp);
 
   try {
+    breaker.assertOpen();
     let activePrompt = prompt;
     for (let attempt = 1; attempt <= maxAttempts; attempt++) {
       try {
@@ -2979,11 +3327,19 @@ async function generateVideoShot({
           await addIngredient(ing, { cdp });
         }
         console.log(`    [-] [${effectiveModel}] Gửi câu lệnh (lần ${attempt}/${maxAttempts}): "${String(activePrompt || '').slice(0, 50)}..."`);
-        const submitRes = await submitPrompt(activePrompt, { cdp });
+        const submitRes = await submitPrompt(activePrompt, {
+          ...options,
+          cdp,
+          circuitBreaker: breaker
+        });
         if (!submitRes || submitRes.error || !submitRes.submitted) {
           throw new Error(`Không thể gửi câu lệnh cho ${shotId}: ${(submitRes && (submitRes.error || submitRes.reason)) || 'submit failed'}`);
         }
-        await waitForRender(timeoutSec, { cdp });
+        await waitForRender(timeoutSec, {
+          ...options,
+          cdp,
+          circuitBreaker: breaker
+        });
         await downloadLatest(outputPath, { resolution, cdp });
 
         let vHash = null;
@@ -2998,6 +3354,7 @@ async function generateVideoShot({
           if (seenVideoHashes) seenVideoHashes.add(vHash);
         }
 
+        breaker.recordSuccess();
         await pruneFlowDomMemory(cdp);
         const probe = verifyVideoFileWithFfprobe(outputPath);
         return {
@@ -3008,11 +3365,18 @@ async function generateVideoShot({
           model: effectiveModel
         };
       } catch (shotErr) {
+        if (isCircuitBreakerError(shotErr)) {
+          throw shotErr;
+        }
+        if (!shotErr.isPolicyRefusal) {
+          breaker.inspect({ text: shotErr && shotErr.message ? shotErr.message : String(shotErr) });
+        }
+
         console.warn(`    [!] Lỗi ở lần thử ${attempt}/${maxAttempts} cho ${shotId}: ${shotErr.message}`);
         await clearCharacters({ cdp }).catch(() => {});
 
         const errKind = classifyFlowShotError(shotErr.message);
-        if (errKind === 'insufficient_credits' || String(shotErr.message || '').includes('[Flow Preflight Error]')) {
+        if (errKind === 'insufficient_credits' || errKind === 'circuit_breaker' || String(shotErr.message || '').includes('[Flow Preflight Error]')) {
           throw shotErr;
         }
 
@@ -3101,6 +3465,7 @@ function sanitizePromptForPolicyRetry(prompt) {
 function classifyFlowShotError(message) {
   const msg = String(message || '');
   const lower = msg.toLowerCase();
+  if (lower.includes('[flow circuit breaker]') || lower.includes('flow_circuit_breaker_tripped')) return 'circuit_breaker';
   if (lower.includes('insufficient credits') || lower.includes('tín dụng')) return 'insufficient_credits';
   if (lower.includes('hoạt động bất thường') || lower.includes('unusual activity') || lower.includes('tiện ích trình duyệt')) {
     return 'unusual_activity';
@@ -3110,6 +3475,11 @@ function classifyFlowShotError(message) {
 }
 
 module.exports = {
+  FlowCircuitBreakerError,
+  FlowCircuitBreaker,
+  isCircuitBreakerError,
+  getFlowCircuitBreaker,
+  inspectFlowPageForCircuitBreaker,
   detectInsufficientCredits,
   classifyFlowShotError,
   sanitizePromptForPolicyRetry,

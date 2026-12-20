@@ -122,6 +122,9 @@ async function runDoctor() {
     allOk = false;
   }
 
+  // 5c. Flow Anti-Ban Pacing & Circuit Breaker Guardrails
+  checkFlowGuardrails();
+
   // 7. TypeSafe Jev AI Key Check
   const tsKey = process.env.TYPESAFE_API_KEY;
   if (tsKey && tsKey.trim().length > 0) {
@@ -586,10 +589,62 @@ async function checkCdpIsolation(options = {}) {
   return result;
 }
 
+function checkFlowGuardrails(options = {}) {
+  const env = (options && options.env) || process.env;
+  const silent = Boolean(options.silent);
+  const log = silent ? () => {} : (msg) => console.log(msg);
+  const warnings = [];
+
+  const rawMin = env.FLOW_JITTER_MIN_MS;
+  const rawMax = env.FLOW_JITTER_MAX_MS;
+  const rawThreshold = env.FLOW_CIRCUIT_BREAKER_THRESHOLD;
+
+  const isNonNegIntStr = (v) => /^\d+$/.test(String(v).trim());
+  const isPosIntStr = (v) => /^\d+$/.test(String(v).trim()) && parseInt(String(v).trim(), 10) >= 1;
+
+  if (rawMin !== undefined && String(rawMin).trim() !== '' && !isNonNegIntStr(rawMin)) {
+    warnings.push(`FLOW_JITTER_MIN_MS="${rawMin}" is not a non-negative integer; using default ${config.DEFAULT_FLOW_JITTER_MIN_MS}ms`);
+  }
+  if (rawMax !== undefined && String(rawMax).trim() !== '' && !isNonNegIntStr(rawMax)) {
+    warnings.push(`FLOW_JITTER_MAX_MS="${rawMax}" is not a non-negative integer; using default ${config.DEFAULT_FLOW_JITTER_MAX_MS}ms`);
+  }
+  if (
+    rawMin !== undefined && String(rawMin).trim() !== '' && isNonNegIntStr(rawMin) &&
+    rawMax !== undefined && String(rawMax).trim() !== '' && isNonNegIntStr(rawMax) &&
+    parseInt(String(rawMin).trim(), 10) > parseInt(String(rawMax).trim(), 10)
+  ) {
+    warnings.push(`FLOW_JITTER_MIN_MS (${rawMin}) exceeds FLOW_JITTER_MAX_MS (${rawMax}); bounds will be auto-swapped`);
+  }
+  if (rawThreshold !== undefined && String(rawThreshold).trim() !== '' && !isPosIntStr(rawThreshold)) {
+    warnings.push(`FLOW_CIRCUIT_BREAKER_THRESHOLD="${rawThreshold}" must be a positive integer >= 1; using default ${config.DEFAULT_FLOW_CIRCUIT_BREAKER_THRESHOLD}`);
+  }
+
+  const { minMs, maxMs } = config.getFlowJitterConfig({ env });
+  const threshold = config.getFlowCircuitBreakerThreshold({ env });
+
+  if (warnings.length === 0) {
+    log(`  [✓] Flow Anti-Ban Guardrails: Jitter ${minMs}-${maxMs}ms | Circuit Breaker threshold=${threshold} (fail-closed)`);
+  } else {
+    log(`  [!] Flow Anti-Ban Guardrails: Effective Jitter ${minMs}-${maxMs}ms | Circuit Breaker threshold=${threshold}`);
+    for (const w of warnings) {
+      log(`      └─ Warning: ${w}`);
+    }
+  }
+
+  return {
+    ok: warnings.length === 0,
+    warnings,
+    minMs,
+    maxMs,
+    threshold
+  };
+}
+
 module.exports = {
   runDoctor,
   runSecurityChecks,
   checkCdpIsolation,
+  checkFlowGuardrails,
   buildLeakPatterns,
   escapeRegex,
   isBinaryFile,

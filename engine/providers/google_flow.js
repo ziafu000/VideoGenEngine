@@ -14,9 +14,11 @@ const flow = require('../flow');
 const catalog = require('./catalog');
 
 async function openSession(options = {}) {
-  const cdp = await flow.getFlowClient(options.cdp || null);
+  const cdp = await flow.getFlowClient(options.cdp || null, options);
+  const circuitBreaker = flow.getFlowCircuitBreaker(options, cdp);
   return {
     cdp,
+    circuitBreaker,
     openedProjectUrl: null
   };
 }
@@ -69,7 +71,13 @@ async function generateImage(options = {}) {
     seenHashes,
     timeoutSec,
     retries,
-    cdp: activeCdp
+    cdp: activeCdp,
+    circuitBreaker: options.circuitBreaker || (session && session.circuitBreaker) || null,
+    env: options.env,
+    jitterMinMs: options.jitterMinMs,
+    jitterMaxMs: options.jitterMaxMs,
+    rng: options.rng,
+    sleepFn: options.sleepFn
   });
 
   return {
@@ -123,7 +131,13 @@ async function generateVideo(options = {}) {
     seenVideoHashes,
     maxAttempts,
     timeoutSec,
-    cdp: activeCdp
+    cdp: activeCdp,
+    circuitBreaker: options.circuitBreaker || (session && session.circuitBreaker) || null,
+    env: options.env,
+    jitterMinMs: options.jitterMinMs,
+    jitterMaxMs: options.jitterMaxMs,
+    rng: options.rng,
+    sleepFn: options.sleepFn
   });
 
   return {
@@ -176,8 +190,11 @@ async function healthCheck() {
 }
 
 function isFatalError(err, msg = null) {
+  if (flow.isCircuitBreakerError(err)) return true;
   const text = msg !== null && msg !== undefined ? String(msg) : String((err && err.message) || err || '');
-  return flow.classifyFlowShotError(text) === 'insufficient_credits' ||
+  const kind = flow.classifyFlowShotError(text);
+  return kind === 'insufficient_credits' ||
+    kind === 'circuit_breaker' ||
     text.includes('[Flow Preflight Error]');
 }
 
