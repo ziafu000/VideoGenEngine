@@ -210,11 +210,11 @@ class JevHelper {
     }
 
     // 6. Optional TypeSafe Jev semantic obstacle classification fallback
-    if (text && !isUpscaleToast && options.useJev !== false) {
+    if (textWithoutPassiveRecaptchaFooter && !isUpscaleToast && options.useJev !== false) {
       const obstacleFn = typeof options.obstacleFn === 'function' ? options.obstacleFn : JevHelper.obstacle;
       let obs = null;
       try {
-        obs = obstacleFn(text);
+        obs = obstacleFn(textWithoutPassiveRecaptchaFooter);
       } catch {
         obs = null;
       }

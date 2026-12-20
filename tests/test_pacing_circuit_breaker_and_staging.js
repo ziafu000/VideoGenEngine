@@ -1751,6 +1751,31 @@ async function testReviewRegressions() {
   assert.strictEqual(passiveEnPlusChallenge.immediate, true);
   assert.strictEqual(passiveEnPlusChallenge.reason, 'captcha');
 
+  let jevOnlyFooterCalls = 0;
+  const jevOnlyFooterSig = jev.detectCircuitBreakerSignal('Protected by reCAPTCHA', {
+    useJev: true,
+    obstacleFn: () => { jevOnlyFooterCalls++; return { has_obstacle: true, obstacle_type: 'captcha' }; }
+  });
+  assert.strictEqual(jevOnlyFooterSig.triggered, false, 'Passive footer alone must not trigger via Jev obstacle fallback');
+  assert.strictEqual(jevOnlyFooterCalls, 0, 'Jev obstacle fallback must not be called when scrubbed text is empty');
+
+  const receivedJevInputs = [];
+  const jevFooterWithPolicySig = jev.detectCircuitBreakerSignal(
+    'Protected by reCAPTCHA and the Google Privacy Policy apply.',
+    {
+      useJev: true,
+      obstacleFn: (t) => {
+        receivedJevInputs.push(t);
+        return /recaptcha/i.test(t)
+          ? { has_obstacle: true, obstacle_type: 'captcha' }
+          : { has_obstacle: false };
+      }
+    }
+  );
+  assert.strictEqual(jevFooterWithPolicySig.triggered, false, 'Jev obstacle fallback must receive scrubbed text without passive reCAPTCHA phrase');
+  assert.strictEqual(receivedJevInputs.length, 1);
+  assert.strictEqual(/recaptcha/i.test(receivedJevInputs[0]), false, 'Scrubbed text passed to obstacleFn must omit passive reCAPTCHA phrase');
+
   // 5m. Facebook and TikTok --stage-only keep visibility and schedule consistent and respect platform schedules
   const fbYtOnlySbId = `fb_yt_only_${process.pid}`;
   const fbYtOnlySbPath = path.join(tmpRoot, `${fbYtOnlySbId}.json`);
