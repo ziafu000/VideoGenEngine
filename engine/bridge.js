@@ -6,18 +6,60 @@ const config = require('./config');
 const lifecycle = require('./lifecycle');
 const { sleep, listPages, resolveCdpUrl, verifyCdpIsolation } = require('./cdp');
 
-function resolveRenderLaunchPort(options = {}) {
+function isWslEnvironment(options = {}) {
+  if (options && options.isWsl !== undefined) return Boolean(options.isWsl);
+  const platform = (options && options.platform) || process.platform;
+  if (platform !== 'linux') return false;
+  const env = (options && options.env) || process.env;
+  return fs.existsSync('/mnt/c/Windows') || Boolean(env && env.WSL_DISTRO_NAME);
+}
+
+function resolveRenderBridgePorts(options = {}) {
   const renderCfg = config.getCdpRenderConfig(options);
   const publishCfg = config.getCdpPublishConfig(options);
-  if (renderCfg.portSource === 'default' && publishCfg.port !== 9222) {
-    return 9222;
+  const renderPort = Number.isInteger(renderCfg.port) ? renderCfg.port : config.DEFAULT_CDP_RENDER_PORT;
+  const publishPort = Number.isInteger(publishCfg.port) ? publishCfg.port : config.DEFAULT_CDP_PUBLISH_PORT;
+  const isWsl = isWslEnvironment(options);
+
+  if (!isWsl) {
+    const launchPort = (renderCfg.portSource === 'default' && publishPort !== 9222)
+      ? 9222
+      : renderPort;
+    return {
+      isWsl: false,
+      launchPort,
+      proxyListenPort: null
+    };
   }
-  return Number.isInteger(renderCfg.port) ? renderCfg.port : config.DEFAULT_CDP_RENDER_PORT;
+
+  const proxyListenPort = renderPort;
+  let launchPort = null;
+  const preferredTargets = [9222];
+  for (let delta = 1; delta <= 10; delta++) {
+    preferredTargets.push(proxyListenPort - delta);
+    preferredTargets.push(proxyListenPort + delta);
+  }
+  for (const candidate of preferredTargets) {
+    if (candidate >= 1 && candidate <= 65535 && candidate !== proxyListenPort && candidate !== publishPort) {
+      launchPort = candidate;
+      break;
+    }
+  }
+  if (launchPort === null) {
+    launchPort = 9222;
+  }
+
+  return {
+    isWsl: true,
+    launchPort,
+    proxyListenPort
+  };
 }
 
 async function isBridgeRunning(options = {}) {
   const context = (options && options.context) ? String(options.context).trim().toLowerCase() : 'render';
   const fetchFn = typeof options.fetchFn === 'function' ? options.fetchFn : fetch;
+  const platform = (options && options.platform) || process.platform;
   if (context === 'publish') {
     const publishUrl = resolveCdpUrl({ context: 'publish', ...options });
     try {
@@ -35,7 +77,7 @@ async function isBridgeRunning(options = {}) {
   const hasExplicitPort = renderCfg.portSource !== 'default';
   const hostLower = String(renderCfg.host || '').trim().toLowerCase();
   const isLocalHost = hostLower === '127.0.0.1' || hostLower === 'localhost' || hostLower === '::1' || hostLower === '[::1]';
-  if (!hasExplicitPort && (process.platform === 'win32' || process.platform === 'darwin' || isLocalHost)) {
+  if (!hasExplicitPort && (platform === 'win32' || platform === 'darwin' || isLocalHost)) {
     for (const port of [9222, 9223]) {
       if (port === publishCfg.port) continue;
       const localUrl = `http://127.0.0.1:${port}`;
@@ -68,19 +110,17 @@ async function isBridgeRunning(options = {}) {
   return false;
 }
 
-function syncHardenedProxyScript() {
-  const winUser = String(config.WIN_USER || '').replace(/[^a-zA-Z0-9._ -]/g, '');
-  if (process.platform === 'darwin') {
+function syncHardenedProxyScript(options = {}) {
+  const winUser = String((options && options.winUser) || config.WIN_USER || '').replace(/[^a-zA-Z0-9._ -]/g, '');
+  if (!isWslEnvironment(options)) {
     return { winUser, winProxyPath: null };
   }
   const proxyScriptSrc = path.join(__dirname, 'cdp_proxy.js');
-  const winProxyPath = process.platform === 'win32'
-    ? path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local'), 'Google', 'Chrome', 'cdp_proxy.js')
-    : `/mnt/c/Users/${winUser}/AppData/Local/Google/Chrome/cdp_proxy.js`;
+  const winProxyPath = `/mnt/c/Users/${winUser}/AppData/Local/Google/Chrome/cdp_proxy.js`;
   if (winUser && fs.existsSync(proxyScriptSrc)) {
     try {
       const destDir = path.dirname(winProxyPath);
-      if (process.platform === 'win32' || fs.existsSync('/mnt/c/Users')) {
+      if (fs.existsSync('/mnt/c/Users')) {
         if (!fs.existsSync(destDir)) fs.mkdirSync(destDir, { recursive: true });
         fs.copyFileSync(proxyScriptSrc, winProxyPath);
       }
@@ -89,6 +129,77 @@ function syncHardenedProxyScript() {
     }
   }
   return { winUser, winProxyPath };
+}
+
+function buildWindowsBridgePowerShell(options = {}) {
+  const renderCfg = config.getCdpRenderConfig(options);
+  const { isWsl, launchPort, proxyListenPort } = resolveRenderBridgePorts(options);
+  const safeQuote = (val) => String(val || '').replace(/["'`$;|&<>]/g, '');
+  const winUser = String((options && options.winUser) || config.WIN_USER || '').replace(/[^a-zA-Z0-9._ -]/g, '');
+  const chromeUserData = safeQuote(renderCfg.userDataDir);
+  const chromeProfile = safeQuote(renderCfg.profile);
+  const chromeFlags = [`--remote-debugging-port=${launchPort}`, '--remote-debugging-address=127.0.0.1'];
+  if (chromeUserData) chromeFlags.push(`--user-data-dir="${chromeUserData}"`);
+  if (chromeProfile) chromeFlags.push(`--profile-directory="${chromeProfile}"`);
+  const psChromeArgList = chromeFlags.map(f => `'${f}'`).join(', ');
+
+  let psCmd = `
+      $listening = Get-NetTCPConnection -LocalPort ${launchPort} -State Listen -ErrorAction SilentlyContinue
+      if (-not $listening) {
+          $chromeLnk = if ($env:CHROME_SHORTCUT_PATH -and (Test-Path $env:CHROME_SHORTCUT_PATH)) { $env:CHROME_SHORTCUT_PATH } else { (Get-ChildItem -Path "C:\\Users\\${winUser}\\Desktop\\*Chrome*.lnk" -ErrorAction SilentlyContinue | Select-Object -First 1).FullName }
+          if ($chromeLnk -and (Test-Path $chromeLnk)) {
+              $sh = New-Object -ComObject WScript.Shell
+              $target = $sh.CreateShortcut($chromeLnk)
+              $lnkArgs = $target.Arguments
+              if ($lnkArgs -match '--remote-debugging-port=\\d+') { $lnkArgs = $lnkArgs -replace '--remote-debugging-port=\\d+', '--remote-debugging-port=${launchPort}' } else { $lnkArgs += ' --remote-debugging-port=${launchPort}' }
+              if ($lnkArgs -notmatch '--remote-debugging-address=') { $lnkArgs += ' --remote-debugging-address=127.0.0.1' }
+              Start-Process $target.TargetPath -ArgumentList $lnkArgs.Trim()
+          } else {
+              Start-Process 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe' -ArgumentList @(${psChromeArgList})
+          }
+          Start-Sleep -Seconds 3
+      }`;
+
+  if (isWsl) {
+    const wslHostIp = String(renderCfg.host || config.WIN_HOST || '');
+    const wslGuestIp = String(
+      (options && options.wslGuestIp !== undefined)
+        ? options.wslGuestIp
+        : (config.getWslGuestIp ? config.getWslGuestIp() : '')
+    );
+    psCmd += `
+      # Find WSL guest IP to explicitly authorize in CDP_ALLOWED_CLIENTS
+      $wslHostIp = ${JSON.stringify(wslHostIp)}
+      $wslGuestIp = ${JSON.stringify(wslGuestIp)}
+      if ($wslHostIp) { $env:CDP_PROXY_BIND = $wslHostIp }
+      if ($wslGuestIp -and $wslHostIp) {
+          $env:CDP_ALLOWED_CLIENTS = "$wslHostIp,$wslGuestIp,127.0.0.1"
+      } elseif ($wslHostIp) {
+          $env:CDP_ALLOWED_CLIENTS = "$wslHostIp,127.0.0.1"
+      }
+
+      $proxyConns = Get-NetTCPConnection -LocalPort ${proxyListenPort} -ErrorAction SilentlyContinue
+      $hasHostBind = $false
+      foreach ($conn in $proxyConns) {
+          if ($conn.LocalAddress -eq '0.0.0.0' -or $conn.LocalAddress -eq '::') {
+              Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -match 'cdp_proxy' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+          } elseif ($wslHostIp -and $conn.LocalAddress -eq $wslHostIp) {
+              $hasHostBind = $true
+          }
+      }
+      if ($wslHostIp -and -not $hasHostBind -and $proxyConns) {
+          Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -match 'cdp_proxy' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+          Start-Sleep -Milliseconds 300
+      }
+      $proxyListening = Get-NetTCPConnection -LocalPort ${proxyListenPort} -ErrorAction SilentlyContinue | Where-Object { -not $wslHostIp -or $_.LocalAddress -eq $wslHostIp }
+      if (-not $proxyListening) {
+          $env:CDP_PORT = '${proxyListenPort}'
+          $env:CDP_TARGET_PORT = '${launchPort}'
+          Start-Process node -ArgumentList "C:\\Users\\${winUser}\\AppData\\Local\\Google\\Chrome\\cdp_proxy.js" -WindowStyle Hidden
+      }`;
+  }
+
+  return psCmd;
 }
 
 const KNOWN_BRIDGE_TABS = {
@@ -108,25 +219,27 @@ async function ensureBridge(options = {}) {
   const requestedTabs = Array.isArray(options && options.tabs)
     ? Array.from(new Set(options.tabs.map(t => String(t || '').trim().toLowerCase()).filter(Boolean)))
     : ['flow', 'elevenlabs'];
+  const fetchFn = typeof options.fetchFn === 'function' ? options.fetchFn : fetch;
+  const platform = (options && options.platform) || process.platform;
+  const isWsl = isWslEnvironment(options);
 
-  console.log(`[-] [1/3] Kiểm tra kết nối tới CDP bridge (${config.CDP_URL})...`);
+  let activeRenderUrl = resolveCdpUrl({ context: 'render', ...options });
+  console.log(`[-] [1/3] Kiểm tra kết nối tới CDP bridge (${activeRenderUrl})...`);
   const running = await isBridgeRunning(options);
+  activeRenderUrl = resolveCdpUrl({ context: 'render', ...options });
   if (running) {
-    console.log(`    [✓] CDP bridge đã sẵn sàng tại ${config.CDP_URL}`);
+    console.log(`    [✓] CDP bridge đã sẵn sàng tại ${activeRenderUrl}`);
   } else {
-    const { winUser } = syncHardenedProxyScript();
+    const { winUser } = syncHardenedProxyScript(options);
     console.log('    [-] CDP bridge chưa chạy, đang tự động khởi động Chrome...');
 
     const renderCfg = config.getCdpRenderConfig(options);
-    const launchPort = resolveRenderLaunchPort(options);
+    const { launchPort } = resolveRenderBridgePorts(options);
     const safeQuote = (val) => String(val || '').replace(/["'`$;|&<>]/g, '');
     const chromeUserData = safeQuote(renderCfg.userDataDir);
     const chromeProfile = safeQuote(renderCfg.profile);
-    const chromeFlags = [`--remote-debugging-port=${launchPort}`, '--remote-debugging-address=127.0.0.1'];
-    if (chromeUserData) chromeFlags.push(`--user-data-dir="${chromeUserData}"`);
-    if (chromeProfile) chromeFlags.push(`--profile-directory="${chromeProfile}"`);
 
-    if (process.platform === 'darwin') {
+    if (platform === 'darwin') {
       const macChrome = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
       const defaultMacDataDir = chromeUserData || path.join(os.homedir(), 'Library', 'Application Support', 'Google', 'Chrome', 'AutomationProfile');
       const macFlags = [`--remote-debugging-port=${launchPort}`, '--remote-debugging-address=127.0.0.1', `--user-data-dir=${defaultMacDataDir}`];
@@ -144,7 +257,7 @@ async function ensureBridge(options = {}) {
       } catch (err) {
         console.warn('    [!] Lỗi khi khởi động Google Chrome trên macOS:', err.message);
       }
-    } else if (process.platform === 'linux' && !fs.existsSync('/mnt/c/Windows') && !process.env.WSL_DISTRO_NAME) {
+    } else if (platform === 'linux' && !isWsl) {
       const defaultLinuxDataDir = chromeUserData || path.join(os.homedir(), '.config', 'google-chrome-automation');
       const linuxFlags = [`--remote-debugging-port=${launchPort}`, '--remote-debugging-address=127.0.0.1', `--user-data-dir=${defaultLinuxDataDir}`];
       if (chromeProfile) linuxFlags.push(`--profile-directory=${chromeProfile}`);
@@ -157,52 +270,7 @@ async function ensureBridge(options = {}) {
         } catch {}
       }
     } else {
-      const psChromeArgList = chromeFlags.map(f => `'${f}'`).join(', ');
-      const psCmd = `
-      $listening = Get-NetTCPConnection -LocalPort ${launchPort} -State Listen -ErrorAction SilentlyContinue
-      if (-not $listening) {
-          $chromeLnk = if ($env:CHROME_SHORTCUT_PATH -and (Test-Path $env:CHROME_SHORTCUT_PATH)) { $env:CHROME_SHORTCUT_PATH } else { (Get-ChildItem -Path "C:\\Users\\${winUser}\\Desktop\\*Chrome*.lnk" -ErrorAction SilentlyContinue | Select-Object -First 1).FullName }
-          if ($chromeLnk -and (Test-Path $chromeLnk)) {
-              $sh = New-Object -ComObject WScript.Shell
-              $target = $sh.CreateShortcut($chromeLnk)
-              $lnkArgs = $target.Arguments
-              if ($lnkArgs -notmatch '--remote-debugging-port=') { $lnkArgs += ' --remote-debugging-port=${launchPort}' }
-              if ($lnkArgs -notmatch '--remote-debugging-address=') { $lnkArgs += ' --remote-debugging-address=127.0.0.1' }
-              Start-Process $target.TargetPath -ArgumentList $lnkArgs.Trim()
-          } else {
-              Start-Process 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe' -ArgumentList @(${psChromeArgList})
-          }
-          Start-Sleep -Seconds 3
-      }
-      # Find WSL guest IP to explicitly authorize in CDP_ALLOWED_CLIENTS
-      $wslHostIp = ${JSON.stringify(String(config.WIN_HOST || ''))}
-      $wslGuestIp = ${JSON.stringify(String(config.getWslGuestIp ? config.getWslGuestIp() : ''))}
-      if ($wslHostIp) { $env:CDP_PROXY_BIND = $wslHostIp }
-      if ($wslGuestIp -and $wslHostIp) {
-          $env:CDP_ALLOWED_CLIENTS = "$wslHostIp,$wslGuestIp,127.0.0.1"
-      } elseif ($wslHostIp) {
-          $env:CDP_ALLOWED_CLIENTS = "$wslHostIp,127.0.0.1"
-      }
-
-      $proxyConns = Get-NetTCPConnection -LocalPort 9223 -ErrorAction SilentlyContinue
-      $hasHostBind = $false
-      foreach ($conn in $proxyConns) {
-          if ($conn.LocalAddress -eq '0.0.0.0' -or $conn.LocalAddress -eq '::') {
-              Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -match 'cdp_proxy' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-          } elseif ($wslHostIp -and $conn.LocalAddress -eq $wslHostIp) {
-              $hasHostBind = $true
-          }
-      }
-      if ($wslHostIp -and -not $hasHostBind -and $proxyConns) {
-          Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -match 'cdp_proxy' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
-          Start-Sleep -Milliseconds 300
-      }
-      $proxyListening = Get-NetTCPConnection -LocalPort 9223 -ErrorAction SilentlyContinue | Where-Object { -not $wslHostIp -or $_.LocalAddress -eq $wslHostIp }
-      if (-not $proxyListening) {
-          Start-Process node -ArgumentList "C:\\Users\\${winUser}\\AppData\\Local\\Google\\Chrome\\cdp_proxy.js" -WindowStyle Hidden
-      }
-    `;
-
+      const psCmd = buildWindowsBridgePowerShell({ ...options, winUser });
       const psExec = config.getPowerShellCmd();
       try {
         lifecycle.runExecFileSync(psExec, ['-NoProfile', '-Command', psCmd], {
@@ -224,8 +292,9 @@ async function ensureBridge(options = {}) {
       }
     }
 
+    activeRenderUrl = resolveCdpUrl({ context: 'render', ...options });
     if (!connected) {
-      throw new Error(`Không thể kết nối tới CDP bridge tại ${config.CDP_URL} sau 15 giây!`);
+      throw new Error(`Không thể kết nối tới CDP bridge tại ${activeRenderUrl} sau 15 giây!`);
     }
     console.log(`    [✓] Kết nối thành công tới CDP bridge!`);
   }
@@ -235,7 +304,7 @@ async function ensureBridge(options = {}) {
     console.log(`[-] [2/3] Không yêu cầu mở sẵn tab trình duyệt chuyên biệt (tabs=[]).`);
   } else {
     console.log(`[-] [2/3] Kiểm tra các tab cần thiết trong Chrome (${requestedTabs.join(', ')})...`);
-    const pages = await listPages();
+    const pages = await listPages({ context: 'render', ...options });
     const pageUrls = pages.filter(p => p.type === 'page').map(p => p.url || '');
 
     for (const tabKey of requestedTabs) {
@@ -243,7 +312,7 @@ async function ensureBridge(options = {}) {
       if (!tabSpec) continue;
       if (!pageUrls.some(u => tabSpec.match(u))) {
         console.log(`    [-] Tự động mở tab ${tabSpec.label}...`);
-        await fetch(`${config.CDP_URL}/json/new?${tabSpec.url}`, {
+        await fetchFn(`${activeRenderUrl}/json/new?${tabSpec.url}`, {
           method: 'PUT',
           signal: AbortSignal.timeout(lifecycle.getHttpTimeoutMs())
         });
@@ -255,7 +324,7 @@ async function ensureBridge(options = {}) {
   }
 
   console.log(`[-] [3/3] Danh sách các tab đang kết nối:`);
-  const updatedPages = await listPages();
+  const updatedPages = await listPages({ context: 'render', ...options });
   for (const p of updatedPages.filter(p => p.type === 'page')) {
     console.log(`    - [${p.id}] ${p.title} (${p.url.slice(0, 70)}...)`);
   }
@@ -293,7 +362,8 @@ async function status() {
 }
 
 module.exports = {
-  resolveRenderLaunchPort,
+  resolveRenderBridgePorts,
+  buildWindowsBridgePowerShell,
   isBridgeRunning,
   ensureBridge,
   status

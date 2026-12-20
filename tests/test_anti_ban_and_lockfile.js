@@ -210,27 +210,82 @@ async function testCdpConfigResolution() {
   assert.strictEqual(badPortCheck.ok, false);
   assert.ok(badPortCheck.violations.some(v => v.code === 'CDP_INVALID_RENDER_PORT'));
 
-  // 1f. Bridge launch port resolution & options.env handling
-  assert.strictEqual(
-    bridge.resolveRenderLaunchPort({ env: { WIN_HOST: '127.0.0.1' } }),
-    9222,
-    'Default render port with non-9222 publish port must launch native Chrome on 9222'
+  // 1f. Bridge launch port & WSL2/win32 PowerShell port resolution and options.env handling
+  assert.deepStrictEqual(
+    bridge.resolveRenderBridgePorts({ platform: 'darwin', env: { WIN_HOST: '127.0.0.1' } }),
+    { isWsl: false, launchPort: 9222, proxyListenPort: null },
+    'Default render port on macOS/Linux Native/win32 with non-9222 publish port must launch Chrome on 9222 with no proxy'
   );
-  assert.strictEqual(
-    bridge.resolveRenderLaunchPort({ env: { WIN_HOST: '127.0.0.1', CDP_RENDER_PORT: '9225' } }),
-    9225,
-    'Explicit CDP_RENDER_PORT must be used as launch port'
+  assert.deepStrictEqual(
+    bridge.resolveRenderBridgePorts({ platform: 'linux', isWsl: false, env: { WIN_HOST: '127.0.0.1', CDP_RENDER_PORT: '9225' } }),
+    { isWsl: false, launchPort: 9225, proxyListenPort: null },
+    'Explicit CDP_RENDER_PORT on native platform must be used directly as launch port'
   );
-  assert.strictEqual(
-    bridge.resolveRenderLaunchPort({ env: { WIN_HOST: '127.0.0.1', CDP_PORT: '9333' } }),
-    9333,
-    'Explicit legacy CDP_PORT must be used as launch port'
+  assert.deepStrictEqual(
+    bridge.resolveRenderBridgePorts({ platform: 'win32', env: { WIN_HOST: '127.0.0.1', CDP_PORT: '9333' } }),
+    { isWsl: false, launchPort: 9333, proxyListenPort: null },
+    'Explicit legacy CDP_PORT on win32 must be used directly as launch port with no proxy'
   );
-  assert.strictEqual(
-    bridge.resolveRenderLaunchPort({ env: { WIN_HOST: '127.0.0.1', CDP_PUBLISH_PORT: '9222' } }),
-    9223,
-    'When CDP_PUBLISH_PORT=9222, render launch port must stay on 9223 instead of colliding with publish'
+  assert.deepStrictEqual(
+    bridge.resolveRenderBridgePorts({ platform: 'darwin', env: { WIN_HOST: '127.0.0.1', CDP_PUBLISH_PORT: '9222' } }),
+    { isWsl: false, launchPort: 9223, proxyListenPort: null },
+    'When CDP_PUBLISH_PORT=9222 on native platform, render launch port must stay on 9223 instead of colliding with publish'
   );
+
+  // WSL2 port resolution must keep proxyListenPort === renderPort and launchPort distinct from both proxyListenPort and publishPort
+  assert.deepStrictEqual(
+    bridge.resolveRenderBridgePorts({ platform: 'linux', isWsl: true, env: { WIN_HOST: '172.20.0.1' } }),
+    { isWsl: true, launchPort: 9222, proxyListenPort: 9223 }
+  );
+  const wslPublish9222 = bridge.resolveRenderBridgePorts({
+    platform: 'linux',
+    isWsl: true,
+    env: { WIN_HOST: '172.20.0.1', CDP_PUBLISH_PORT: '9222' }
+  });
+  assert.strictEqual(wslPublish9222.isWsl, true);
+  assert.strictEqual(wslPublish9222.proxyListenPort, 9223);
+  assert.notStrictEqual(wslPublish9222.launchPort, 9222, 'WSL2 render target port must never collide with CDP_PUBLISH_PORT=9222');
+  assert.notStrictEqual(wslPublish9222.launchPort, 9223, 'WSL2 render target port must not collide with proxyListenPort=9223');
+
+  const wslCustomRender = bridge.resolveRenderBridgePorts({
+    platform: 'linux',
+    isWsl: true,
+    env: { WIN_HOST: '172.20.0.1', CDP_RENDER_PORT: '9225', CDP_PUBLISH_PORT: '9223' }
+  });
+  assert.deepStrictEqual(wslCustomRender, { isWsl: true, launchPort: 9222, proxyListenPort: 9225 });
+
+  // Generated PowerShell command contracts: native win32 skips cdp_proxy.js completely; WSL2 sets explicit CDP_PORT & CDP_TARGET_PORT
+  const win32Ps = bridge.buildWindowsBridgePowerShell({
+    platform: 'win32',
+    winUser: 'TestUser',
+    env: { WIN_HOST: '127.0.0.1', CDP_RENDER_PORT: '9225', CDP_PUBLISH_PORT: '9223' }
+  });
+  assert.ok(win32Ps.includes('--remote-debugging-port=9225'), 'win32 PowerShell must launch Chrome on resolved render port 9225');
+  assert.ok(!win32Ps.includes('cdp_proxy'), 'win32 PowerShell must skip cdp_proxy.js completely');
+
+  const wslPsPublish9222 = bridge.buildWindowsBridgePowerShell({
+    platform: 'linux',
+    isWsl: true,
+    winUser: 'TestUser',
+    wslGuestIp: '172.20.0.2',
+    env: { WIN_HOST: '172.20.0.1', CDP_PUBLISH_PORT: '9222' }
+  });
+  assert.ok(wslPsPublish9222.includes(`-LocalPort ${wslPublish9222.proxyListenPort}`), 'WSL2 PowerShell must check proxyListenPort');
+  assert.ok(wslPsPublish9222.includes(`$env:CDP_PORT = '${wslPublish9222.proxyListenPort}'`), 'WSL2 PowerShell must set CDP_PORT');
+  assert.ok(wslPsPublish9222.includes(`$env:CDP_TARGET_PORT = '${wslPublish9222.launchPort}'`), 'WSL2 PowerShell must set CDP_TARGET_PORT to render launchPort');
+  assert.ok(!wslPsPublish9222.includes("$env:CDP_TARGET_PORT = '9222'"), 'WSL2 PowerShell must never target publish port 9222');
+
+  const wslPsCustomRender = bridge.buildWindowsBridgePowerShell({
+    platform: 'linux',
+    isWsl: true,
+    winUser: 'TestUser',
+    wslGuestIp: '172.20.0.2',
+    env: { WIN_HOST: '172.20.0.1', CDP_RENDER_PORT: '9225', CDP_PUBLISH_PORT: '9223' }
+  });
+  assert.ok(wslPsCustomRender.includes('-LocalPort 9225'), 'WSL2 PowerShell must inspect custom proxyListenPort 9225');
+  assert.ok(!wslPsCustomRender.includes('-LocalPort 9223'), 'WSL2 PowerShell must not inspect hardcoded 9223 when CDP_RENDER_PORT=9225');
+  assert.ok(wslPsCustomRender.includes("$env:CDP_PORT = '9225'"));
+  assert.ok(wslPsCustomRender.includes("$env:CDP_TARGET_PORT = '9222'"));
 
   const probedBridgeUrls = [];
   const runningExplicit = await bridge.isBridgeRunning({
@@ -247,6 +302,21 @@ async function testCdpConfigResolution() {
     ['http://127.0.0.1:9455/json/version'],
     'isBridgeRunning must respect explicit CDP_RENDER_PORT from options.env without probing 9222'
   );
+
+  // ensureBridge must use resolveCdpUrl(options) rather than module-load config.CDP_URL for tab open/list
+  const ensureBridgeUrls = [];
+  await bridge.ensureBridge({
+    tabs: ['flow'],
+    env: { WIN_HOST: '127.0.0.1', CDP_RENDER_PORT: '9466' },
+    fetchFn: async (url) => {
+      const u = String(url);
+      ensureBridgeUrls.push(u);
+      if (u.endsWith('/json/version')) return { ok: true, status: 200, json: async () => ({ Browser: 'Mock' }) };
+      if (u.endsWith('/json/list')) return { ok: true, status: 200, json: async () => [{ id: 't1', type: 'page', title: 'Flow', url: 'https://flow.google.com' }] };
+      throw new Error(`Unexpected URL: ${u}`);
+    }
+  });
+  assert.ok(ensureBridgeUrls.every(u => u.startsWith('http://127.0.0.1:9466/')), `ensureBridge must use resolved env URL, got: ${ensureBridgeUrls.join(', ')}`);
 
   console.log('  [PASS] CDP render/publish config resolution and normalization verified.\n');
 }
