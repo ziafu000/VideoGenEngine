@@ -161,11 +161,100 @@ function getWinHost() {
 
 const DEFAULT_CDP_RENDER_PORT = 9223;
 const DEFAULT_CDP_PUBLISH_PORT = 9224;
+const DEFAULT_FLOW_JITTER_MIN_MS = 4000;
+const DEFAULT_FLOW_JITTER_MAX_MS = 12000;
+const DEFAULT_FLOW_CIRCUIT_BREAKER_THRESHOLD = 2;
 
 function trimOrNull(val) {
   if (val === undefined || val === null) return null;
   const s = String(val).trim();
   return s.length > 0 ? s : null;
+}
+
+function parseNonNegativeInt(raw, fallback) {
+  if (raw === undefined || raw === null) return fallback;
+  if (typeof raw === 'number') {
+    return (Number.isSafeInteger(raw) && raw >= 0) ? raw : fallback;
+  }
+  const s = trimOrNull(raw);
+  if (s === null) return fallback;
+  if (!/^\d+$/.test(s)) return fallback;
+  const n = parseInt(s, 10);
+  return (Number.isSafeInteger(n) && n >= 0) ? n : fallback;
+}
+
+function parsePositiveInt(raw, fallback) {
+  const n = parseNonNegativeInt(raw, fallback);
+  return (Number.isSafeInteger(n) && n >= 1) ? n : fallback;
+}
+
+/**
+ * Resolve bounded Flow anti-ban pacing jitter bounds (milliseconds).
+ * Defaults to 4000..12000ms. Accepts 0/0 for fast deterministic unit tests,
+ * falls back safely on invalid/negative env values, and swaps bounds if min > max.
+ * @param {{ env?: NodeJS.ProcessEnv, minMs?: number|string, maxMs?: number|string }} [options]
+ * @returns {{ minMs: number, maxMs: number }}
+ */
+function getFlowJitterConfig(options = {}) {
+  const env = (options && options.env) || process.env;
+  let minMs = options && options.minMs !== undefined
+    ? parseNonNegativeInt(options.minMs, DEFAULT_FLOW_JITTER_MIN_MS)
+    : parseNonNegativeInt(env.FLOW_JITTER_MIN_MS, DEFAULT_FLOW_JITTER_MIN_MS);
+  let maxMs = options && options.maxMs !== undefined
+    ? parseNonNegativeInt(options.maxMs, DEFAULT_FLOW_JITTER_MAX_MS)
+    : parseNonNegativeInt(env.FLOW_JITTER_MAX_MS, DEFAULT_FLOW_JITTER_MAX_MS);
+
+  if (minMs > maxMs) {
+    [minMs, maxMs] = [maxMs, minMs];
+  }
+
+  return { minMs, maxMs };
+}
+
+/**
+ * Compute a bounded random jitter delay in [minMs, maxMs] inclusive.
+ * Supports injectable rng() for deterministic testing.
+ * @param {{ env?: NodeJS.ProcessEnv, minMs?: number|string, maxMs?: number|string, rng?: () => number }} [options]
+ * @returns {number}
+ */
+function computeFlowJitterMs(options = {}) {
+  const { minMs, maxMs } = getFlowJitterConfig(options);
+  if (minMs === maxMs) return minMs;
+  const raw = typeof options.rng === 'function' ? Number(options.rng()) : Math.random();
+  const clamped = Number.isFinite(raw) ? Math.min(Math.max(raw, 0), 1) : 0;
+  const span = maxMs - minMs;
+  const offset = clamped >= 1 ? span : Math.floor(clamped * (span + 1));
+  return minMs + offset;
+}
+
+/**
+ * Sleep for a bounded random jitter interval in [minMs, maxMs].
+ * Returns the actual delay in milliseconds (0 when minMs === maxMs === 0).
+ * Supports injectable rng() and sleepFn(ms) for fast deterministic unit tests.
+ * @param {{ env?: NodeJS.ProcessEnv, minMs?: number|string, maxMs?: number|string, rng?: () => number, sleepFn?: (ms: number) => Promise<void> }} [options]
+ * @returns {Promise<number>}
+ */
+async function sleepWithFlowJitter(options = {}) {
+  const delayMs = computeFlowJitterMs(options);
+  if (delayMs <= 0) return 0;
+  const sleepFn = typeof options.sleepFn === 'function'
+    ? options.sleepFn
+    : ((ms) => new Promise(resolve => setTimeout(resolve, ms)));
+  await sleepFn(delayMs);
+  return delayMs;
+}
+
+/**
+ * Resolve the consecutive policy-refusal circuit-breaker threshold (default: 2).
+ * @param {{ env?: NodeJS.ProcessEnv, threshold?: number|string }} [options]
+ * @returns {number}
+ */
+function getFlowCircuitBreakerThreshold(options = {}) {
+  const env = (options && options.env) || process.env;
+  if (options && options.threshold !== undefined) {
+    return parsePositiveInt(options.threshold, DEFAULT_FLOW_CIRCUIT_BREAKER_THRESHOLD);
+  }
+  return parsePositiveInt(env.FLOW_CIRCUIT_BREAKER_THRESHOLD, DEFAULT_FLOW_CIRCUIT_BREAKER_THRESHOLD);
 }
 
 function parseCdpPort(raw, fallback) {
@@ -689,6 +778,11 @@ function removeStagedUpload(stagedPath, sourcePath) {
   return removed;
 }
 
+const INITIAL_FLOW_JITTER = getFlowJitterConfig();
+const FLOW_JITTER_MIN_MS = INITIAL_FLOW_JITTER.minMs;
+const FLOW_JITTER_MAX_MS = INITIAL_FLOW_JITTER.maxMs;
+const FLOW_CIRCUIT_BREAKER_THRESHOLD = getFlowCircuitBreakerThreshold();
+
 module.exports = {
   stageUploadFile,
   removeStagedUpload,
@@ -696,6 +790,16 @@ module.exports = {
   WIN_HOST,
   DEFAULT_CDP_RENDER_PORT,
   DEFAULT_CDP_PUBLISH_PORT,
+  DEFAULT_FLOW_JITTER_MIN_MS,
+  DEFAULT_FLOW_JITTER_MAX_MS,
+  DEFAULT_FLOW_CIRCUIT_BREAKER_THRESHOLD,
+  FLOW_JITTER_MIN_MS,
+  FLOW_JITTER_MAX_MS,
+  FLOW_CIRCUIT_BREAKER_THRESHOLD,
+  getFlowJitterConfig,
+  computeFlowJitterMs,
+  sleepWithFlowJitter,
+  getFlowCircuitBreakerThreshold,
   CDP_PORT,
   CDP_URL,
   CDP_RENDER_HOST,

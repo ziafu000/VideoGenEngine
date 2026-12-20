@@ -35,6 +35,7 @@ const subtitles = require('./engine/subtitles');
 const compositor = require('./engine/compositor');
 const archive = require('./engine/archive');
 const youtube = require('./engine/youtube');
+const stage = require('./engine/stage');
 const thumbnail = require('./engine/thumbnail');
 const shorts = require('./engine/shorts');
 const tiktok = require('./engine/tiktok_uploader');
@@ -248,25 +249,31 @@ Commands:
       final master video to configured DEST_ORIGINAL / DEST_FINAL storage and
       clean temporary workspace directories.
 
-  ./videogen upload <storyboard.json | status> [--channel <id_or_alias>] [--schedule "DD/MM/YYYY HH:mm"]
+  ./videogen upload <storyboard.json | status> [--channel <id_or_alias>] [--schedule "DD/MM/YYYY HH:mm"] [--stage-only]
       Upload or schedule the master video on YouTube Studio via CDP (defaults to
       unlisted unless visibility or --schedule is set; fail-closed channel lock).
+      Pass --stage-only to export video.mp4, thumbnail.jpg, and metadata.json to
+      output/ready_to_publish/<channel>/<storyboardId>/ without publishing.
 
-  ./videogen facebook <storyboard.json | status> [video_file] [--draft] [--schedule "DD/MM/YYYY HH:mm"]
-      Upload or schedule a 9:16 vertical video to Facebook Reels via CDP.
+  ./videogen facebook <storyboard.json | status> [video_file] [--draft] [--schedule "DD/MM/YYYY HH:mm"] [--stage-only]
+      Upload or schedule a 9:16 vertical video to Facebook Reels via CDP, or
+      export a ready_to_publish bundle with --stage-only.
 
-  ./videogen tiktok <storyboard.json | video.mp4> [thumbnail.jpg] ["caption"] [--schedule "DD/MM/YYYY HH:mm"]
-      Upload or schedule a vertical clip to TikTok Studio via CDP.
+  ./videogen tiktok <storyboard.json | video.mp4> [thumbnail.jpg] ["caption"] [--schedule "DD/MM/YYYY HH:mm"] [--stage-only]
+      Upload or schedule a vertical clip to TikTok Studio via CDP, or export a
+      ready_to_publish bundle with --stage-only.
 
-  ./videogen run <storyboard.json> [--provider=<name>] [--model=<id>] [--image-model=<id>] [--720p] [--draft] [--public] [--visibility=<v>] [--platform=<p>] [--channel=<c>] [--no-upload] [--skip-render] [--skip-voice] [--force] [--allow-partial] [--write-back-durations]
+  ./videogen run <storyboard.json> [--provider=<name>] [--model=<id>] [--image-model=<id>] [--720p] [--draft] [--public] [--visibility=<v>] [--platform=<p>] [--channel=<c>] [--no-upload] [--stage-only] [--skip-render] [--skip-voice] [--force] [--allow-partial] [--write-back-durations]
       Run the end-to-end production pipeline: Render -> Voice -> Assemble ->
-      Upload. Skips Chrome CDP when no browser-backed step is needed, defaults
-      uploads to private, and fails closed on shot/TTS errors unless
-      --allow-partial is passed.
+      Upload (or ready_to_publish staging with --stage-only). Skips Chrome CDP
+      when no browser-backed step is needed, defaults uploads to private, and
+      fails closed on shot/TTS errors unless --allow-partial is passed.
 
-  ./videogen loop [storyboard_files...] [--provider=<name>] [--model=<id>] [--image-model=<id>] [--draft] [--public] [--visibility=<v>] [--platform=<p>] [--channel=<c>] [--no-upload] [--skip-render] [--skip-voice] [--720p] [--force] [--allow-partial] [--write-back-durations]
+  ./videogen loop [storyboard_files...] [--provider=<name>] [--model=<id>] [--image-model=<id>] [--draft] [--public] [--visibility=<v>] [--platform=<p>] [--channel=<c>] [--no-upload] [--stage-only] [--skip-render] [--skip-voice] [--720p] [--force] [--allow-partial] [--write-back-durations]
       Run sequential batch production across specified storyboards or all
       storyboards/*.json, skipping already-valid renders/audio automatically.
+      Applies bounded random jitter between episodes and halts fail-closed on
+      circuit-breaker triggers.
 ==============================================================================
 `);
 }
@@ -802,27 +809,37 @@ async function main() {
 
       case 'tiktok': {
         const parsed = parseAndValidateFlags('tiktok', args.slice(1), {
-          valueFlags: ['--schedule', '-s']
+          boolFlags: ['--stage-only'],
+          valueFlags: ['--schedule', '-s', '--channel']
         });
+        const stageOnly = parsed.flags.has('--stage-only');
         const targetArg = parsed.positional[0];
         if (!targetArg) {
-          console.error('[!] Please provide a video or storyboard path: ./videogen tiktok <storyboard.json | video.mp4> [thumbnail.jpg] ["caption"] [--schedule "DD/MM/YYYY HH:mm"]');
+          console.error('[!] Please provide a video or storyboard path: ./videogen tiktok <storyboard.json | video.mp4> [thumbnail.jpg] ["caption"] [--schedule "DD/MM/YYYY HH:mm"] [--stage-only]');
           process.exit(1);
         }
-        await cdp.assertCdpPublishIsolation();
+        if (!stageOnly) {
+          await cdp.assertCdpPublishIsolation();
+        }
 
         let scheduleArg = parsed.values['--schedule'] || parsed.values['-s'] || null;
         let videoArg = targetArg;
         let storyboardPath = null;
+        let storyboardData = null;
         let autoCaption = null;
 
         if (targetArg.endsWith('.json')) {
           storyboardPath = targetArg;
           const { data: sb } = loadStoryboard(targetArg);
+          storyboardData = sb;
           const candidateMaster = findMasterVideoForStoryboard(sb, targetArg);
-          if (candidateMaster) {
-            videoArg = candidateMaster;
+          if (!candidateMaster || !fs.existsSync(candidateMaster)) {
+            const episodeName = sb.series_id || (sb.project && sb.project.id ? sb.project.id : '') || sb.project_name || path.basename(targetArg, '.json');
+            console.error(`[!] Master video for "${episodeName}" not found in output/.`);
+            console.error(`    Run ./videogen assemble before uploading or staging. Refusing to treat storyboard JSON as a video file.`);
+            process.exit(1);
           }
+          videoArg = candidateMaster;
           autoCaption = sb.tiktok?.caption || (sb.youtube ? `${sb.youtube.title}\n\n#Shorts #Viral` : sb.episode_title);
           scheduleArg = scheduleArg || sb.tiktok?.schedule || sb.schedule || null;
         }
@@ -831,6 +848,24 @@ async function main() {
         const thumbArg = secondPos && (secondPos.endsWith('.jpg') || secondPos.endsWith('.png') || secondPos.endsWith('.jpeg')) ? secondPos : null;
         const explicitCaption = thumbArg ? parsed.positional.slice(2).join(' ') : parsed.positional.slice(1).join(' ');
         const captionArg = explicitCaption || autoCaption;
+
+        if (stageOnly) {
+          const sb = storyboardData || {};
+          const rawSbId = sb.series_id || (sb.project && sb.project.id) || sb.project_name || path.basename(targetArg, path.extname(targetArg));
+          const channelArg = parsed.values['--channel'] || (sb.youtube && (sb.youtube.channel || sb.youtube.channel_id)) || sb.channel || null;
+          const staged = stage.stagePublishBundle({
+            videoPath: videoArg,
+            storyboard: sb,
+            storyboardId: rawSbId,
+            channel: channelArg,
+            thumbnailPath: thumbArg,
+            title: captionArg || path.basename(videoArg, path.extname(videoArg)),
+            visibility: scheduleArg ? 'scheduled' : undefined,
+            schedule: scheduleArg
+          });
+          console.log(`[✓] Staged ready-to-publish bundle (TikTok --stage-only): ${staged.dir}`);
+          break;
+        }
 
         await tiktok.uploadSingleShortToTikTok({
           videoPath: videoArg,
@@ -920,16 +955,17 @@ async function main() {
 
       case 'upload': {
         const parsed = parseAndValidateFlags('upload', args.slice(1), {
-          boolFlags: [],
+          boolFlags: ['--stage-only'],
           valueFlags: ['--schedule', '--channel']
         });
+        const stageOnly = parsed.flags.has('--stage-only');
         const sbArg = parsed.positional[0];
         if (sbArg === 'status') {
           await youtube.getStatus();
           break;
         }
         if (!sbArg) {
-          console.error('[!] Please provide a storyboard path or "status": ./videogen upload <storyboard.json | status> [--channel <id_or_alias>] [--schedule "DD/MM/YYYY HH:mm"]');
+          console.error('[!] Please provide a storyboard path or "status": ./videogen upload <storyboard.json | status> [--channel <id_or_alias>] [--schedule "DD/MM/YYYY HH:mm"] [--stage-only]');
           process.exit(1);
         }
         const { data: sb } = loadStoryboard(sbArg);
@@ -951,6 +987,21 @@ async function main() {
         const visibility = schedArg ? 'scheduled' : (yt.visibility || 'unlisted');
         const channelArg = parsed.values['--channel'] || yt.channel_id || yt.channel || sb.channel || null;
 
+        if (stageOnly) {
+          const staged = stage.stagePublishBundle({
+            videoPath: latestMaster,
+            storyboard: sb,
+            storyboardId: episodeName,
+            channel: channelArg,
+            title,
+            description: desc,
+            visibility,
+            schedule: schedArg
+          });
+          console.log(`[✓] Staged ready-to-publish bundle (--stage-only): ${staged.dir}`);
+          break;
+        }
+
         await youtube.uploadVideo({
           videoPath: latestMaster,
           title,
@@ -964,15 +1015,16 @@ async function main() {
 
       case 'facebook': {
         const parsed = parseAndValidateFlags('facebook', args.slice(1), {
-          boolFlags: ['--draft'],
-          valueFlags: ['--schedule']
+          boolFlags: ['--draft', '--stage-only'],
+          valueFlags: ['--schedule', '--channel']
         });
         const isDraft = parsed.flags.has('--draft');
+        const stageOnly = parsed.flags.has('--stage-only');
         const scheduleVal = parsed.values['--schedule'] || null;
         const sbArg = parsed.positional[0];
 
         if (!sbArg) {
-          console.error('[!] Please provide a storyboard path or "status": ./videogen facebook <storyboard.json | status> [video_file] [--draft] [--schedule "DD/MM/YYYY HH:mm"]');
+          console.error('[!] Please provide a storyboard path or "status": ./videogen facebook <storyboard.json | status> [video_file] [--draft] [--schedule "DD/MM/YYYY HH:mm"] [--stage-only]');
           process.exit(1);
         }
 
@@ -981,7 +1033,9 @@ async function main() {
           break;
         }
 
-        await cdp.assertCdpPublishIsolation();
+        if (!stageOnly) {
+          await cdp.assertCdpPublishIsolation();
+        }
 
         const { data: sb } = loadStoryboard(sbArg);
         const explicitVideo = parsed.positional[1] || null;
@@ -1009,6 +1063,23 @@ async function main() {
           process.exit(1);
         }
 
+        if (stageOnly) {
+          const baseName = path.basename(sbArg, '.json');
+          const episodeName = sb.series_id || (sb.project && sb.project.id ? sb.project.id : '') || sb.project_name || baseName;
+          const channelArg = parsed.values['--channel'] || (sb.youtube && (sb.youtube.channel || sb.youtube.channel_id)) || sb.channel || null;
+          const effectiveSchedule = isDraft ? null : (scheduleVal || (sb.facebook && sb.facebook.schedule) || sb.schedule || null);
+          const staged = stage.stagePublishBundle({
+            videoPath: videoToUpload,
+            storyboard: sb,
+            storyboardId: episodeName,
+            channel: channelArg,
+            visibility: isDraft ? 'private' : (effectiveSchedule ? 'scheduled' : 'public'),
+            schedule: effectiveSchedule
+          });
+          console.log(`[✓] Staged ready-to-publish bundle (Facebook --stage-only): ${staged.dir}`);
+          break;
+        }
+
         await facebook.uploadReel({
           videoPath: videoToUpload,
           draft: isDraft,
@@ -1021,7 +1092,7 @@ async function main() {
       case 'run': {
         const parsed = parseAndValidateFlags('run', args.slice(1), {
           boolFlags: [
-            '--draft', '--public', '--no-upload', '--no-up',
+            '--draft', '--public', '--no-upload', '--no-up', '--stage-only',
             '--skip-render', '--no-render', '--skip-voice', '--no-voice',
             '--720p', '--force', '--allow-partial',
             '--write-back-durations'
@@ -1030,7 +1101,7 @@ async function main() {
         });
         const sbArg = parsed.positional[0];
         if (!sbArg) {
-          console.error('[!] Please provide a storyboard path: ./videogen run <storyboard.json> [--provider=<name>] [--model=<id>] [--image-model=<id>] [--720p] [--draft] [--no-upload] [--skip-render] [--skip-voice] [--allow-partial]');
+          console.error('[!] Please provide a storyboard path: ./videogen run <storyboard.json> [--provider=<name>] [--model=<id>] [--image-model=<id>] [--720p] [--draft] [--no-upload] [--stage-only] [--skip-render] [--skip-voice] [--allow-partial]');
           process.exit(1);
         }
 
@@ -1038,6 +1109,7 @@ async function main() {
         const isPublic = parsed.flags.has('--public');
         const visibility = isDraft ? 'private' : (isPublic ? 'public' : (parsed.values['--visibility'] || null));
         const noUpload = parsed.flags.has('--no-upload') || parsed.flags.has('--no-up');
+        const stageOnly = parsed.flags.has('--stage-only');
         const skipRender = parsed.flags.has('--skip-render') || parsed.flags.has('--no-render');
         const skipVoice = parsed.flags.has('--skip-voice') || parsed.flags.has('--no-voice');
         const is720p = parsed.flags.has('--720p');
@@ -1063,7 +1135,7 @@ async function main() {
         const voiceNeedsBridge = !effectiveSkipVoice && tts.ttsProviderRequiresBridge(loadedSb);
 
         const runReport = await lifecycle.withStoryboardLock(lockId, async () => {
-          if (!noUpload) {
+          if (!noUpload && !stageOnly) {
             await cdp.assertCdpPublishIsolation();
           }
           if (renderNeedsBridge || voiceNeedsBridge) {
@@ -1083,6 +1155,7 @@ async function main() {
             draft: isDraft,
             visibility,
             noUpload,
+            stageOnly,
             skipBridge: true,
             skipRender,
             skipVoice,
@@ -1108,7 +1181,7 @@ async function main() {
       case 'loop': {
         const parsed = parseAndValidateFlags('loop', args.slice(1), {
           boolFlags: [
-            '--draft', '--public', '--no-upload', '--no-up',
+            '--draft', '--public', '--no-upload', '--no-up', '--stage-only',
             '--skip-render', '--no-render', '--skip-voice', '--no-voice',
             '--720p', '--force', '--allow-partial',
             '--write-back-durations'
@@ -1119,6 +1192,7 @@ async function main() {
         const isPublic = parsed.flags.has('--public');
         const visibility = isDraft ? 'private' : (isPublic ? 'public' : (parsed.values['--visibility'] || null));
         const noUpload = parsed.flags.has('--no-upload') || parsed.flags.has('--no-up');
+        const stageOnly = parsed.flags.has('--stage-only');
         const skipRender = parsed.flags.has('--skip-render') || parsed.flags.has('--no-render');
         const skipVoice = parsed.flags.has('--skip-voice') || parsed.flags.has('--no-voice');
         const is720p = parsed.flags.has('--720p');
@@ -1164,7 +1238,7 @@ async function main() {
             }
           }
 
-          if (!noUpload) {
+          if (!noUpload && !stageOnly) {
             await cdp.assertCdpPublishIsolation();
           }
           if (renderNeedsBridge || voiceNeedsBridge) {
@@ -1177,6 +1251,7 @@ async function main() {
           draft: isDraft,
           visibility,
           noUpload,
+          stageOnly,
           skipBridge: skipBridgeForLoop,
           skipRender,
           skipVoice,

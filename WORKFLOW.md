@@ -16,6 +16,7 @@ Technical reference for the **VideoGenEngine** open-source video production back
     - **Manual editor required:** Automation drives Flow's manual editor. When the full-screen "new Flow Agent" experience is showing, preflight switches off **Settings → General → Use new Flow Agent** (an account preference that stays off) and keeps the in-prompt agent switch off.
     - **Upload consent:** Flow may ask the account owner to accept upload-rights terms before taking a local video or image reference. The engine never accepts it for you: it stops with a `[Flow Preflight Error]`. Upload any file once by hand, choose "I agree, don't show again", and rerun.
     - **Downloads:** A `1080p` result is accepted only when the downloaded file really is at least 1080 pixels on its short side.
+    - **Anti-Ban Pacing & Fail-Closed Circuit Breaker:** Applies bounded random jitter (`FLOW_JITTER_MIN_MS`–`FLOW_JITTER_MAX_MS`, default `4000`–`12000` ms) between prompt submissions and tab/project switches, and enforces `FlowCircuitBreaker` (`engine/flow.js` + `engine/jev.js`): halts immediately on CAPTCHA, human verification, rate-limit / HTTP 429, or visible `<flow-credit-banner>`, or after `FLOW_CIRCUIT_BREAKER_THRESHOLD` consecutive policy refusals (default `2`, reset on any successful turn). Never solves, clicks through, waits out, or bypasses CAPTCHA or human-verification gates.
   - **`gateway` (Optional, Zero-Dep Node 20 `fetch`):** OpenAI / LiteLLM / Vercel AI Gateway / OpenRouter compatible HTTP adapter supporting `POST /v1/images/generations`, async submit+poll video (`/v1/videos/generations`), and `POST /v1/chat/completions` (text + multimodal vision). Configured via `VIDEOGEN_GATEWAY_URL` (`https://` or loopback `http://127.0.0.1` / `localhost` only) and `VIDEOGEN_GATEWAY_API_KEY` (never logged or hashed).
 - **Audio Separation:** Prompts instruct Flow to produce pure diegetic sound effects (`AUDIO: SFX ONLY`) with zero speech or burned-in text.
 
@@ -57,6 +58,7 @@ VideoGenEngine supports three interchangeable TTS engines configured via `voice.
   - **Pre-flight Prompt Screening (`noul`):** Evaluates policy risk before submission.
   - **Fast Policy Refusal Exit (`choice`):** Detects Google Flow refusals in 5–10s instead of waiting out 180–240s timeouts.
   - **Cloud 1080p Upscale Monitoring (`classify`):** Detects upscale queue errors in ~70ms and triggers clean 720p CDN fallback.
+  - **Fail-Closed Circuit-Breaker Signals (`detectCircuitBreakerSignal`, `obstacle`):** Maps CAPTCHA, human-verification, rate-limit / HTTP 429, and `<flow-credit-banner>` signals to an immediate `action: "halt"` (with DOM/heuristic detection first and passive reCAPTCHA privacy-footer scrubbing) and counts policy refusals against `FLOW_CIRCUIT_BREAKER_THRESHOLD`.
   - **Upload Metadata Verification:** Validates titles/descriptions before submission.
 
 ---
@@ -77,7 +79,7 @@ VideoGenEngine is a **100% pure Node.js engine** supporting **Windows Native (Po
   ```
 
 ### 2.2. Port Architecture & Starting the Bridge
-- **Headless & Selective Bridge Preflight:** Orchestration commands (`render`, `voice`, `character`, `thumb`, `run`, `loop`) call `bridge.ensureBridge({ tabs })` only when a render or TTS step needs the render Chrome browser, opening only the required tabs derived from `provider.requiresBridge` / `provider.bridgeTabs` and `tts.ttsProviderRequiresBridge()`. Upload commands (`upload`, `facebook`, `tiktok`) and upload-only `run`/`loop` invocations do **not** call `bridge.ensureBridge()`; they run `cdp.assertCdpPublishIsolation()` and connect directly to the isolated publish Chrome instance.
+- **Headless & Selective Bridge Preflight:** Orchestration commands (`render`, `voice`, `character`, `thumb`, `run`, `loop`) call `bridge.ensureBridge({ tabs })` only when a render or TTS step needs the render Chrome browser, opening only the required tabs derived from `provider.requiresBridge` / `provider.bridgeTabs` and `tts.ttsProviderRequiresBridge()`. Upload commands (`upload`, `facebook`, `tiktok`) and upload-only `run`/`loop` invocations do **not** call `bridge.ensureBridge()`; when publishing via CDP they run `cdp.assertCdpPublishIsolation()` and connect directly to the isolated publish Chrome instance, and when `--stage-only` is passed they skip both `assertCdpPublishIsolation()` and CDP publishing.
 - **Isolated Render vs. Publish CDP Contexts (`engine/config.js`, `engine/cdp.js`):**
   - **Render context** (Google Flow, ElevenLabs): `CDP_RENDER_HOST`, `CDP_RENDER_PORT` (default `9223`; backward-compatible fallback to legacy `CDP_PORT`), `CDP_RENDER_PROFILE` (fallback `CHROME_PROFILE_DIR`), and `CDP_RENDER_USER_DATA_DIR` (fallback `CHROME_USER_DATA_DIR`).
   - **Publish context** (YouTube Studio, Meta Business Suite / Facebook Reels, TikTok Studio): `CDP_PUBLISH_HOST`, `CDP_PUBLISH_PORT` (default `9224`), `CDP_PUBLISH_PROFILE`, and `CDP_PUBLISH_USER_DATA_DIR` (deliberately never inherits legacy `CDP_PORT`, `CHROME_PROFILE_DIR`, or `CHROME_USER_DATA_DIR`).
@@ -201,8 +203,8 @@ See the [CLI Command Reference in README.md](README.md#-cli-command-reference-vi
 - **Opt-In Downloads Sync:** Copying finished masters, Shorts, and thumbnails into `WIN_DOWNLOADS_DIR` is **disabled by default** (keeping headless servers and tests clean). Set `VIDEOGEN_SYNC_DOWNLOADS=1` in `.env` to opt in.
 - **Lifecycle, Atomic Lockfiles & Bounded Timeouts:** `engine/lifecycle.js` acquires an atomic per-storyboard lockfile (`renders/.locks/<storyboardId>.lock` via `'wx'`, storing PID, hostname, token, and expiry) across `./videogen run`, `loop`, `render`, `voice`, and `assemble` (ref-counted for same-process re-entrancy; stale locks from a dead PID or expired past `VIDEOGEN_LOCK_STALE_MS`, default `3600000` ms, are reclaimed through an atomic `.reclaim` guard). It installs normal-exit and `SIGINT`/`SIGTERM` handlers to release owned locks and clean up tracked subprocesses, pooled CDP clients, and registered scratch directories, and enforces configurable timeouts (`VIDEOGEN_FFMPEG_TIMEOUT_MS`, `VIDEOGEN_FFPROBE_TIMEOUT_MS`, `VIDEOGEN_TTS_TIMEOUT_MS`, `VIDEOGEN_HYPERFRAMES_TIMEOUT_MS`, `VIDEOGEN_HTTP_TIMEOUT_MS`).
 
-### Phase 6: Publishing & Archival (`./videogen upload`, `facebook`, `tiktok`, `archive`)
-- Publishes or schedules via CDP and optionally archives assets out of the repo working tree.
+### Phase 6: Publishing, Local Staging & Archival (`./videogen upload`, `facebook`, `tiktok`, `archive`)
+- Publishes or schedules via CDP by default, or exports a sanitized local bundle (`video.mp4`, `thumbnail.jpg`, `metadata.json`) to `output/ready_to_publish/<channel>/<storyboardId>/` via `--stage-only` (`engine/stage.js`), and optionally archives assets out of the repo working tree.
 
 ---
 
@@ -286,19 +288,19 @@ Extracts vertical highlight clips from a 16:9 master video (`engine/shorts.js`):
 
 ## 9. Multi-Platform CDP Uploader Contract, Batch Loop & Archival
 
-### 9.1. Supported Uploaders & Invocation
+### 9.1. Supported Uploaders, Invocation & `--stage-only` Export
 ```bash
 # YouTube Studio (fail-closed channel ID verification; direct upload defaults to unlisted unless youtube.visibility or --schedule is set; run/loop default to private)
-./videogen upload storyboards/<project>.json [--channel <id_or_alias>] [--schedule "DD/MM/YYYY HH:mm"]
+./videogen upload storyboards/<project>.json [--channel <id_or_alias>] [--schedule "DD/MM/YYYY HH:mm"] [--stage-only]
 
 # Meta Business Suite (Facebook Reels)
-./videogen facebook storyboards/<project>.json [--draft] [--schedule "DD/MM/YYYY HH:mm"]
+./videogen facebook storyboards/<project>.json [video_file] [--draft] [--schedule "DD/MM/YYYY HH:mm"] [--stage-only]
 
 # TikTok Studio
-./videogen tiktok storyboards/<project>.json [thumbnail.jpg] ["caption"] [--schedule "DD/MM/YYYY HH:mm"]
+./videogen tiktok storyboards/<project>.json [thumbnail.jpg] ["caption"] [--schedule "DD/MM/YYYY HH:mm"] [--stage-only]
 ```
 
-All three uploaders connect exclusively to the isolated **publish** CDP context (`CDP_PUBLISH_*`, default port `9224`) and enforce fail-closed `assertCdpPublishIsolation()` preflight before accessing any browser tab (see [§2.2](#22-port-architecture--starting-the-bridge)).
+By default, CDP auto-upload remains enabled: all three uploaders connect exclusively to the isolated **publish** CDP context (`CDP_PUBLISH_*`, default port `9224`) and enforce fail-closed `assertCdpPublishIsolation()` preflight before accessing any browser tab (see [§2.2](#22-port-architecture--starting-the-bridge)). Passing `--stage-only` (also supported on `run` and `loop`) skips `assertCdpPublishIsolation()` and CDP publishing, using `engine/stage.js` (`stagePublishBundle`) to atomically export `video.mp4`, `thumbnail.jpg` (copied/converted from an existing thumbnail or extracted from frame 1 of `video.mp4`), and secret-scrubbed `metadata.json` under `output/ready_to_publish/<channel>/<storyboardId>/` with fail-closed path-segment validation.
 
 ### 9.2. Strict YouTube Channel Routing & Fail-Closed Lock
 - Navigating to bare `https://studio.youtube.com` can redirect to a Google account's default personal channel instead of the target brand channel.
@@ -328,6 +330,9 @@ All three uploaders connect exclusively to the isolated **publish** CDP context 
 # Production-only (render + voice + assemble, skip publishing)
 ./videogen loop --no-upload
 
+# Export sanitized ready_to_publish bundles without CDP publishing
+./videogen loop --stage-only
+
 # Save uploads as drafts
 ./videogen loop --draft
 
@@ -335,8 +340,9 @@ All three uploaders connect exclusively to the isolated **publish** CDP context 
 ./videogen loop --no-upload --allow-partial
 ```
 - **Fail-Closed Default:** Shot render failures/missing files, TTS synthesis errors, and missing assembly inputs abort the pipeline by default unless `--allow-partial` is passed.
+- **Inter-Episode Pacing & Circuit-Breaker Halt:** Sleeps for a bounded random jitter interval (`FLOW_JITTER_MIN_MS`–`FLOW_JITTER_MAX_MS`, default `4000`–`12000` ms) between episodes unless an explicit `delayMs` override is supplied, and shares a single `FlowCircuitBreaker` across the batch — immediately halting the entire loop on `FlowCircuitBreakerError` instead of skipping to the next episode.
 - **Deferred Headless Preflight:** When `loop` runs without explicit storyboard paths (auto-discovering `storyboards/*.json`), Chrome CDP checks are deferred per storyboard inside `engine/pipeline_loop.js` so headless storyboards never launch Chrome.
-- **Multi-Platform Accounting:** Batch execution reports `success: false` if any requested publication step fails (including TikTok when `--platform=all` or `--platform=tiktok`), and marks items `productionOnly: true` when `--no-upload` is specified.
+- **Multi-Platform Accounting:** Batch execution reports `success: false` if any requested publication step fails (including TikTok when `--platform=all` or `--platform=tiktok`), marks items `stageOnly: true` with `staged` bundle metadata when `--stage-only` is set, and marks items `productionOnly: true` when `--no-upload` is specified without `--stage-only`.
 
 ### 9.5. Post-Production Archival & Workspace Hygiene (`./videogen archive`)
 Configure external archive destinations in your local `.env`:

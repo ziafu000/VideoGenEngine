@@ -265,7 +265,14 @@ function shouldSkipCachedVideo(outFile, hashFile, contentHash, hasLocalMediaIngr
  */
 function isFatalProviderError(err, msg = null) {
   const text = msg !== null && msg !== undefined ? String(msg) : String((err && err.message) || err || '');
-  return Boolean(err && (err.fatal || err.statusCode === 401 || err.statusCode === 403)) ||
+  return Boolean(err && (
+    err.fatal ||
+    err.circuitBreakerTripped ||
+    err.code === 'FLOW_CIRCUIT_BREAKER_TRIPPED' ||
+    err.statusCode === 401 ||
+    err.statusCode === 403
+  )) ||
+    text.includes('[Flow Circuit Breaker]') ||
     text.includes('[Provider Capability Error]') ||
     text.includes('[Provider Config Error]') ||
     text.includes('VIDEOGEN_GATEWAY_URL') ||

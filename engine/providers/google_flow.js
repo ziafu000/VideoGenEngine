@@ -13,19 +13,37 @@ const cdpMod = require('../cdp');
 const flow = require('../flow');
 const catalog = require('./catalog');
 
+function pickFlowRuntimeOptions(options = {}) {
+  const out = {};
+  for (const key of ['env', 'jitterMinMs', 'jitterMaxMs', 'rng', 'sleepFn', 'getClientFn', 'paceTabSwitch', 'useJev', 'obstacleFn']) {
+    if (options && options[key] !== undefined) {
+      out[key] = options[key];
+    }
+  }
+  return out;
+}
+
 async function openSession(options = {}) {
-  const cdp = await flow.getFlowClient(options.cdp || null);
+  const cdp = await flow.getFlowClient(options.cdp || null, options);
+  const circuitBreaker = flow.getFlowCircuitBreaker(options, cdp);
   return {
     cdp,
-    openedProjectUrl: null
+    circuitBreaker,
+    openedProjectUrl: null,
+    navOptions: pickFlowRuntimeOptions(options)
   };
 }
 
-async function ensureProjectOpened(session, flowProjectUrl) {
+async function ensureProjectOpened(session, flowProjectUrl, options = {}) {
   if (!flowProjectUrl || !session || !session.cdp) return;
   const norm = String(flowProjectUrl).replace(/\/+$/, '');
   if (session.openedProjectUrl !== norm) {
-    await flow.openFlowProject(flowProjectUrl, { cdp: session.cdp });
+    await flow.openFlowProject(flowProjectUrl, {
+      ...(session.navOptions || {}),
+      ...pickFlowRuntimeOptions(options),
+      cdp: session.cdp,
+      circuitBreaker: options.circuitBreaker || session.circuitBreaker || null
+    });
     session.openedProjectUrl = norm;
   }
 }
@@ -53,14 +71,24 @@ async function generateImage(options = {}) {
   } = options;
 
   const activeCdp = (session && session.cdp) || cdp || null;
+  const runtimeOpts = {
+    ...((session && session.navOptions) || {}),
+    ...pickFlowRuntimeOptions(options)
+  };
+  const activeBreaker = options.circuitBreaker || (session && session.circuitBreaker) || null;
   if (session && flowProjectUrl) {
-    await ensureProjectOpened(session, flowProjectUrl);
+    await ensureProjectOpened(session, flowProjectUrl, options);
   } else if (flowProjectUrl) {
-    await flow.openFlowProject(flowProjectUrl, { cdp: activeCdp });
+    await flow.openFlowProject(flowProjectUrl, {
+      ...runtimeOpts,
+      cdp: activeCdp,
+      circuitBreaker: activeBreaker
+    });
   }
 
   const effectiveModel = model || (modelSpec && modelSpec.displayName) || catalog.resolveModelSpec(catalog.DEFAULT_IMAGE_MODEL_ID).displayName;
   const res = await flow.generateImage({
+    ...runtimeOpts,
     prompt,
     outputPath,
     ratio,
@@ -69,7 +97,8 @@ async function generateImage(options = {}) {
     seenHashes,
     timeoutSec,
     retries,
-    cdp: activeCdp
+    cdp: activeCdp,
+    circuitBreaker: activeBreaker
   });
 
   return {
@@ -101,14 +130,24 @@ async function generateVideo(options = {}) {
   } = options;
 
   const activeCdp = (session && session.cdp) || cdp || null;
+  const runtimeOpts = {
+    ...((session && session.navOptions) || {}),
+    ...pickFlowRuntimeOptions(options)
+  };
+  const activeBreaker = options.circuitBreaker || (session && session.circuitBreaker) || null;
   if (session && flowProjectUrl) {
-    await ensureProjectOpened(session, flowProjectUrl);
+    await ensureProjectOpened(session, flowProjectUrl, options);
   } else if (flowProjectUrl) {
-    await flow.openFlowProject(flowProjectUrl, { cdp: activeCdp });
+    await flow.openFlowProject(flowProjectUrl, {
+      ...runtimeOpts,
+      cdp: activeCdp,
+      circuitBreaker: activeBreaker
+    });
   }
 
   const effectiveModel = model || (modelSpec && modelSpec.displayName) || catalog.resolveModelSpec(catalog.DEFAULT_VIDEO_MODEL_ID).displayName;
   const res = await flow.generateVideoShot({
+    ...runtimeOpts,
     shotId,
     prompt,
     outputPath,
@@ -123,7 +162,8 @@ async function generateVideo(options = {}) {
     seenVideoHashes,
     maxAttempts,
     timeoutSec,
-    cdp: activeCdp
+    cdp: activeCdp,
+    circuitBreaker: activeBreaker
   });
 
   return {
@@ -176,8 +216,11 @@ async function healthCheck() {
 }
 
 function isFatalError(err, msg = null) {
+  if (flow.isCircuitBreakerError(err)) return true;
   const text = msg !== null && msg !== undefined ? String(msg) : String((err && err.message) || err || '');
-  return flow.classifyFlowShotError(text) === 'insufficient_credits' ||
+  const kind = flow.classifyFlowShotError(text);
+  return kind === 'insufficient_credits' ||
+    kind === 'circuit_breaker' ||
     text.includes('[Flow Preflight Error]');
 }
 
