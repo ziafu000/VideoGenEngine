@@ -351,16 +351,18 @@ function stagePublishBundle(options = {}) {
       : (ytMeta.tags || sb.tags || (sb.tiktok && sb.tiktok.tags) || [])
   );
 
+  const resolvedSchedule = schedule !== undefined
+    ? (schedule ? sanitizeMetadataText(schedule) : null)
+    : ((ytMeta.schedule || sb.schedule) ? sanitizeMetadataText(ytMeta.schedule || sb.schedule) : null);
+
   const metadata = {
     storyboardId: safeStoryboardId,
     channel: safeChannel,
     title: resolvedTitle,
     description: resolvedDescription,
     tags: resolvedTags,
-    visibility: sanitizeMetadataText(visibility || ytMeta.visibility || 'private') || 'private',
-    schedule: schedule !== undefined
-      ? (schedule ? sanitizeMetadataText(schedule) : null)
-      : ((ytMeta.schedule || sb.schedule) ? sanitizeMetadataText(ytMeta.schedule || sb.schedule) : null),
+    visibility: sanitizeMetadataText(visibility || (resolvedSchedule ? 'scheduled' : (ytMeta.visibility || 'private'))) || 'private',
+    schedule: resolvedSchedule,
     durationSec: (typeof durationSec === 'number' && Number.isFinite(durationSec)) ? Number(durationSec.toFixed(3)) : null,
     artifactHash: artifactHash ? sanitizeMetadataText(artifactHash) : null,
     stagedAt: new Date().toISOString(),

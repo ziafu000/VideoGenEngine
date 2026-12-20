@@ -434,7 +434,7 @@ async function runPipelineForStoryboard(sbPath, options = {}) {
       thumbnailPath,
       title: ytTitle,
       description: ytDescription,
-      visibility: ytVisibility,
+      visibility: (!draft && !visibility && ytSchedule) ? 'scheduled' : ytVisibility,
       schedule: ytSchedule,
       durationSec: masterDuration,
       artifactHash

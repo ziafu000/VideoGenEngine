@@ -860,6 +860,7 @@ async function main() {
             channel: channelArg,
             thumbnailPath: thumbArg,
             title: captionArg || path.basename(videoArg, path.extname(videoArg)),
+            visibility: scheduleArg ? 'scheduled' : undefined,
             schedule: scheduleArg
           });
           console.log(`[✓] Staged ready-to-publish bundle (TikTok --stage-only): ${staged.dir}`);
@@ -1066,13 +1067,14 @@ async function main() {
           const baseName = path.basename(sbArg, '.json');
           const episodeName = sb.series_id || (sb.project && sb.project.id ? sb.project.id : '') || sb.project_name || baseName;
           const channelArg = parsed.values['--channel'] || (sb.youtube && (sb.youtube.channel || sb.youtube.channel_id)) || sb.channel || null;
+          const effectiveSchedule = isDraft ? null : (scheduleVal || (sb.facebook && sb.facebook.schedule) || sb.schedule || null);
           const staged = stage.stagePublishBundle({
             videoPath: videoToUpload,
             storyboard: sb,
             storyboardId: episodeName,
             channel: channelArg,
-            visibility: isDraft ? 'private' : (scheduleVal ? 'scheduled' : 'public'),
-            schedule: isDraft ? null : (scheduleVal || undefined)
+            visibility: isDraft ? 'private' : (effectiveSchedule ? 'scheduled' : 'public'),
+            schedule: effectiveSchedule
           });
           console.log(`[✓] Staged ready-to-publish bundle (Facebook --stage-only): ${staged.dir}`);
           break;

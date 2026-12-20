@@ -98,8 +98,8 @@ class JevHelper {
 
     // Ignore passive privacy-policy footer ("Protected by reCAPTCHA...") when scanning page text
     const textWithoutPassiveRecaptchaFooter = text
-      .replace(/protected\s+by\s+recaptcha(?:\s+and\s+the\s+google[^.]*)?/gi, '')
-      .replace(/được\s+bảo\s+vệ\s+bởi\s+recaptcha[^.]*/gi, '')
+      .replace(/\bprotected\s+by\s+recaptcha\b/gi, '')
+      .replace(/được\s+bảo\s+vệ\s+bởi\s+recaptcha\b/gi, '')
       .trim();
 
     // 1. Immediate halt: CAPTCHA / anti-bot gate (DOM signals first, then text)

@@ -1728,6 +1728,112 @@ async function testReviewRegressions() {
     try { fs.rmdirSync(path.join(config.OUTPUT_DIR, 'ready_to_publish')); } catch {}
   }
 
+  // 5l. Passive reCAPTCHA footer scrubbing must NOT swallow subsequent active CAPTCHA challenge text
+  const passiveViFooterOnly = jev.detectCircuitBreakerSignal(
+    'Được bảo vệ bởi reCAPTCHA Quyền riêng tư - Điều khoản',
+    { useJev: false }
+  );
+  assert.strictEqual(passiveViFooterOnly.triggered, false, 'Passive VI reCAPTCHA footer alone must not trigger');
+
+  const passiveViPlusChallenge = jev.detectCircuitBreakerSignal(
+    'Được bảo vệ bởi reCAPTCHA Quyền riêng tư - Điều khoản Vui lòng xác thực CAPTCHA',
+    { useJev: false }
+  );
+  assert.strictEqual(passiveViPlusChallenge.triggered, true, 'Active VI CAPTCHA after passive footer without period must trigger');
+  assert.strictEqual(passiveViPlusChallenge.immediate, true);
+  assert.strictEqual(passiveViPlusChallenge.reason, 'captcha');
+
+  const passiveEnPlusChallenge = jev.detectCircuitBreakerSignal(
+    'Protected by reCAPTCHA and the Google Privacy Policy and Terms of Service apply Please complete the CAPTCHA',
+    { useJev: false }
+  );
+  assert.strictEqual(passiveEnPlusChallenge.triggered, true, 'Active EN CAPTCHA after passive footer without period must trigger');
+  assert.strictEqual(passiveEnPlusChallenge.immediate, true);
+  assert.strictEqual(passiveEnPlusChallenge.reason, 'captcha');
+
+  // 5m. Facebook and TikTok --stage-only keep visibility and schedule consistent and respect platform schedules
+  const fbYtOnlySbId = `fb_yt_only_${process.pid}`;
+  const fbYtOnlySbPath = path.join(tmpRoot, `${fbYtOnlySbId}.json`);
+  fs.writeFileSync(fbYtOnlySbPath, JSON.stringify({
+    project: { id: fbYtOnlySbId, title: 'FB Without FB Schedule' },
+    youtube: { channel: 'fb_sched_ch', title: 'YT Scheduled', schedule: '25/12/2026 18:00' },
+    shots: [{ id: 'shot_01', prompt: 'Ocean', duration: 1 }]
+  }, null, 2), 'utf8');
+
+  const fbSchedSbId = `fb_sched_${process.pid}`;
+  const fbSchedSbPath = path.join(tmpRoot, `${fbSchedSbId}.json`);
+  fs.writeFileSync(fbSchedSbPath, JSON.stringify({
+    project: { id: fbSchedSbId, title: 'FB Scheduled' },
+    youtube: { channel: 'fb_sched_ch', title: 'FB Scheduled' },
+    facebook: { schedule: '26/12/2026 19:00' },
+    shots: [{ id: 'shot_01', prompt: 'Ocean', duration: 1 }]
+  }, null, 2), 'utf8');
+
+  const ttSchedSbId = `tt_sched_${process.pid}`;
+  const ttSchedSbPath = path.join(tmpRoot, `${ttSchedSbId}.json`);
+  const ttSchedMaster = path.join(config.OUTPUT_DIR, `${ttSchedSbId}_master_720p.mp4`);
+  fs.writeFileSync(ttSchedSbPath, JSON.stringify({
+    project: { id: ttSchedSbId, title: 'TT Scheduled' },
+    youtube: { channel: 'tt_sched_ch', title: 'TT Scheduled', visibility: 'private' },
+    tiktok: { schedule: '27/12/2026 20:00', caption: 'Scheduled Short' },
+    shots: [{ id: 'shot_01', prompt: 'Ocean', duration: 1 }]
+  }, null, 2), 'utf8');
+  fs.copyFileSync(synthVideoForThumb, ttSchedMaster);
+
+  try {
+    const fbYtOnlyRes = spawnSync(process.execPath, [
+      path.join(config.PROJECT_DIR, 'videogen'),
+      'facebook',
+      fbYtOnlySbPath,
+      synthVideoForThumb,
+      '--stage-only'
+    ], { encoding: 'utf8' });
+    assert.strictEqual(fbYtOnlyRes.status, 0, `facebook --stage-only must exit 0: ${fbYtOnlyRes.stderr}`);
+    const fbYtOnlyMeta = JSON.parse(fs.readFileSync(
+      path.join(config.OUTPUT_DIR, 'ready_to_publish', 'fb_sched_ch', fbYtOnlySbId, 'metadata.json'),
+      'utf8'
+    ));
+    assert.strictEqual(fbYtOnlyMeta.visibility, 'public');
+    assert.strictEqual(fbYtOnlyMeta.schedule, null, 'Facebook --stage-only must not leak youtube.schedule');
+
+    const fbSchedRes = spawnSync(process.execPath, [
+      path.join(config.PROJECT_DIR, 'videogen'),
+      'facebook',
+      fbSchedSbPath,
+      synthVideoForThumb,
+      '--stage-only'
+    ], { encoding: 'utf8' });
+    assert.strictEqual(fbSchedRes.status, 0, `facebook --stage-only with facebook.schedule must exit 0: ${fbSchedRes.stderr}`);
+    const fbSchedMeta = JSON.parse(fs.readFileSync(
+      path.join(config.OUTPUT_DIR, 'ready_to_publish', 'fb_sched_ch', fbSchedSbId, 'metadata.json'),
+      'utf8'
+    ));
+    assert.strictEqual(fbSchedMeta.visibility, 'scheduled', 'Facebook --stage-only with facebook.schedule must set visibility: scheduled');
+    assert.strictEqual(fbSchedMeta.schedule, '26/12/2026 19:00', 'Facebook --stage-only must honor facebook.schedule');
+
+    const ttSchedRes = spawnSync(process.execPath, [
+      path.join(config.PROJECT_DIR, 'videogen'),
+      'tiktok',
+      ttSchedSbPath,
+      '--stage-only'
+    ], { encoding: 'utf8' });
+    assert.strictEqual(ttSchedRes.status, 0, `tiktok --stage-only with tiktok.schedule must exit 0: ${ttSchedRes.stderr}`);
+    const ttSchedMeta = JSON.parse(fs.readFileSync(
+      path.join(config.OUTPUT_DIR, 'ready_to_publish', 'tt_sched_ch', ttSchedSbId, 'metadata.json'),
+      'utf8'
+    ));
+    assert.strictEqual(ttSchedMeta.visibility, 'scheduled', 'TikTok --stage-only with schedule must set visibility: scheduled');
+    assert.strictEqual(ttSchedMeta.schedule, '27/12/2026 20:00');
+  } finally {
+    try { fs.unlinkSync(ttSchedMaster); } catch {}
+    try { fs.rmSync(path.join(config.OUTPUT_DIR, 'ready_to_publish', 'fb_sched_ch', fbYtOnlySbId), { recursive: true, force: true }); } catch {}
+    try { fs.rmSync(path.join(config.OUTPUT_DIR, 'ready_to_publish', 'fb_sched_ch', fbSchedSbId), { recursive: true, force: true }); } catch {}
+    try { fs.rmdirSync(path.join(config.OUTPUT_DIR, 'ready_to_publish', 'fb_sched_ch')); } catch {}
+    try { fs.rmSync(path.join(config.OUTPUT_DIR, 'ready_to_publish', 'tt_sched_ch', ttSchedSbId), { recursive: true, force: true }); } catch {}
+    try { fs.rmdirSync(path.join(config.OUTPUT_DIR, 'ready_to_publish', 'tt_sched_ch')); } catch {}
+    try { fs.rmdirSync(path.join(config.OUTPUT_DIR, 'ready_to_publish')); } catch {}
+  }
+
   console.log('  [PASS] All review regression tests verified.\n');
 }
 
