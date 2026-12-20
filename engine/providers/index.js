@@ -391,7 +391,10 @@ async function renderStoryboard(sb, options = {}) {
     jitterMinMs = undefined,
     jitterMaxMs = undefined,
     rng = undefined,
-    sleepFn = undefined
+    sleepFn = undefined,
+    getClientFn = undefined,
+    useJev = undefined,
+    obstacleFn = undefined
   } = options;
 
   const cliOpts = {
@@ -568,7 +571,10 @@ async function renderStoryboard(sb, options = {}) {
           jitterMinMs,
           jitterMaxMs,
           rng,
-          sleepFn
+          sleepFn,
+          getClientFn,
+          useJev,
+          obstacleFn
         });
         activeSessions.set(provider.id, session);
       }
@@ -593,7 +599,10 @@ async function renderStoryboard(sb, options = {}) {
             jitterMinMs,
             jitterMaxMs,
             rng,
-            sleepFn
+            sleepFn,
+            getClientFn,
+            useJev,
+            obstacleFn
           });
           try { lifecycle.writeFileAtomically(hashFile, contentHash, 'utf8'); } catch {}
           results.push({ shotId, status: 'rendered', file: outFile, provider: target.provider, model: target.model, meta: imgRes });
@@ -624,7 +633,10 @@ async function renderStoryboard(sb, options = {}) {
             jitterMinMs,
             jitterMaxMs,
             rng,
-            sleepFn
+            sleepFn,
+            getClientFn,
+            useJev,
+            obstacleFn
           });
           try { lifecycle.writeFileAtomically(hashFile, contentHash, 'utf8'); } catch {}
           results.push({ shotId, status: 'rendered', file: outFile, provider: target.provider, model: target.model, meta: vidRes });

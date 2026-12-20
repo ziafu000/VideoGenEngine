@@ -833,9 +833,13 @@ async function main() {
           const { data: sb } = loadStoryboard(targetArg);
           storyboardData = sb;
           const candidateMaster = findMasterVideoForStoryboard(sb, targetArg);
-          if (candidateMaster) {
-            videoArg = candidateMaster;
+          if (!candidateMaster || !fs.existsSync(candidateMaster)) {
+            const episodeName = sb.series_id || (sb.project && sb.project.id ? sb.project.id : '') || sb.project_name || path.basename(targetArg, '.json');
+            console.error(`[!] Master video for "${episodeName}" not found in output/.`);
+            console.error(`    Run ./videogen assemble before uploading or staging. Refusing to treat storyboard JSON as a video file.`);
+            process.exit(1);
           }
+          videoArg = candidateMaster;
           autoCaption = sb.tiktok?.caption || (sb.youtube ? `${sb.youtube.title}\n\n#Shorts #Viral` : sb.episode_title);
           scheduleArg = scheduleArg || sb.tiktok?.schedule || sb.schedule || null;
         }

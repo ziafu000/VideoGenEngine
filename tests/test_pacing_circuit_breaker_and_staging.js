@@ -10,6 +10,7 @@ const assert = require('assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const vm = require('vm');
 const { execFileSync, spawnSync } = require('child_process');
 
 const config = require('../engine/config');
@@ -20,6 +21,7 @@ const doctor = require('../engine/doctor');
 const pipelineLoop = require('../engine/pipeline_loop');
 const compositor = require('../engine/compositor');
 const providers = require('../engine/providers');
+const googleFlowProvider = require('../engine/providers/google_flow');
 const youtube = require('../engine/youtube');
 const facebook = require('../engine/facebook');
 const tiktok = require('../engine/tiktok_uploader');
@@ -910,12 +912,604 @@ function testEnvExampleDoctorAndPreCommit() {
   console.log('  [PASS] .env.example placeholders, doctor guardrails, and pre-commit Zero-Leak checks verified.\n');
 }
 
+// ============================================================================
+// TEST 5: Regression Tests for Interstitials, Hidden Banners, Stale Error Tiles,
+//         Non-Refusal Render Errors, Option Forwarding, Thumbnail & TikTok Staging
+// ============================================================================
+function createSimulatedDomSandbox(domSpec = {}) {
+  const makeEl = (cfg = {}) => {
+    const style = { display: 'block', visibility: 'visible', ...(cfg.style || {}) };
+    const attrs = { ...(cfg.attrs || {}) };
+    const hidden = Boolean(cfg.hidden);
+    const rect = cfg.rect || { width: hidden || style.display === 'none' ? 0 : 120, height: hidden || style.display === 'none' ? 0 : 32 };
+    return {
+      hidden,
+      innerText: cfg.innerText !== undefined ? cfg.innerText : (hidden || style.display === 'none' ? '' : (cfg.textContent || '')),
+      textContent: cfg.textContent !== undefined ? cfg.textContent : (cfg.innerText || ''),
+      src: cfg.src || attrs.src || '',
+      style,
+      getAttribute: (name) => (Object.prototype.hasOwnProperty.call(attrs, name) ? attrs[name] : null),
+      getBoundingClientRect: () => rect
+    };
+  };
+
+  const queryMap = {};
+  for (const [sel, list] of Object.entries(domSpec.selectors || {})) {
+    queryMap[sel] = list.map(makeEl);
+  }
+
+  const document = {
+    title: domSpec.title || '',
+    body: {
+      innerText: domSpec.bodyInnerText || '',
+      textContent: domSpec.bodyTextContent !== undefined ? domSpec.bodyTextContent : (domSpec.bodyInnerText || '')
+    },
+    querySelector: (sel) => {
+      if (Object.prototype.hasOwnProperty.call(queryMap, sel)) {
+        return queryMap[sel][0] || null;
+      }
+      for (const part of String(sel).split(',').map(s => s.trim())) {
+        if (Object.prototype.hasOwnProperty.call(queryMap, part) && queryMap[part].length > 0) {
+          return queryMap[part][0];
+        }
+      }
+      return null;
+    },
+    querySelectorAll: (sel) => {
+      if (Object.prototype.hasOwnProperty.call(queryMap, sel)) {
+        return queryMap[sel];
+      }
+      const out = [];
+      for (const part of String(sel).split(',').map(s => s.trim())) {
+        if (Object.prototype.hasOwnProperty.call(queryMap, part)) {
+          out.push(...queryMap[part]);
+        }
+      }
+      return out;
+    }
+  };
+
+  return {
+    document,
+    getComputedStyle: (el) => (el && el.style) || { display: 'block', visibility: 'visible' }
+  };
+}
+
+async function testReviewRegressions() {
+  console.log('Test 5: Regression tests (TikTok stage fail-closed, non-refusal render error, DOM interstitial/hidden banner, /character breaker, stale error tiles, option forwarding, thumbnail discovery)...');
+
+  // 5a. TikTok --stage-only with missing master video must fail closed and never copy JSON as video.mp4
+  const missingTtSbId = `tiktok_missing_${process.pid}`;
+  const missingTtSbPath = path.join(tmpRoot, `${missingTtSbId}.json`);
+  fs.writeFileSync(missingTtSbPath, JSON.stringify({
+    project: { id: missingTtSbId, title: 'Missing Video TikTok' },
+    youtube: { channel: 'tt_ch', title: 'Missing Video TikTok' },
+    shots: [{ id: 'shot_01', prompt: 'Ocean waves', duration: 1 }]
+  }, null, 2), 'utf8');
+
+  const ttMissingRes = spawnSync(process.execPath, [
+    path.join(config.PROJECT_DIR, 'videogen'),
+    'tiktok',
+    missingTtSbPath,
+    '--stage-only'
+  ], { encoding: 'utf8' });
+  assert.notStrictEqual(ttMissingRes.status, 0, 'videogen tiktok <sb.json> --stage-only without master video must exit non-zero');
+  const leakedStageDir = path.join(config.OUTPUT_DIR, 'ready_to_publish', 'tt_ch', missingTtSbId);
+  assert.strictEqual(fs.existsSync(path.join(leakedStageDir, 'video.mp4')), false, 'Must never copy storyboard JSON as video.mp4');
+
+  assert.throws(
+    () => stage.stagePublishBundle({
+      videoPath: missingTtSbPath,
+      channel: 'tt_ch',
+      storyboardId: missingTtSbId,
+      outputDir: path.join(tmpRoot, 'stage_json_reject'),
+      projectDir: tmpRoot
+    }),
+    /Stage Export Error/i,
+    'stagePublishBundle must reject a .json file passed as videoPath'
+  );
+
+  // 5b. waitForRender system/capacity error (jRef.choice === 'error') must NOT trip policy-refusal breaker
+  const origJevClassify = jev.classify;
+  try {
+    jev.classify = () => ({ choice: 'error', confidence: 0.96, probabilities: { error: 0.96 } });
+    const sysErrBreaker = new flow.FlowCircuitBreaker({ env: {}, threshold: 2, useJev: false });
+    const sysErrCdp = makeMockFlowCdp({
+      evaluate: async (expr) => {
+        if (expr.includes('hasCaptchaIframe')) {
+          return {
+            warnLabel: '',
+            creditBannerText: '',
+            hasCreditBanner: false,
+            hasCaptchaIframe: false,
+            hasCaptchaElement: false,
+            alertText: '',
+            interstitialText: ''
+          };
+        }
+        return {
+          hasPending: false,
+          isReady: false,
+          pct: null,
+          error: 'Temporary backend capacity failure',
+          refusal: null
+        };
+      }
+    });
+
+    for (let turn = 1; turn <= 2; turn++) {
+      let thrown = null;
+      try {
+        await flow.waitForRender(10, {
+          cdp: sysErrCdp,
+          circuitBreaker: sysErrBreaker,
+          pollIntervalMs: 10,
+          useJev: false
+        });
+      } catch (e) {
+        thrown = e;
+      }
+      assert.ok(thrown, `Turn ${turn} must throw an error`);
+      assert.strictEqual(flow.isCircuitBreakerError(thrown), false, `System error turn ${turn} must NOT trip FlowCircuitBreakerError`);
+      assert.notStrictEqual(thrown.isPolicyRefusal, true, 'System error must not be marked as policy refusal');
+      const reInspect = sysErrBreaker.inspect({ text: thrown.message });
+      assert.strictEqual(reInspect.triggered, false, `Synthetic wrapper message "${thrown.message}" must NOT trigger policy refusal regex`);
+    }
+    assert.strictEqual(sysErrBreaker.consecutivePolicyRefusals, 0, 'Two transient system errors must leave consecutivePolicyRefusals at 0');
+    assert.strictEqual(sysErrBreaker.tripped, false, 'Two transient system errors must NOT trip circuit breaker');
+  } finally {
+    jev.classify = origJevClassify;
+  }
+
+  // 5c. inspectFlowPageForCircuitBreaker real DOM execution: hidden credit banner ignored, visible credit banner & full-page interstitial halt immediately
+  const hiddenBannerCdp = makeMockFlowCdp({
+    evaluate: async (expr) => {
+      const sandbox = createSimulatedDomSandbox({
+        title: 'Google Flow',
+        selectors: {
+          '.ProseMirror': [{ innerText: 'My prompt' }],
+          'flow-credit-banner': [{ hidden: true, style: { display: 'none' }, innerText: '', textContent: 'Out of credits' }],
+          '.prompt-warning-button': [{ hidden: true, style: { display: 'none' }, attrs: { 'aria-label': 'Hết tín dụng' } }]
+        }
+      });
+      return vm.runInNewContext(expr, sandbox);
+    }
+  });
+  const hiddenBannerRes = await flow.inspectFlowPageForCircuitBreaker(
+    hiddenBannerCdp,
+    new flow.FlowCircuitBreaker({ env: {}, useJev: false })
+  );
+  assert.strictEqual(hiddenBannerRes.triggered, false, 'Hidden flow-credit-banner must NOT falsely trip circuit breaker');
+
+  const visibleBannerCdp = makeMockFlowCdp({
+    evaluate: async (expr) => {
+      const sandbox = createSimulatedDomSandbox({
+        title: 'Google Flow',
+        selectors: {
+          '.ProseMirror': [{ innerText: 'My prompt' }],
+          'flow-credit-banner': [{ hidden: false, style: { display: 'block' }, innerText: 'Out of credits' }]
+        }
+      });
+      return vm.runInNewContext(expr, sandbox);
+    }
+  });
+  await assert.rejects(
+    () => flow.inspectFlowPageForCircuitBreaker(
+      visibleBannerCdp,
+      new flow.FlowCircuitBreaker({ env: {}, useJev: false })
+    ),
+    (err) => flow.isCircuitBreakerError(err) && err.reason === 'flow_credit_banner'
+  );
+
+  const interstitialCdp = makeMockFlowCdp({
+    evaluate: async (expr) => {
+      const sandbox = createSimulatedDomSandbox({
+        title: 'Just a moment...',
+        bodyInnerText: 'Checking your browser before accessing flow.google.com',
+        selectors: {}
+      });
+      return vm.runInNewContext(expr, sandbox);
+    }
+  });
+  await assert.rejects(
+    () => flow.inspectFlowPageForCircuitBreaker(
+      interstitialCdp,
+      new flow.FlowCircuitBreaker({ env: {}, useJev: false })
+    ),
+    (err) => flow.isCircuitBreakerError(err) && err.reason === 'human_verification',
+    'Full-page Cloudflare/human-verification interstitial without .ProseMirror must halt immediately'
+  );
+
+  const http429InterstitialCdp = makeMockFlowCdp({
+    evaluate: async (expr) => {
+      const sandbox = createSimulatedDomSandbox({
+        title: 'Error 429 (Too Many Requests)',
+        bodyInnerText: 'Rate limit exceeded. Too many requests from this network.',
+        selectors: {}
+      });
+      return vm.runInNewContext(expr, sandbox);
+    }
+  });
+  await assert.rejects(
+    () => flow.inspectFlowPageForCircuitBreaker(
+      http429InterstitialCdp,
+      new flow.FlowCircuitBreaker({ env: {}, useJev: false })
+    ),
+    (err) => flow.isCircuitBreakerError(err) && err.reason === 'rate_limit',
+    'Full-page HTTP 429 interstitial without .ProseMirror must halt immediately'
+  );
+
+  // 5d. waitForCharacterGeneration halts immediately on CAPTCHA/rate-limit and resets refusals on success
+  const charHaltCdp = makeMockFlowCdp({
+    evaluate: async (expr) => {
+      if (expr.includes('hasCaptchaIframe')) {
+        return {
+          warnLabel: '',
+          creditBannerText: '',
+          hasCreditBanner: false,
+          hasCaptchaIframe: true,
+          hasCaptchaElement: false,
+          alertText: '',
+          interstitialText: ''
+        };
+      }
+      return { isBusy: true, downloadBtnCount: 0, imageSrcs: [], hasPercent: true };
+    }
+  });
+  await assert.rejects(
+    () => flow.waitForCharacterGeneration(charHaltCdp, 30, {
+      pollIntervalMs: 10,
+      circuitBreaker: new flow.FlowCircuitBreaker({ env: {}, useJev: false }),
+      useJev: false
+    }),
+    (err) => flow.isCircuitBreakerError(err) && err.reason === 'captcha',
+    'waitForCharacterGeneration must halt immediately when CAPTCHA appears'
+  );
+
+  const charSuccessBreaker = new flow.FlowCircuitBreaker({ env: {}, useJev: false });
+  charSuccessBreaker.recordPolicyRefusal('prior refusal');
+  assert.strictEqual(charSuccessBreaker.consecutivePolicyRefusals, 1);
+  const charDoneCdp = makeMockFlowCdp({
+    evaluate: async (expr) => {
+      if (expr.includes('hasCaptchaIframe')) {
+        return {
+          warnLabel: '',
+          creditBannerText: '',
+          hasCreditBanner: false,
+          hasCaptchaIframe: false,
+          hasCaptchaElement: false,
+          alertText: '',
+          interstitialText: ''
+        };
+      }
+      return { isBusy: false, downloadBtnCount: 1, imageSrcs: ['https://flow-content.google.com/char1.png'], hasPercent: false };
+    }
+  });
+  assert.strictEqual(
+    await flow.waitForCharacterGeneration(charDoneCdp, 10, {
+      baseline: { downloadBtnCount: 0, imageSrcs: [] },
+      pollIntervalMs: 10,
+      circuitBreaker: charSuccessBreaker,
+      useJev: false
+    }),
+    true
+  );
+  assert.strictEqual(charSuccessBreaker.consecutivePolicyRefusals, 0, 'Successful waitForCharacterGeneration must reset consecutive refusal count');
+
+  // 5e. runPipelineForStoryboard invoked directly shares a single FlowCircuitBreaker across createCharacterAssets and renderStoryboard
+  const sharedBreakerSeen = [];
+  const origCreateChars = providers.createCharacterAssets;
+  const origRenderStoryboard = providers.renderStoryboard;
+  const origReqBridge2 = providers.storyboardRequiresBridge;
+  const origGetTabs2 = providers.getRequiredBridgeTabs;
+  const origAssemble2 = compositor.assembleStoryboard;
+  const origWinDl2 = config.WIN_DOWNLOADS_DIR;
+  const directSbId = `direct_cb_${process.pid}`;
+  try {
+    config.WIN_DOWNLOADS_DIR = null;
+    providers.storyboardRequiresBridge = () => false;
+    providers.getRequiredBridgeTabs = () => [];
+    providers.createCharacterAssets = async (_sb, opts) => {
+      sharedBreakerSeen.push(opts.circuitBreaker);
+      return { created: [], skipped: [] };
+    };
+    providers.renderStoryboard = async (_sb, opts) => {
+      sharedBreakerSeen.push(opts.circuitBreaker);
+      const outMp4 = path.join(config.RENDERS_DIR, directSbId, 'shot_01.mp4');
+      fs.mkdirSync(path.dirname(outMp4), { recursive: true });
+      fs.writeFileSync(outMp4, 'mock_mp4');
+      return { results: [{ shotId: 'shot_01', status: 'rendered', file: outMp4 }] };
+    };
+    compositor.assembleStoryboard = async () => {
+      const out = path.join(tmpRoot, `${directSbId}_master.mp4`);
+      fs.writeFileSync(out, 'mock_master');
+      return { outputVideoPath: out, duration: 1.0 };
+    };
+
+    await pipelineLoop.runPipelineForStoryboard({
+      project: { id: directSbId, title: 'Direct Run Shared Breaker' },
+      characters: [{ name: 'Hero', portrait_prompt: 'Portrait' }],
+      shots: [{ id: 'shot_01', prompt: 'Scene 1', duration: 1 }]
+    }, {
+      skipBridge: true,
+      skipVoice: true,
+      noUpload: true,
+      lockDir: path.join(tmpRoot, 'direct_cb_locks')
+    });
+
+    assert.strictEqual(sharedBreakerSeen.length, 2);
+    assert.ok(sharedBreakerSeen[0] instanceof flow.FlowCircuitBreaker, 'runPipelineForStoryboard must instantiate FlowCircuitBreaker');
+    assert.strictEqual(sharedBreakerSeen[0], sharedBreakerSeen[1], 'createCharacterAssets and renderStoryboard must share the exact same FlowCircuitBreaker instance');
+  } finally {
+    providers.createCharacterAssets = origCreateChars;
+    providers.renderStoryboard = origRenderStoryboard;
+    providers.storyboardRequiresBridge = origReqBridge2;
+    providers.getRequiredBridgeTabs = origGetTabs2;
+    compositor.assembleStoryboard = origAssemble2;
+    config.WIN_DOWNLOADS_DIR = origWinDl2;
+    try { fs.rmSync(path.join(config.RENDERS_DIR, directSbId), { recursive: true, force: true }); } catch {}
+    try { fs.rmSync(path.join(config.AUDIO_DIR, directSbId), { recursive: true, force: true }); } catch {}
+  }
+
+  // 5f. generateImage ignores pre-existing stale visible/hidden error tiles but catches newly added identical error tiles
+  const staleTileBreaker = new flow.FlowCircuitBreaker({ env: {}, threshold: 2, useJev: false });
+  staleTileBreaker.recordPolicyRefusal('prior shot refusal');
+  assert.strictEqual(staleTileBreaker.consecutivePolicyRefusals, 1);
+
+  const fakePngB64 = Buffer.alloc(6000, 0x41).toString('base64');
+  let visibleErrorCards = [{ innerText: 'Không thành công: vi phạm chính sách' }];
+  let addNewCardAfterSubmit = false;
+  let pendingPollsRemaining = 0;
+  let topImageUrl = 'https://flow-content.google.com/old_img.png';
+  let submittedCount = 0;
+
+  const staleImgCdp = makeMockFlowCdp({
+    evaluate: async (expr) => {
+      if (expr.includes('findVisibleSettingsTrigger') && expr.includes('clicked_create')) return 'ready';
+      if (expr.includes('flow-agent-mode-switch')) return 'off';
+      if (expr.includes('NEW_AGENT_UI_SELECTOR') || expr.includes('new_agent_ui')) return 'manual_editor';
+      if (expr.includes('findVisibleSettingsTrigger')) return 'Nano Banana 3 crop_16_9 x1';
+      if (expr.includes('hasCaptchaIframe')) {
+        return {
+          warnLabel: '',
+          creditBannerText: '',
+          hasCreditBanner: false,
+          hasCaptchaIframe: false,
+          hasCaptchaElement: false,
+          alertText: '',
+          interstitialText: ''
+        };
+      }
+      if (expr === '!!document.querySelector("flow-pending-tile")') {
+        if (pendingPollsRemaining > 0) {
+          pendingPollsRemaining--;
+          return true;
+        }
+        return false;
+      }
+      if (expr.includes('flow-error-tile, [class*="error"], mat-card')) {
+        const sandbox = createSimulatedDomSandbox({
+          selectors: {
+            'flow-error-tile': [
+              ...visibleErrorCards,
+              { hidden: true, style: { display: 'none' }, innerText: '', textContent: 'Prompt violates our content policy' }
+            ]
+          }
+        });
+        return vm.runInNewContext(expr, sandbox);
+      }
+      if (expr.includes('flow-image-tile img, flow-media-tile img')) {
+        return ['https://flow-content.google.com/old_img.png'];
+      }
+      if (expr.includes("document.querySelector('.ProseMirror')") && expr.includes('getBoundingClientRect')) {
+        return { x: 100, y: 100 };
+      }
+      if (expr.includes('selectAll') || expr.includes('dispatchEvent')) return true;
+      if (expr.includes('mat-mdc-button-disabled') && expr.includes('Boolean(b')) return true;
+      if (expr.includes('mat-mdc-button-disabled') && expr.includes('getBoundingClientRect')) {
+        return { x: 200, y: 200 };
+      }
+      if (expr.includes('const firstTile = document.querySelector')) {
+        return { pending: false, src: topImageUrl };
+      }
+      if (expr.includes('FileReader')) {
+        return fakePngB64;
+      }
+      return null;
+    },
+    clickMouse: async (x, y) => {
+      if (x === 200 && y === 200) {
+        submittedCount++;
+        pendingPollsRemaining = 1;
+        if (addNewCardAfterSubmit) {
+          visibleErrorCards = [...visibleErrorCards, { innerText: 'Không thành công: vi phạm chính sách' }];
+        } else {
+          topImageUrl = `https://flow-content.google.com/fresh_img_${submittedCount}.png`;
+        }
+      }
+    }
+  });
+
+  // Clean shot with 1 pre-existing stale error tile -> must succeed and reset refusal counter to 0!
+  const cleanImgOut = path.join(tmpRoot, 'stale_ignored_clean.png');
+  const cleanImgRes = await flow.generateImage({
+    prompt: 'Sunny landscape',
+    outputPath: cleanImgOut,
+    retries: 1,
+    pollIntervalMs: 10,
+    cdp: staleImgCdp,
+    circuitBreaker: staleTileBreaker,
+    env: { FLOW_JITTER_MIN_MS: '0', FLOW_JITTER_MAX_MS: '0' },
+    useJev: false
+  });
+  assert.strictEqual(cleanImgRes.path, cleanImgOut);
+  assert.ok(fs.existsSync(cleanImgOut));
+  assert.strictEqual(staleTileBreaker.consecutivePolicyRefusals, 0, 'Pre-existing stale error tile must be ignored and successful shot must reset counter');
+  assert.strictEqual(staleTileBreaker.tripped, false);
+
+  // Now submit 2 consecutive shots where Flow actually appends a NEW error tile with identical text each time -> must trip on 2nd!
+  addNewCardAfterSubmit = true;
+  await assert.rejects(
+    () => flow.generateImage({
+      prompt: 'Refused shot 1',
+      outputPath: path.join(tmpRoot, 'refused_1.png'),
+      retries: 1,
+      pollIntervalMs: 10,
+      cdp: staleImgCdp,
+      circuitBreaker: staleTileBreaker,
+      env: { FLOW_JITTER_MIN_MS: '0', FLOW_JITTER_MAX_MS: '0' },
+      useJev: false
+    }),
+    (err) => !flow.isCircuitBreakerError(err)
+  );
+  assert.strictEqual(staleTileBreaker.consecutivePolicyRefusals, 1, 'First newly added identical error tile must increment counter to 1');
+
+  await assert.rejects(
+    () => flow.generateImage({
+      prompt: 'Refused shot 2',
+      outputPath: path.join(tmpRoot, 'refused_2.png'),
+      retries: 1,
+      pollIntervalMs: 10,
+      cdp: staleImgCdp,
+      circuitBreaker: staleTileBreaker,
+      env: { FLOW_JITTER_MIN_MS: '0', FLOW_JITTER_MAX_MS: '0' },
+      useJev: false
+    }),
+    (err) => flow.isCircuitBreakerError(err) && err.reason === 'consecutive_policy_refusals' && err.consecutiveRefusals === 2,
+    'Second newly added identical error tile must trip FlowCircuitBreakerError'
+  );
+
+  // 5g. Caller jitter & getClientFn options are forwarded through google_flow project switch and createCharacterAssets
+  const forwardedSleeps = [];
+  let getClientCalls = 0;
+  let projHref = 'https://flow.google.com/project/old-proj';
+  const fwdCdp = makeMockFlowCdp({
+    evaluate: async (expr) => {
+      if (expr === 'location.href') return projHref;
+      if (expr.includes('hasCaptchaIframe')) {
+        return {
+          warnLabel: '',
+          creditBannerText: '',
+          hasCreditBanner: false,
+          hasCaptchaIframe: false,
+          hasCaptchaElement: false,
+          alertText: '',
+          interstitialText: ''
+        };
+      }
+      if (expr.includes('add-menu-trigger')) return ['ExistingHero'];
+      return true;
+    },
+    send: async (method, params) => {
+      if (method === 'Page.navigate' && params.url) projHref = params.url;
+      return {};
+    }
+  });
+
+  const charRes = await flow.createCharacterAssets({
+    flow_project_url: 'https://flow.google.com/project/new-proj',
+    characters: [{ name: 'ExistingHero', portrait_prompt: 'Portrait' }]
+  }, {
+    getClientFn: async () => { getClientCalls++; return fwdCdp; },
+    jitterMinMs: 5432,
+    jitterMaxMs: 5432,
+    rng: () => 0.5,
+    sleepFn: async (ms) => { forwardedSleeps.push(ms); },
+    useJev: false
+  });
+  assert.deepStrictEqual(charRes.skipped, ['ExistingHero']);
+  assert.strictEqual(getClientCalls, 1, 'createCharacterAssets must forward getClientFn to getFlowClient');
+  assert.ok(forwardedSleeps.includes(5432), `createCharacterAssets must forward jitter options to openFlowProject (got ${JSON.stringify(forwardedSleeps)})`);
+
+  const providerSleeps = [];
+  let providerHref = 'https://flow.google.com/project/p1';
+  const providerCdp = makeMockFlowCdp({
+    evaluate: async (expr) => {
+      if (expr === 'location.href') return providerHref;
+      if (expr.includes('hasCaptchaIframe')) {
+        return {
+          warnLabel: '',
+          creditBannerText: '',
+          hasCreditBanner: false,
+          hasCaptchaIframe: false,
+          hasCaptchaElement: false,
+          alertText: 'Verify you are human'
+        };
+      }
+      return true;
+    },
+    send: async (method, params) => {
+      if (method === 'Page.navigate' && params.url) providerHref = params.url;
+      return {};
+    }
+  });
+  const providerSession = await googleFlowProvider.openSession({
+    cdp: providerCdp,
+    jitterMinMs: 6789,
+    jitterMaxMs: 6789,
+    rng: () => 0.5,
+    sleepFn: async (ms) => { providerSleeps.push(ms); },
+    useJev: false
+  });
+  await assert.rejects(
+    () => googleFlowProvider.generateImage({
+      prompt: 'Test',
+      outputPath: path.join(tmpRoot, 'prov_never.png'),
+      flowProjectUrl: 'https://flow.google.com/project/p2',
+      session: providerSession,
+      useJev: false
+    }),
+    (err) => flow.isCircuitBreakerError(err) && err.reason === 'human_verification'
+  );
+  assert.deepStrictEqual(providerSleeps, [6789], 'google_flow.ensureProjectOpened must forward session/caller jitter options');
+
+  // 5h. discoverThumbnailSource finds lowercased storyboardId and thumbnail.js ${series}_ep${episode} directories
+  const thumbProjDir = path.join(tmpRoot, 'thumb_disc_proj');
+  const synthVideoForThumb = path.join(tmpRoot, 'sample_master.mp4');
+  const seriesThumbDir = path.join(thumbProjDir, 'assets', 'thumbnails', 'my_series_ep03');
+  fs.mkdirSync(seriesThumbDir, { recursive: true });
+  const seriesThumbBytes = Buffer.from([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x53, 0x45, 0x52, 0x49, 0x45, 0x53, 0xFF, 0xD9]);
+  fs.writeFileSync(path.join(seriesThumbDir, 'thumb_1.jpg'), seriesThumbBytes);
+
+  const stagedSeriesThumb = stage.stagePublishBundle({
+    videoPath: synthVideoForThumb,
+    channel: 'thumb_ch',
+    storyboardId: 'Episode_MixedCase',
+    storyboard: { project: { id: 'Episode_MixedCase', series: 'My_Series', episode: 3 } },
+    outputDir: path.join(tmpRoot, 'stage_thumb_out'),
+    projectDir: thumbProjDir,
+    extractFallbackThumbnail: false
+  });
+  assert.ok(stagedSeriesThumb.thumbnailPath && fs.existsSync(stagedSeriesThumb.thumbnailPath), 'Must discover thumbnail in lowercased ${series}_ep${episode} dir');
+  assert.deepStrictEqual(fs.readFileSync(stagedSeriesThumb.thumbnailPath), seriesThumbBytes, 'Staged thumbnail must match generated series thumbnail bytes');
+
+  const lowerThumbDir = path.join(thumbProjDir, 'assets', 'thumbnails', 'mixedcase_ep09');
+  fs.mkdirSync(lowerThumbDir, { recursive: true });
+  const lowerThumbBytes = Buffer.from([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0x4C, 0x4F, 0x57, 0x45, 0x52, 0x39, 0xFF, 0xD9]);
+  fs.writeFileSync(path.join(lowerThumbDir, 'thumb_lower.jpg'), lowerThumbBytes);
+
+  const stagedLowerThumb = stage.stagePublishBundle({
+    videoPath: synthVideoForThumb,
+    channel: 'thumb_ch',
+    storyboardId: 'MixedCase_Ep09',
+    storyboard: { project: { id: 'MixedCase_Ep09' } },
+    outputDir: path.join(tmpRoot, 'stage_thumb_out'),
+    projectDir: thumbProjDir,
+    extractFallbackThumbnail: false
+  });
+  assert.ok(stagedLowerThumb.thumbnailPath && fs.existsSync(stagedLowerThumb.thumbnailPath), 'Must discover thumbnail in lowercased storyboardId dir on case-sensitive filesystems');
+  assert.deepStrictEqual(fs.readFileSync(stagedLowerThumb.thumbnailPath), lowerThumbBytes, 'Staged thumbnail must match lowercased dir thumbnail bytes');
+
+  console.log('  [PASS] All review regression tests verified.\n');
+}
+
 (async () => {
   try {
     await testBoundedJitter();
     await testCircuitBreaker();
     await testStageOnlyAndDefaultCdp();
     testEnvExampleDoctorAndPreCommit();
+    await testReviewRegressions();
     console.log('=== ALL FLOW PACING, CIRCUIT BREAKER & STAGE-ONLY TESTS PASSED ===');
   } finally {
     try { fs.rmSync(tmpRoot, { recursive: true, force: true }); } catch {}

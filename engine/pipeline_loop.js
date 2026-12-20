@@ -250,6 +250,8 @@ async function runPipelineForStoryboard(sbPath, options = {}) {
     }
   }
 
+  const activeCircuitBreaker = circuitBreaker || new flow.FlowCircuitBreaker({ env });
+
   // 0. OPTIONAL CHARACTER ASSETS CREATION (if storyboard.characters is defined)
   if (!skipRender && !skipCharacters && Array.isArray(sb.characters) && sb.characters.length > 0) {
     console.log(`\n[-] [0/4] Kiểm tra & tạo tài sản nhân vật (${sb.characters.length} nhân vật) qua Unified Provider Registry...`);
@@ -257,7 +259,7 @@ async function runPipelineForStoryboard(sbPath, options = {}) {
       force,
       provider,
       imageModel,
-      circuitBreaker,
+      circuitBreaker: activeCircuitBreaker,
       jitterMinMs,
       jitterMaxMs,
       rng,
@@ -279,7 +281,7 @@ async function runPipelineForStoryboard(sbPath, options = {}) {
       provider,
       model,
       imageModel,
-      circuitBreaker,
+      circuitBreaker: activeCircuitBreaker,
       jitterMinMs,
       jitterMaxMs,
       rng,

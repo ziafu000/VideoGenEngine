@@ -147,9 +147,30 @@ function discoverThumbnailSource({ thumbnailPath, storyboard, storyboardId, vide
     }
   }
 
-  const thumbAssetDir = path.join(projectDir, 'assets', 'thumbnails', storyboardId);
-  const newestAssetThumb = findNewestImageInDir(thumbAssetDir);
-  if (newestAssetThumb) return newestAssetThumb;
+  const thumbDirIds = [];
+  const addThumbDirId = (raw) => {
+    if (!raw || typeof raw !== 'string') return;
+    const safe = config.sanitizeIdentifier(raw, '');
+    if (safe && !thumbDirIds.includes(safe)) thumbDirIds.push(safe);
+    const safeLower = config.sanitizeIdentifier(raw.toLowerCase(), '');
+    if (safeLower && !thumbDirIds.includes(safeLower)) thumbDirIds.push(safeLower);
+  };
+
+  addThumbDirId(storyboardId);
+  if (sb.project && sb.project.series) {
+    addThumbDirId(`${sb.project.series}_ep${String(sb.project.episode || 1).padStart(2, '0')}`);
+  }
+  addThumbDirId(sb.project_name);
+  addThumbDirId(sb.series_id);
+  addThumbDirId(sb.project && sb.project.id);
+
+  const thumbBaseDir = path.resolve(projectDir, 'assets', 'thumbnails');
+  for (const dirId of thumbDirIds) {
+    const thumbAssetDir = path.resolve(thumbBaseDir, dirId);
+    if (!config.isPathContained(thumbBaseDir, thumbAssetDir) || thumbAssetDir === thumbBaseDir) continue;
+    const newestAssetThumb = findNewestImageInDir(thumbAssetDir);
+    if (newestAssetThumb) return newestAssetThumb;
+  }
 
   if (videoPath) {
     const dir = path.dirname(videoPath);
@@ -263,6 +284,9 @@ function stagePublishBundle(options = {}) {
 
   if (!videoPath || !fs.existsSync(videoPath) || !fs.statSync(videoPath).isFile()) {
     throw new Error(`[Stage Export Error] Master video file not found: ${videoPath}`);
+  }
+  if (path.extname(videoPath).toLowerCase() === '.json') {
+    throw new Error(`[Stage Export Error] Expected a video file, not a JSON file: ${videoPath}`);
   }
 
   const sb = storyboard || {};
