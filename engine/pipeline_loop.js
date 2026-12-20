@@ -173,18 +173,16 @@ async function runPipelineForStoryboard(sbPath, options = {}) {
   } = options;
 
   const { path: resolvedPath, data: sb } = resolveStoryboard(sbPath);
-  const isSilentCinema = compositor.isSilentCinemaStoryboard(sb);
-  const effectiveSkipVoice = Boolean(skipVoice || isSilentCinema);
-  const resolution = requestedResolution || sb.resolution || (sb.project && sb.project.resolution) || '1080p';
-  const baseName = path.basename(resolvedPath, '.json');
-  const rawEpisodeName = sb.series_id ||
-    (sb.project && sb.project.id ? sb.project.id : '') ||
-    sb.project_name ||
-    baseName;
-  const episodeName = config.sanitizeIdentifier(rawEpisodeName, 'episode');
+  const episodeName = lifecycle.resolveStoryboardLockId(sb, resolvedPath);
+  const lockOpts = options.lockDir ? { lockDir: options.lockDir } : {};
 
-  const epRenderDir = path.resolve(config.RENDERS_DIR, episodeName);
-  const epAudioDir = path.resolve(config.AUDIO_DIR, episodeName);
+  return await lifecycle.withStoryboardLock(episodeName, async () => {
+    const isSilentCinema = compositor.isSilentCinemaStoryboard(sb);
+    const effectiveSkipVoice = Boolean(skipVoice || isSilentCinema);
+    const resolution = requestedResolution || sb.resolution || (sb.project && sb.project.resolution) || '1080p';
+
+    const epRenderDir = path.resolve(config.RENDERS_DIR, episodeName);
+    const epAudioDir = path.resolve(config.AUDIO_DIR, episodeName);
 
   if (!config.isPathContained(config.RENDERS_DIR, epRenderDir)) {
     throw new Error(`Đường dẫn thư mục render không an toàn: ${epRenderDir}`);
@@ -516,12 +514,13 @@ async function runPipelineForStoryboard(sbPath, options = {}) {
     completedAt: new Date().toISOString()
   };
 
-  if (publicationSuccess) {
-    console.log(`\n🎉 HOÀN THÀNH TẬP: ${episodeTitle}`);
-  } else {
-    console.warn(`\n⚠️ HOÀN THÀNH BẢN DỰNG NHƯNG CHƯA XUẤT BẢN THÀNH CÔNG ĐẦY ĐỦ: ${episodeTitle}`);
-  }
-  return report;
+    if (publicationSuccess) {
+      console.log(`\n🎉 HOÀN THÀNH TẬP: ${episodeTitle}`);
+    } else {
+      console.warn(`\n⚠️ HOÀN THÀNH BẢN DỰNG NHƯNG CHƯA XUẤT BẢN THÀNH CÔNG ĐẦY ĐỦ: ${episodeTitle}`);
+    }
+    return report;
+  }, lockOpts);
 }
 
 /**
@@ -554,6 +553,7 @@ async function runLoop(storyboardPaths = [], options = {}) {
     model = null,
     imageModel = null,
     writeBackDurations = false,
+    lockDir = null,
     delayMs = 5000,
     stopOnQuota = true
   } = options;
@@ -601,7 +601,8 @@ async function runLoop(storyboardPaths = [], options = {}) {
         provider,
         model,
         imageModel,
-        writeBackDurations
+        writeBackDurations,
+        lockDir
       });
 
       if (res.publicationSuccess) {

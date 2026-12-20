@@ -4,12 +4,30 @@ const os = require('os');
 const path = require('path');
 const config = require('./config');
 const lifecycle = require('./lifecycle');
-const { sleep, listPages } = require('./cdp');
+const { sleep, listPages, resolveCdpUrl, verifyCdpIsolation } = require('./cdp');
 
-async function isBridgeRunning() {
-  const candidateUrls = [config.CDP_URL];
-  if (process.platform === 'win32' || process.platform === 'darwin' || config.WIN_HOST === '127.0.0.1') {
+async function isBridgeRunning(options = {}) {
+  const context = (options && options.context) ? String(options.context).trim().toLowerCase() : 'render';
+  if (context === 'publish') {
+    const publishUrl = resolveCdpUrl({ context: 'publish', ...options });
+    try {
+      const res = await fetch(`${publishUrl}/json/version`, { signal: AbortSignal.timeout(2000) });
+      return Boolean(res.ok);
+    } catch {
+      return false;
+    }
+  }
+
+  const renderUrl = resolveCdpUrl({ context: 'render', ...options });
+  const publishCfg = config.getCdpPublishConfig(options);
+  const candidateUrls = [renderUrl];
+  const hasExplicitPort = Boolean(
+    (process.env.CDP_RENDER_PORT && String(process.env.CDP_RENDER_PORT).trim()) ||
+    (process.env.CDP_PORT && String(process.env.CDP_PORT).trim())
+  );
+  if (!hasExplicitPort && (process.platform === 'win32' || process.platform === 'darwin' || config.WIN_HOST === '127.0.0.1')) {
     for (const port of [9222, 9223]) {
+      if (port === publishCfg.port) continue;
       const localUrl = `http://127.0.0.1:${port}`;
       if (!candidateUrls.includes(localUrl)) {
         candidateUrls.push(localUrl);
@@ -23,9 +41,14 @@ async function isBridgeRunning() {
       if (res.ok) {
         if (config.CDP_URL !== url) {
           config.CDP_URL = url;
+          config.CDP_RENDER_URL = url;
           try {
             const parsed = new URL(url);
-            if (parsed.port) config.CDP_PORT = parseInt(parsed.port, 10);
+            if (parsed.port) {
+              const p = parseInt(parsed.port, 10);
+              config.CDP_PORT = p;
+              config.CDP_RENDER_PORT = p;
+            }
           } catch {}
         }
         return true;
@@ -84,9 +107,10 @@ async function ensureBridge(options = {}) {
     const { winUser } = syncHardenedProxyScript();
     console.log('    [-] CDP bridge chưa chạy, đang tự động khởi động Chrome...');
 
+    const renderCfg = config.getCdpRenderConfig();
     const safeQuote = (val) => String(val || '').replace(/["'`$;|&<>]/g, '');
-    const chromeUserData = safeQuote(process.env.CHROME_USER_DATA_DIR);
-    const chromeProfile = safeQuote(process.env.CHROME_PROFILE_DIR);
+    const chromeUserData = safeQuote(renderCfg.userDataDir);
+    const chromeProfile = safeQuote(renderCfg.profile);
     const chromeFlags = ['--remote-debugging-port=9222', '--remote-debugging-address=127.0.0.1'];
     if (chromeUserData) chromeFlags.push(`--user-data-dir="${chromeUserData}"`);
     if (chromeProfile) chromeFlags.push(`--profile-directory="${chromeProfile}"`);
@@ -227,16 +251,33 @@ async function ensureBridge(options = {}) {
 }
 
 async function status() {
-  const running = await isBridgeRunning();
+  const renderRunning = await isBridgeRunning({ context: 'render' });
+  const publishRunning = await isBridgeRunning({ context: 'publish' });
+  const renderCfg = config.getCdpRenderConfig();
+  const publishCfg = config.getCdpPublishConfig();
   console.log(`=== CDP BRIDGE STATUS ===`);
-  console.log(`URL: ${config.CDP_URL}`);
-  console.log(`Trạng thái: ${running ? 'ĐANG HOẠT ĐỘNG (READY)' : 'CHƯA KẾT NỐI (OFFLINE)'}`);
-  if (running) {
-    const pages = await listPages();
-    console.log(`Tổng số tabs: ${pages.filter(p => p.type === 'page').length}`);
+  console.log(`Render URL:  ${resolveCdpUrl({ context: 'render' })}${renderCfg.profile ? ` (profile: ${renderCfg.profile})` : ''}`);
+  console.log(`Render:      ${renderRunning ? 'ĐANG HOẠT ĐỘNG (READY)' : 'CHƯA KẾT NỐI (OFFLINE)'}`);
+  console.log(`Publish URL: ${resolveCdpUrl({ context: 'publish' })}${publishCfg.profile ? ` (profile: ${publishCfg.profile})` : ''}`);
+  console.log(`Publish:     ${publishRunning ? 'ĐANG HOẠT ĐỘNG (READY)' : 'CHƯA KẾT NỐI (OFFLINE)'}`);
+  if (renderRunning) {
+    const pages = await listPages({ context: 'render' });
+    console.log(`Render tabs: ${pages.filter(p => p.type === 'page').length}`);
     for (const p of pages.filter(p => p.type === 'page')) {
       console.log(`  * ${p.title} -> ${p.url}`);
     }
+  }
+  if (publishRunning) {
+    const pubPages = await listPages({ context: 'publish' });
+    console.log(`Publish tabs: ${pubPages.filter(p => p.type === 'page').length}`);
+    for (const p of pubPages.filter(p => p.type === 'page')) {
+      console.log(`  * ${p.title} -> ${p.url}`);
+    }
+  }
+  const iso = await verifyCdpIsolation({ checkRenderTargets: renderRunning });
+  console.log(`Isolation:   ${iso.ok ? 'OK' : 'FAILED'}`);
+  if (!iso.ok) {
+    console.error(iso.message);
   }
 }
 

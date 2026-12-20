@@ -20,6 +20,8 @@ if [ -f "$REPO_ROOT/.env" ]; then
       const envPath = process.argv[1];
       const tokens = new Set();
       const isPlaceholder = (t) => /^YOUR_[A-Z0-9_]+$/i.test(t) || /^your[-_]/i.test(t) || /^(?:example|sample|placeholder)$/i.test(t);
+      const isGenericCdpProfile = (t) => /^(?:default|guest|system|profile(?:\s+\d+)?|person(?:\s+\d+)?|render|publish|render[-_ ]?profile|publish[-_ ]?profile|automation(?:[-_ ]?profile)?|your[_a-z0-9-]*|example.*|sample.*|placeholder.*|test.*|demo.*)$/i.test(t);
+      const isGenericCdpPath = (t) => t.length < 6 || /^\/path\/to\//i.test(t) || /^(?:\$env:LOCALAPPDATA|%LOCALAPPDATA%)[\\/]+Google[\\/]+Chrome[\\/]+(?:DailyData|User Data)$/i.test(t) || /(?:chrome-(?:render|publish)-user-data|YOUR_[A-Z0-9_]+|example|sample|placeholder)/i.test(t);
       const parseEnvLine = (rawLine) => {
         if (typeof rawLine !== "string") return null;
         let line = rawLine.replace(/\r$/, "").trim();
@@ -61,6 +63,14 @@ if [ -f "$REPO_ROOT/.env" ]; then
         const t = String(raw || "").trim();
         if (t && t.length >= 3 && !isPlaceholder(t)) tokens.add(t);
       };
+      const addCdpProfile = (raw) => {
+        const t = String(raw || "").trim();
+        if (t && t.length >= 4 && !isPlaceholder(t) && !isGenericCdpProfile(t)) tokens.add(t);
+      };
+      const addCdpPath = (raw) => {
+        const t = String(raw || "").trim();
+        if (t && t.length >= 6 && !isPlaceholder(t) && !isGenericCdpPath(t)) tokens.add(t);
+      };
       const addList = (raw) => {
         for (const p of String(raw || "").split(/[|,]/)) {
           const t = p.trim();
@@ -69,6 +79,8 @@ if [ -f "$REPO_ROOT/.env" ]; then
       };
       const escEre = (s) => s.replace(/[\\[\].^$*+?{}()|]/g, "\\$&");
       const singleKeys = new Set(["YOUTUBE_CHANNEL_ID", "VIDEOGEN_GATEWAY_API_KEY", "TYPESAFE_API_KEY", "FACEBOOK_ASSET_ID", "FACEBOOK_BUSINESS_ID"]);
+      const cdpProfileKeys = new Set(["CDP_RENDER_PROFILE", "CDP_PUBLISH_PROFILE", "CHROME_PROFILE_DIR"]);
+      const cdpPathKeys = new Set(["CDP_RENDER_USER_DATA_DIR", "CDP_PUBLISH_USER_DATA_DIR", "CHROME_USER_DATA_DIR"]);
       const listKeys = new Set(["ZERO_LEAK_BLOCKLIST", "PRIVATE_BLOCKLIST", "LEAK_BLOCKLIST"]);
       try {
         const lines = fs.readFileSync(envPath, "utf8").split(/\r?\n/);
@@ -91,6 +103,10 @@ if [ -f "$REPO_ROOT/.env" ]; then
             addList(v);
           } else if (singleKeys.has(k)) {
             addOne(v);
+          } else if (cdpProfileKeys.has(k)) {
+            addCdpProfile(v);
+          } else if (cdpPathKeys.has(k)) {
+            addCdpPath(v);
           }
         }
       } catch {}
@@ -162,6 +178,16 @@ if [ -f "$REPO_ROOT/.env" ]; then
             for (i = 1; i <= n; i++) print parts[i]
           } else if (key == "YOUTUBE_CHANNEL_ID" || key == "VIDEOGEN_GATEWAY_API_KEY" || key == "TYPESAFE_API_KEY" || key == "FACEBOOK_ASSET_ID" || key == "FACEBOOK_BUSINESS_ID") {
             print val
+          } else if (key == "CDP_RENDER_PROFILE" || key == "CDP_PUBLISH_PROFILE" || key == "CHROME_PROFILE_DIR") {
+            lval = tolower(val)
+            if (length(val) >= 4 && lval !~ /^(default|guest|system|profile([ \t]+[0-9]+)?|person([ \t]+[0-9]+)?|render|publish|render[-_ ]?profile|publish[-_ ]?profile|automation([-_ ]?profile)?|your[_a-z0-9-]*|example.*|sample.*|placeholder.*|test.*|demo.*)$/) {
+              print val
+            }
+          } else if (key == "CDP_RENDER_USER_DATA_DIR" || key == "CDP_PUBLISH_USER_DATA_DIR" || key == "CHROME_USER_DATA_DIR") {
+            lval = tolower(val)
+            if (length(val) >= 6 && lval !~ /^\/path\/to\// && lval !~ /^(\$env:localappdata|%localappdata%)[\\\/]+google[\\\/]+chrome[\\\/]+(dailydata|user data)$/ && lval !~ /(chrome-(render|publish)-user-data|your_[a-z0-9_]+|example|sample|placeholder)/) {
+              print val
+            }
           } else if (key == "YOUTUBE_CHANNELS_JSON") {
             rest = val
             while (match(rest, /"([^"\\]|\\.)*"/)) {

@@ -28,6 +28,7 @@ const config = require('./engine/config');
 const lifecycle = require('./engine/lifecycle');
 const { assertValidStoryboard } = require('./engine/storyboard_validator');
 const bridge = require('./engine/bridge');
+const cdp = require('./engine/cdp');
 const providers = require('./engine/providers');
 const tts = require('./engine/tts');
 const subtitles = require('./engine/subtitles');
@@ -522,6 +523,7 @@ async function main() {
           process.exit(1);
         }
         const { path: sbPath, data: sb } = loadStoryboard(sbArg);
+        const lockId = lifecycle.resolveStoryboardLockId(sb, sbPath);
         const withPreviz = parsed.flags.has('--with-previz');
         const is720p = parsed.flags.has('--720p');
         const force = parsed.flags.has('--force');
@@ -532,39 +534,41 @@ async function main() {
         const resolution = is720p ? '720p' : (sb.resolution || (sb.project && sb.project.resolution) || '1080p');
         const targetShots = parsed.positional.slice(1);
 
-        if (withPreviz) {
-          await previz.renderPrevizStoryboard(sb, {
-            sbPath,
-            targetShots,
-            force
-          });
-        }
+        await lifecycle.withStoryboardLock(lockId, async () => {
+          if (withPreviz) {
+            await previz.renderPrevizStoryboard(sb, {
+              sbPath,
+              targetShots,
+              force
+            });
+          }
 
-        const renderBridgeOpts = {
-          targetShots,
-          provider,
-          model,
-          imageModel,
-          skipCharacters: true
-        };
-        if (providers.storyboardRequiresBridge(sb, renderBridgeOpts)) {
-          await bridge.ensureBridge({ tabs: providers.getRequiredBridgeTabs(sb, renderBridgeOpts) });
-        }
-        const renderSummary = await providers.renderStoryboard(sb, {
-          resolution,
-          targetShots,
-          sbPath,
-          force,
-          provider,
-          model,
-          imageModel
+          const renderBridgeOpts = {
+            targetShots,
+            provider,
+            model,
+            imageModel,
+            skipCharacters: true
+          };
+          if (providers.storyboardRequiresBridge(sb, renderBridgeOpts)) {
+            await bridge.ensureBridge({ tabs: providers.getRequiredBridgeTabs(sb, renderBridgeOpts) });
+          }
+          const renderSummary = await providers.renderStoryboard(sb, {
+            resolution,
+            targetShots,
+            sbPath,
+            force,
+            provider,
+            model,
+            imageModel
+          });
+          if (renderSummary && renderSummary.failedCount > 0 && !allowPartial) {
+            throw new Error(
+              `Render failed for ${renderSummary.failedCount} shot(s): ${(renderSummary.failedShotIds || []).join(', ')}. ` +
+              `Pass --allow-partial to continue past shot errors.`
+            );
+          }
         });
-        if (renderSummary && renderSummary.failedCount > 0 && !allowPartial) {
-          throw new Error(
-            `Render failed for ${renderSummary.failedCount} shot(s): ${(renderSummary.failedShotIds || []).join(', ')}. ` +
-            `Pass --allow-partial to continue past shot errors.`
-          );
-        }
         break;
       }
 
@@ -579,13 +583,16 @@ async function main() {
           process.exit(1);
         }
         const { path: sbPath, data: sb } = loadStoryboard(sbArg);
-        if (tts.ttsProviderRequiresBridge(sb)) {
-          await bridge.ensureBridge({ tabs: ['elevenlabs'] });
-        }
+        const lockId = lifecycle.resolveStoryboardLockId(sb, sbPath);
         const targetShots = parsed.positional.slice(1);
-        await tts.generateAllVoices(sb, targetShots, sbPath, {
-          force: parsed.flags.has('--force'),
-          writeBackDurations: parsed.flags.has('--write-back-durations')
+        await lifecycle.withStoryboardLock(lockId, async () => {
+          if (tts.ttsProviderRequiresBridge(sb)) {
+            await bridge.ensureBridge({ tabs: ['elevenlabs'] });
+          }
+          await tts.generateAllVoices(sb, targetShots, sbPath, {
+            force: parsed.flags.has('--force'),
+            writeBackDurations: parsed.flags.has('--write-back-durations')
+          });
         });
         break;
       }
@@ -671,9 +678,12 @@ async function main() {
         }
         const noSubsFlag = parsed.flags.has('--no-subs') || parsed.flags.has('--no-sub');
         const allowPartial = parsed.flags.has('--allow-partial');
-        const { data: sb } = loadStoryboard(sbArg);
+        const { path: sbPath, data: sb } = loadStoryboard(sbArg);
+        const lockId = lifecycle.resolveStoryboardLockId(sb, sbPath);
 
-        await compositor.assembleStoryboard(sb, { noSubs: noSubsFlag, sbPath: sbArg, allowPartial });
+        await lifecycle.withStoryboardLock(lockId, async () => {
+          await compositor.assembleStoryboard(sb, { noSubs: noSubsFlag, sbPath: sbArg, allowPartial });
+        });
         break;
       }
 
@@ -799,7 +809,7 @@ async function main() {
           console.error('[!] Please provide a video or storyboard path: ./videogen tiktok <storyboard.json | video.mp4> [thumbnail.jpg] ["caption"] [--schedule "DD/MM/YYYY HH:mm"]');
           process.exit(1);
         }
-        await bridge.ensureBridge({ tabs: [] });
+        await cdp.assertCdpPublishIsolation();
 
         let scheduleArg = parsed.values['--schedule'] || parsed.values['-s'] || null;
         let videoArg = targetArg;
@@ -971,7 +981,7 @@ async function main() {
           break;
         }
 
-        await bridge.ensureBridge({ tabs: [] });
+        await cdp.assertCdpPublishIsolation();
 
         const { data: sb } = loadStoryboard(sbArg);
         const explicitVideo = parsed.positional[1] || null;
@@ -1040,7 +1050,8 @@ async function main() {
         const model = parsed.values['--model'] || null;
         const imageModel = parsed.values['--image-model'] || null;
 
-        const { data: loadedSb } = loadStoryboard(sbArg);
+        const { path: loadedSbPath, data: loadedSb } = loadStoryboard(sbArg);
+        const lockId = lifecycle.resolveStoryboardLockId(loadedSb, loadedSbPath);
         const isSilentCinema = compositor.isSilentCinemaStoryboard(loadedSb);
         const effectiveSkipVoice = skipVoice || isSilentCinema;
         const renderBridgeOpts = {
@@ -1051,35 +1062,37 @@ async function main() {
         const renderNeedsBridge = !skipRender && providers.storyboardRequiresBridge(loadedSb, renderBridgeOpts);
         const voiceNeedsBridge = !effectiveSkipVoice && tts.ttsProviderRequiresBridge(loadedSb);
 
-        if (renderNeedsBridge || voiceNeedsBridge || !noUpload) {
-          const requiredTabs = new Set();
-          if (renderNeedsBridge) {
-            for (const tab of providers.getRequiredBridgeTabs(loadedSb, renderBridgeOpts)) {
-              requiredTabs.add(tab);
+        const runReport = await lifecycle.withStoryboardLock(lockId, async () => {
+          if (renderNeedsBridge || voiceNeedsBridge || !noUpload) {
+            const requiredTabs = new Set();
+            if (renderNeedsBridge) {
+              for (const tab of providers.getRequiredBridgeTabs(loadedSb, renderBridgeOpts)) {
+                requiredTabs.add(tab);
+              }
             }
+            if (voiceNeedsBridge) {
+              requiredTabs.add('elevenlabs');
+            }
+            await bridge.ensureBridge({ tabs: Array.from(requiredTabs) });
           }
-          if (voiceNeedsBridge) {
-            requiredTabs.add('elevenlabs');
-          }
-          await bridge.ensureBridge({ tabs: Array.from(requiredTabs) });
-        }
 
-        const runReport = await pipelineLoop.runPipelineForStoryboard(sbArg, {
-          draft: isDraft,
-          visibility,
-          noUpload,
-          skipBridge: true,
-          skipRender,
-          skipVoice,
-          resolution,
-          force,
-          allowPartial,
-          targetPlatform,
-          channel,
-          provider,
-          model,
-          imageModel,
-          writeBackDurations: parsed.flags.has('--write-back-durations')
+          return await pipelineLoop.runPipelineForStoryboard(sbArg, {
+            draft: isDraft,
+            visibility,
+            noUpload,
+            skipBridge: true,
+            skipRender,
+            skipVoice,
+            resolution,
+            force,
+            allowPartial,
+            targetPlatform,
+            channel,
+            provider,
+            model,
+            imageModel,
+            writeBackDurations: parsed.flags.has('--write-back-durations')
+          });
         });
 
         if (!runReport.publicationSuccess) {

@@ -1,7 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const config = require('./config');
-const { getClientForPage, sleep } = require('./cdp');
+const { getClientForPage, sleep, assertCdpPublishIsolation } = require('./cdp');
 const jev = require('./jev');
 
 const DEFAULT_TIKTOK_LOCALE = 'en';
@@ -195,11 +195,14 @@ async function uploadSingleShortToTikTok({
     throw new Error(`Video file not found: ${videoPath}`);
   }
 
+  const verifyIsolation = deps.verifyIsolation || assertCdpPublishIsolation;
   const stageUpload = deps.stageUpload || config.stageUploadFile;
   const removeStaged = deps.removeStaged || config.removeStagedUpload;
   const getClient = deps.getClient || getClientForPage;
   const pause = deps.sleep || sleep;
   const jevClient = deps.jev || jev;
+
+  await verifyIsolation(deps.isolationOptions);
 
   let resolvedCaption = caption;
   if (!resolvedCaption && storyboardPath && fs.existsSync(storyboardPath)) {
@@ -240,7 +243,7 @@ async function uploadSingleShortToTikTok({
     console.log(`    - Caption: ${resolvedCaption}`);
     console.log(`============================================================`);
 
-    cdp = await getClient('tiktok.com');
+    cdp = await getClient('tiktok.com', { context: 'publish' });
     await cdp.enableDialogHandling();
     await cdp.dismissModals();
     await cdp.send('DOM.enable');

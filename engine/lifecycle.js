@@ -4,6 +4,7 @@
  */
 
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const { execFileSync, spawnSync } = require('child_process');
@@ -14,15 +15,22 @@ const DEFAULT_TIMEOUTS = Object.freeze({
   VIDEOGEN_FFPROBE_TIMEOUT_MS: 30000,
   VIDEOGEN_TTS_TIMEOUT_MS: 600000,
   VIDEOGEN_HYPERFRAMES_TIMEOUT_MS: 600000,
-  VIDEOGEN_HTTP_TIMEOUT_MS: 15000
+  VIDEOGEN_HTTP_TIMEOUT_MS: 15000,
+  VIDEOGEN_LOCK_STALE_MS: 3600000
 });
 
 const DEFAULT_SHUTDOWN_GRACE_MS = 500;
+const DEFAULT_LOCK_STALE_MS = DEFAULT_TIMEOUTS.VIDEOGEN_LOCK_STALE_MS;
+const DEFAULT_LOCK_CORRUPT_GRACE_MS = 2000;
+const HELD_LOCKS_ENV_KEY = 'VIDEOGEN_HELD_LOCKS';
+const MAX_LOCK_ACQUIRE_ATTEMPTS = 5;
 
 const trackedChildren = new Set();
 const registeredTempDirs = new Set();
+const activeStoryboardLocks = new Map();
 
 let handlersInstalled = false;
+let exitLockHandlerInstalled = false;
 let shuttingDown = false;
 let sigintListener = null;
 let sigtermListener = null;
@@ -224,6 +232,7 @@ function performSignalShutdown(signal, options = {}) {
 
   if (liveChildren.length === 0) {
     cleanupTempDirs();
+    releaseAllStoryboardLocks();
     process.exit(exitCode);
     return;
   }
@@ -245,6 +254,7 @@ function performSignalShutdown(signal, options = {}) {
       }
     }
     cleanupTempDirs();
+    releaseAllStoryboardLocks();
     process.exit(exitCode);
   };
 
@@ -408,14 +418,493 @@ function hashFileSha256Stream(filePath) {
   });
 }
 
+function getLockStaleMs(options = {}) {
+  if (typeof options.staleMs === 'number' && Number.isFinite(options.staleMs) && options.staleMs > 0) {
+    return Math.floor(options.staleMs);
+  }
+  return getTimeoutMs('VIDEOGEN_LOCK_STALE_MS', DEFAULT_LOCK_STALE_MS);
+}
+
+function getLockDir(options = {}) {
+  if (options && options.lockDir) {
+    return path.resolve(options.lockDir);
+  }
+  return path.join(config.RENDERS_DIR, '.locks');
+}
+
+/**
+ * Derive a consistent, sanitized storyboard lock identifier across run, loop, render, voice, and assemble.
+ */
+function resolveStoryboardLockId(sb, sbPath = '') {
+  if (typeof sb === 'string' && !sbPath) {
+    return config.sanitizeIdentifier(path.basename(sb, '.json'), 'episode');
+  }
+  const baseName = sbPath ? path.basename(String(sbPath), '.json') : '';
+  const rawId = (sb && typeof sb === 'object'
+    ? (sb.series_id || (sb.project && sb.project.id ? sb.project.id : '') || sb.project_name)
+    : '') || baseName || 'episode';
+  return config.sanitizeIdentifier(String(rawId), 'episode');
+}
+
+function getStoryboardLockPath(storyboardId, options = {}) {
+  const safeId = config.sanitizeIdentifier(String(storyboardId || ''), 'storyboard');
+  const lockDir = getLockDir(options);
+  const lockPath = path.resolve(lockDir, `${safeId}.lock`);
+  if (!config.isPathContained(lockDir, lockPath)) {
+    throw new Error(`Unsafe storyboard lock path outside lock directory: ${lockPath}`);
+  }
+  return { safeId, lockDir, lockPath };
+}
+
+function isPidAlive(pid) {
+  const num = Number(pid);
+  if (!Number.isInteger(num) || num <= 0) return false;
+  try {
+    process.kill(num, 0);
+    return true;
+  } catch (err) {
+    if (err && err.code === 'EPERM') return true;
+    return false;
+  }
+}
+
+function parseHeldLocksEnv(env = process.env) {
+  const raw = env && env[HELD_LOCKS_ENV_KEY];
+  if (!raw || typeof raw !== 'string') return {};
+  try {
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed;
+    }
+  } catch {}
+  return {};
+}
+
+function syncHeldLocksEnv() {
+  const inherited = parseHeldLocksEnv(process.env);
+  const merged = {};
+  for (const [k, v] of Object.entries(inherited)) {
+    if (v && typeof v === 'object' && v.pid !== process.pid) {
+      merged[k] = v;
+    }
+  }
+  for (const [lockPath, entry] of activeStoryboardLocks.entries()) {
+    if (entry && entry.owned) {
+      merged[lockPath] = {
+        token: entry.token,
+        pid: entry.pid,
+        hostname: entry.hostname,
+        storyboardId: entry.storyboardId
+      };
+    }
+  }
+  if (Object.keys(merged).length === 0) {
+    delete process.env[HELD_LOCKS_ENV_KEY];
+  } else {
+    process.env[HELD_LOCKS_ENV_KEY] = JSON.stringify(merged);
+  }
+}
+
+function ensureExitLockHandler() {
+  if (exitLockHandlerInstalled) return;
+  exitLockHandlerInstalled = true;
+  process.once('exit', () => {
+    releaseAllStoryboardLocks();
+  });
+}
+
+function inspectStoryboardLock(lockPath, options = {}) {
+  const now = typeof options.now === 'number' ? options.now : Date.now();
+  const staleMs = getLockStaleMs(options);
+  const corruptGraceMs = (typeof options.corruptGraceMs === 'number' && Number.isFinite(options.corruptGraceMs) && options.corruptGraceMs >= 0)
+    ? options.corruptGraceMs
+    : DEFAULT_LOCK_CORRUPT_GRACE_MS;
+  const currentHostname = options.hostname || os.hostname();
+  const checkPidAlive = typeof options.isPidAlive === 'function' ? options.isPidAlive : isPidAlive;
+
+  let stat;
+  let raw;
+  try {
+    stat = fs.statSync(lockPath);
+    raw = fs.readFileSync(lockPath, 'utf8');
+  } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      return { exists: false, reclaimable: false, reason: 'missing', raw: null, data: null };
+    }
+    throw err;
+  }
+
+  let data = null;
+  let validShape = false;
+  try {
+    data = JSON.parse(raw);
+    validShape = Boolean(
+      data &&
+      typeof data === 'object' &&
+      !Array.isArray(data) &&
+      Number.isInteger(data.pid) &&
+      data.pid > 0 &&
+      typeof data.hostname === 'string' &&
+      data.hostname.length > 0
+    );
+  } catch {}
+
+  if (!validShape) {
+    const ageMs = Math.max(0, now - stat.mtimeMs);
+    if (ageMs >= corruptGraceMs) {
+      return {
+        exists: true,
+        reclaimable: true,
+        reason: 'corrupt_past_grace',
+        raw,
+        data: null,
+        ageMs,
+        corruptGraceMs
+      };
+    }
+    return {
+      exists: true,
+      reclaimable: false,
+      reason: 'corrupt_within_grace',
+      raw,
+      data: null,
+      ageMs,
+      corruptGraceMs
+    };
+  }
+
+  const expiresAtMs = typeof data.expiresAt === 'string' ? Date.parse(data.expiresAt) : NaN;
+  const acquiredAtMs = typeof data.acquiredAt === 'string' ? Date.parse(data.acquiredAt) : stat.mtimeMs;
+  const expiredByField = Number.isFinite(expiresAtMs) && now >= expiresAtMs;
+  const expiredByTtl = Number.isFinite(acquiredAtMs) && (now - acquiredAtMs) >= staleMs;
+
+  if (data.hostname === currentHostname) {
+    const alive = Boolean(checkPidAlive(data.pid));
+    if (!alive) {
+      return {
+        exists: true,
+        reclaimable: true,
+        reason: 'dead_pid',
+        raw,
+        data
+      };
+    }
+  }
+
+  if (expiredByField || expiredByTtl) {
+    return {
+      exists: true,
+      reclaimable: true,
+      reason: 'expired',
+      raw,
+      data
+    };
+  }
+
+  return {
+    exists: true,
+    reclaimable: false,
+    reason: 'active',
+    raw,
+    data
+  };
+}
+
+function buildStoryboardLockedError(storyboardId, lockPath, inspection) {
+  let msg;
+  if (inspection && inspection.data) {
+    const { pid, hostname, acquiredAt, expiresAt } = inspection.data;
+    msg =
+      `Storyboard "${storyboardId}" is currently locked by PID ${pid} on host "${hostname}" ` +
+      `(lockfile: ${lockPath}${acquiredAt ? `, acquiredAt: ${acquiredAt}` : ''}${expiresAt ? `, expiresAt: ${expiresAt}` : ''}). ` +
+      `Wait for the active process to finish or remove the lockfile if confirmed stale.`;
+  } else if (inspection && inspection.reason === 'corrupt_within_grace') {
+    msg =
+      `Storyboard "${storyboardId}" lockfile is currently being initialized or unreadable within the ` +
+      `${inspection.corruptGraceMs}ms grace window (lockfile: ${lockPath}). Retry shortly.`;
+  } else {
+    msg = `Storyboard "${storyboardId}" is currently locked (lockfile: ${lockPath}).`;
+  }
+  const err = new Error(msg);
+  err.code = 'STORYBOARD_LOCKED';
+  err.storyboardId = storyboardId;
+  err.lockPath = lockPath;
+  err.holder = inspection && inspection.data ? inspection.data : null;
+  return err;
+}
+
+function createLockHandle(entry, { reentrant = false, inherited = false } = {}) {
+  let released = false;
+  return {
+    lockPath: entry.lockPath,
+    storyboardId: entry.storyboardId,
+    pid: entry.pid,
+    hostname: entry.hostname,
+    token: entry.token,
+    acquiredAt: entry.acquiredAt,
+    expiresAt: entry.expiresAt,
+    reentrant,
+    inherited,
+    owned: Boolean(entry.owned),
+    release() {
+      if (released) return false;
+      released = true;
+      if (inherited || !entry.owned) {
+        return false;
+      }
+      return releaseStoryboardLock(entry);
+    }
+  };
+}
+
+/**
+ * Atomically acquire a per-storyboard lockfile via fs.openSync(lockPath, 'wx').
+ * Supports:
+ * - Same-process nested re-entrancy via reference counting
+ * - Parent-to-child process re-entrancy via VIDEOGEN_HELD_LOCKS verified against on-disk token & live parent PID
+ * - Safe stale lock reclamation (dead PID on same host, expired TTL, or corrupt past grace window)
+ */
+function acquireStoryboardLock(storyboardId, options = {}) {
+  const { safeId, lockDir, lockPath } = getStoryboardLockPath(storyboardId, options);
+  const currentHostname = options.hostname || os.hostname();
+  const staleMs = getLockStaleMs(options);
+  const now = typeof options.now === 'number' ? options.now : Date.now();
+  const checkPidAlive = typeof options.isPidAlive === 'function' ? options.isPidAlive : isPidAlive;
+
+  // 1. Same-process re-entrancy
+  const existingLocal = activeStoryboardLocks.get(lockPath);
+  if (existingLocal && existingLocal.owned) {
+    existingLocal.refCount++;
+    return createLockHandle(existingLocal, { reentrant: true, inherited: false });
+  }
+
+  // 2. Parent-to-child-stage re-entrancy via inherited secret token
+  if (options.allowInherited !== false) {
+    const inheritedMap = parseHeldLocksEnv(options.env || process.env);
+    const inherited = inheritedMap[lockPath];
+    if (
+      inherited &&
+      typeof inherited.token === 'string' &&
+      inherited.token.length > 0 &&
+      Number.isInteger(inherited.pid) &&
+      inherited.pid > 0 &&
+      inherited.hostname === currentHostname
+    ) {
+      const inspected = inspectStoryboardLock(lockPath, {
+        ...options,
+        now,
+        staleMs,
+        hostname: currentHostname,
+        isPidAlive: checkPidAlive
+      });
+      if (
+        inspected.exists &&
+        !inspected.reclaimable &&
+        inspected.data &&
+        inspected.data.token === inherited.token &&
+        inspected.data.pid === inherited.pid &&
+        inspected.data.hostname === currentHostname &&
+        checkPidAlive(inherited.pid)
+      ) {
+        return createLockHandle(
+          {
+            lockPath,
+            storyboardId: safeId,
+            pid: inspected.data.pid,
+            hostname: inspected.data.hostname,
+            token: inspected.data.token,
+            acquiredAt: inspected.data.acquiredAt,
+            expiresAt: inspected.data.expiresAt,
+            owned: false
+          },
+          { reentrant: true, inherited: true }
+        );
+      }
+    }
+  }
+
+  fs.mkdirSync(lockDir, { recursive: true });
+  ensureExitLockHandler();
+
+  let lastInspection = null;
+  for (let attempt = 0; attempt < MAX_LOCK_ACQUIRE_ATTEMPTS; attempt++) {
+    const attemptNow = typeof options.now === 'number' ? options.now : Date.now();
+    const token = crypto.randomUUID();
+    const acquiredAt = new Date(attemptNow).toISOString();
+    const expiresAt = new Date(attemptNow + staleMs).toISOString();
+    const payload = {
+      pid: process.pid,
+      hostname: currentHostname,
+      storyboardId: safeId,
+      token,
+      acquiredAt,
+      expiresAt
+    };
+
+    let fd = null;
+    try {
+      fd = fs.openSync(lockPath, 'wx', 0o600);
+    } catch (err) {
+      if (!err || err.code !== 'EEXIST') {
+        throw err;
+      }
+    }
+
+    if (fd !== null) {
+      try {
+        fs.writeFileSync(fd, JSON.stringify(payload, null, 2) + '\n', 'utf8');
+      } catch (writeErr) {
+        try { fs.closeSync(fd); } catch {}
+        try { fs.unlinkSync(lockPath); } catch {}
+        throw writeErr;
+      }
+      try { fs.closeSync(fd); } catch {}
+
+      const entry = {
+        ...payload,
+        lockPath,
+        owned: true,
+        refCount: 1
+      };
+      activeStoryboardLocks.set(lockPath, entry);
+      syncHeldLocksEnv();
+      return createLockHandle(entry, { reentrant: false, inherited: false });
+    }
+
+    // Lockfile already exists -> inspect for staleness or active ownership
+    const inspected = inspectStoryboardLock(lockPath, {
+      ...options,
+      now: attemptNow,
+      staleMs,
+      hostname: currentHostname,
+      isPidAlive: checkPidAlive
+    });
+    lastInspection = inspected;
+
+    if (!inspected.exists) {
+      continue;
+    }
+
+    if (!inspected.reclaimable) {
+      throw buildStoryboardLockedError(safeId, lockPath, inspected);
+    }
+
+    // Re-verify the lockfile still matches the stale snapshot before unlinking,
+    // then retry atomic 'wx' creation so concurrent reclaimers cannot both win.
+    try {
+      const currentRaw = fs.readFileSync(lockPath, 'utf8');
+      if (currentRaw === inspected.raw) {
+        fs.unlinkSync(lockPath);
+      }
+    } catch (unlinkErr) {
+      if (!unlinkErr || unlinkErr.code !== 'ENOENT') {
+        throw unlinkErr;
+      }
+    }
+  }
+
+  throw buildStoryboardLockedError(safeId, lockPath, lastInspection);
+}
+
+/**
+ * Ownership-safe release of a storyboard lockfile.
+ * Verifies on-disk { token, pid, hostname } before unlinking so a process never deletes another process's lock.
+ */
+function releaseStoryboardLock(handleOrEntry, options = {}) {
+  if (!handleOrEntry) return false;
+  const lockPath = typeof handleOrEntry === 'string'
+    ? path.resolve(handleOrEntry)
+    : handleOrEntry.lockPath;
+  if (!lockPath) return false;
+
+  const entry = activeStoryboardLocks.get(lockPath);
+  if (!entry || !entry.owned) {
+    return false;
+  }
+
+  if (!options.force && entry.refCount > 1) {
+    entry.refCount--;
+    return false;
+  }
+
+  activeStoryboardLocks.delete(lockPath);
+  syncHeldLocksEnv();
+
+  let unlinked = false;
+  try {
+    const raw = fs.readFileSync(lockPath, 'utf8');
+    const disk = JSON.parse(raw);
+    if (
+      disk &&
+      disk.token === entry.token &&
+      disk.pid === entry.pid &&
+      disk.hostname === entry.hostname
+    ) {
+      fs.unlinkSync(lockPath);
+      unlinked = true;
+    }
+  } catch (err) {
+    if (err && err.code === 'ENOENT') {
+      return false;
+    }
+  }
+  return unlinked;
+}
+
+function releaseAllStoryboardLocks() {
+  const entries = Array.from(activeStoryboardLocks.values());
+  let count = 0;
+  for (const entry of entries) {
+    if (releaseStoryboardLock(entry, { force: true })) {
+      count++;
+    }
+  }
+  return count;
+}
+
+function getActiveStoryboardLocks() {
+  return Array.from(activeStoryboardLocks.values()).map(e => ({
+    storyboardId: e.storyboardId,
+    lockPath: e.lockPath,
+    pid: e.pid,
+    hostname: e.hostname,
+    refCount: e.refCount,
+    acquiredAt: e.acquiredAt,
+    expiresAt: e.expiresAt
+  }));
+}
+
+async function withStoryboardLock(storyboardId, fn, options = {}) {
+  const handle = acquireStoryboardLock(storyboardId, options);
+  try {
+    return await fn(handle);
+  } finally {
+    handle.release();
+  }
+}
+
 module.exports = {
   DEFAULT_TIMEOUTS,
+  DEFAULT_LOCK_STALE_MS,
+  DEFAULT_LOCK_CORRUPT_GRACE_MS,
+  HELD_LOCKS_ENV_KEY,
   getTimeoutMs,
   getFfmpegTimeoutMs,
   getFfprobeTimeoutMs,
   getTtsTimeoutMs,
   getHyperframesTimeoutMs,
   getHttpTimeoutMs,
+  getLockStaleMs,
+  getLockDir,
+  resolveStoryboardLockId,
+  getStoryboardLockPath,
+  isPidAlive,
+  inspectStoryboardLock,
+  acquireStoryboardLock,
+  releaseStoryboardLock,
+  releaseAllStoryboardLocks,
+  getActiveStoryboardLocks,
+  withStoryboardLock,
   runExecFileSync,
   runSpawnSync,
   trackChildProcess,
