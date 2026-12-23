@@ -227,28 +227,38 @@ fi
 API_ASSIGN_AWK='
   BEGIN { sq = sprintf("%c", 39) }
   {
-    line = substr($0, 2)
-    sub(/\r$/, "", line)
-    if (!match(line, /(^|[^A-Z0-9_])(GEMINI_API_KEY|GOOGLE_API_KEY|ELEVENLABS_API_KEY|OPENAI_API_KEY|ANTHROPIC_API_KEY)[\047"]?[ \t]*[:=][ \t]*/)) next
-    val = substr(line, RSTART + RLENGTH)
-    sub(/^[ \t]+/, "", val)
-    if (val == "") next
-    first = substr(val, 1, 1)
-    if (first == "\"" || first == sq) {
-      val = substr(val, 2)
-      idx = index(val, first)
-      if (idx > 0) val = substr(val, 1, idx - 1)
-    } else {
-      sub(/[ \t]*#.*$/, "", val)
-      sub(/[,; \t]+$/, "", val)
-    }
-    if (length(val) < 6) next
-    lval = tolower(val)
-    if (val ~ /^\$\{[^}]+\}$/ || val ~ /^<[^>]+>$/) next
-    if (lval ~ /^(your_[a-z0-9_]+|your[-_a-z0-9]*|example[-_a-z0-9]*|sample[-_a-z0-9]*|placeholder[-_a-z0-9]*|changeme|replace[-_]?me|redacted|none|null|undefined|false|true|process\.env\.[a-z0-9_]+|env\.[a-z0-9_]+|os\.environ.*)$/) next
-    if (val ~ /^[A-Za-z0-9._\/+=-]+$/) {
-      print "MATCH"
-      exit
+    rest = substr($0, 2)
+    sub(/\r$/, "", rest)
+    while (match(rest, /(^|[^A-Z0-9_])(GEMINI_API_KEY|GOOGLE_API_KEY|ELEVENLABS_API_KEY|OPENAI_API_KEY|ANTHROPIC_API_KEY)[\047"]?[ \t]*[:=][ \t]*/)) {
+      after = substr(rest, RSTART + RLENGTH)
+      if (after == "") break
+      first = substr(after, 1, 1)
+      if (first == "\"" || first == sq) {
+        after_q = substr(after, 2)
+        idx = index(after_q, first)
+        if (idx > 0) {
+          val = substr(after_q, 1, idx - 1)
+          rest = substr(after_q, idx + 1)
+        } else {
+          val = after_q
+          sub(/[ \t"\047#,;].*$/, "", val)
+          rest = ""
+        }
+      } else if (match(after, /^[^ \t"\047#,;]+/)) {
+        val = substr(after, 1, RLENGTH)
+        rest = substr(after, RLENGTH + 1)
+      } else {
+        val = ""
+        rest = substr(after, 2)
+      }
+      if (length(val) < 6) continue
+      lval = tolower(val)
+      if (val ~ /^\$\{[^}]+\}$/ || val ~ /^<[^>]+>$/) continue
+      if (lval ~ /^(your[-_a-z0-9]*|example[-_a-z0-9]*|sample[-_a-z0-9]*|placeholder[-_a-z0-9]*|changeme|replace[-_]?me|redacted|none|null|undefined|false|true|process\.env\.[a-z0-9_]+|env\.[a-z0-9_]+|os\.environ.*)$/) continue
+      if (val ~ /^[A-Za-z0-9._\/+=-]+$/) {
+        print "MATCH"
+        exit
+      }
     }
   }
 '

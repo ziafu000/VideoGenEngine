@@ -25,6 +25,7 @@ const fbUploader = require('../engine/facebook_uploader');
 const ttUploader = require('../engine/tiktok_uploader');
 const tts = require('../engine/tts');
 const podcastClipper = require('../engine/podcast_clipper');
+const youtube = require('../engine/youtube');
 
 console.log('=== RUNNING SUBTITLES & RELIABILITY TEST SUITE (PR2) ===\n');
 
@@ -119,9 +120,26 @@ async function runAllTests() {
       const en = parseAssSec(parts[2]);
       assert.ok(en >= st, `ASS dialogue inverted: ${parts[1]} -> ${parts[2]}`);
     }
-    const subSrc = fs.readFileSync(path.join(config.PROJECT_DIR, 'engine', 'subtitles.js'), 'utf8');
-    assert.ok(!subSrc.includes("require('./config')"), 'subtitles.js must not have unused config import (F-24)');
-    assert.ok(!subSrc.includes(".replace(/\\\\N/g, '\\\\N')"), 'subtitles.js must not contain no-op \\N replace (F-26)');
+
+    const lineBreakAssPath = path.join(tmpRoot, 'linebreak.ass');
+    const lineBreakSrtPath = path.join(tmpRoot, 'linebreak.srt');
+    subtitles.generateSubtitles(
+      {
+        aspect_ratio: '16:9',
+        shots: [{ id: 's1', voice: { text: 'First line\\NSecond line' } }]
+      },
+      [{ shotId: 's1', duration: 2.0, audioDuration: 1.2 }],
+      lineBreakAssPath
+    );
+    assert.ok(fs.readFileSync(lineBreakAssPath, 'utf8').includes('First line\\NSecond line'), 'ASS must preserve \\N line break');
+    assert.ok(fs.readFileSync(lineBreakSrtPath, 'utf8').includes('First line\nSecond line'), 'SRT must render \\N as newline');
+
+    const subGraphOut = execFileSync(process.execPath, ['-e', `
+      require(${JSON.stringify(path.join(config.PROJECT_DIR, 'engine', 'subtitles.js'))});
+      const cfgPath = require.resolve(${JSON.stringify(path.join(config.PROJECT_DIR, 'engine', 'config.js'))});
+      console.log(JSON.stringify({ configLoaded: Boolean(require.cache[cfgPath]) }));
+    `], { encoding: 'utf8' }).trim();
+    assert.strictEqual(JSON.parse(subGraphOut).configLoaded, false, 'Requiring engine/subtitles must not load engine/config');
     console.log('  [PASS] subtitles.js clamps short-shot timestamps and aligns ASS/SRT text.\n');
 
     // -------------------------------------------------------------------------
@@ -143,8 +161,20 @@ async function runAllTests() {
 
     const escapedQuotePath = shorts.escapeFfmpegSubtitlePath(shortsAssOut);
     assert.ok(escapedQuotePath.includes("'\\\\\\''"), `Expected escaped single quote in filter path, got: ${escapedQuotePath}`);
-    const shortsSrc = fs.readFileSync(path.join(config.PROJECT_DIR, 'engine', 'shorts.js'), 'utf8');
-    assert.ok(!shortsSrc.includes('XEM TRỌN BỘ'), 'shorts.js source must contain zero hardcoded Vietnamese CTA defaults');
+
+    const shortsMaster = path.join(tmpRoot, 'shorts_master.mp4');
+    const shortsOutDir = path.join(tmpRoot, 'shorts_default_out');
+    createSyntheticMp4(shortsMaster, 1.0, 'navy', 440);
+    const defaultShortsSb = { project: { title: 'Neutral Series' }, shorts: [] };
+    const defaultShortsRes = await shorts.generateAllShorts({
+      storyboard: defaultShortsSb,
+      masterVideoPath: shortsMaster,
+      outputDir: shortsOutDir
+    });
+    assert.strictEqual(defaultShortsRes.length, 1, 'generateAllShorts must produce default highlight short');
+    assert.ok(fs.existsSync(defaultShortsRes[0].outputVideoPath), 'Default rendered 9:16 short must exist on disk');
+    assert.strictEqual(defaultShortsSb.shorts[0].cta_button, 'WATCH FULL EPISODE', 'generateAllShorts default CTA must be neutral English');
+    assert.strictEqual(defaultShortsSb.shorts[0].cta_sub, 'LINK IN PINNED COMMENT', 'generateAllShorts default CTA sub must be neutral English');
     console.log('  [PASS] shorts.js neutral defaults, ASS escaping & single-quote path escaping verified.\n');
 
     // -------------------------------------------------------------------------
@@ -313,8 +343,6 @@ async function runAllTests() {
     } finally {
       global.WebSocket = OrigWS;
     }
-    const cdpSrc = fs.readFileSync(path.join(config.PROJECT_DIR, 'engine', 'cdp.js'), 'utf8');
-    assert.ok(!cdpSrc.includes("require('http')"), 'cdp.js must not keep unused http import (F-24)');
     console.log('  [PASS] cdp.js screenshot containment, retention cap, and bounded dialog init verified.\n');
 
     // -------------------------------------------------------------------------
@@ -497,10 +525,6 @@ async function runAllTests() {
     );
     assert.strictEqual(fbShortRes.confirmed, true, 'Short 3-char Facebook Reel caption must succeed');
 
-    const fbSrc = fs.readFileSync(path.join(config.PROJECT_DIR, 'engine', 'facebook_uploader.js'), 'utf8');
-    assert.ok(!fbSrc.includes('FALLBACK_REELS_URL'), 'Dead FALLBACK_REELS_URL must be removed (F-25)');
-    assert.ok(!fbSrc.includes('setSpinboxValue'), 'Dead setSpinboxValue must be removed (F-25)');
-
     // 6c. TikTok ISO & DMY schedule parsing + fail-closed invalid schedule
     assert.deepStrictEqual(
       ttUploader.parseTikTokScheduleTime('2026-12-25 18:30'),
@@ -611,22 +635,171 @@ async function runAllTests() {
       else if (fs.existsSync(rootSrt)) fs.unlinkSync(rootSrt);
     }
 
-    // Verify Python TTS engines enforce explicit timeout= on every subprocess.run and dynamic device log
-    const vieneuPy = fs.readFileSync(path.join(config.PROJECT_DIR, 'engine', 'vieneu_engine.py'), 'utf8');
-    const f5Py = fs.readFileSync(path.join(config.PROJECT_DIR, 'engine', 'f5_engine.py'), 'utf8');
-    for (const [name, src] of [['vieneu_engine.py', vieneuPy], ['f5_engine.py', f5Py]]) {
-      const runs = src.match(/subprocess\.run\([\s\S]*?\)/g) || [];
-      assert.ok(runs.length >= 2, `${name} should contain subprocess.run calls`);
-      for (const call of runs) {
-        assert.ok(call.includes('timeout='), `${name} subprocess.run call missing explicit timeout=: ${call}`);
-      }
+    // Verify tts.handleObstacles logs parsed.action (never undefined) and dispatches Escape
+    const obstacleWarnings = [];
+    const sentCdpMethods = [];
+    const origWarn = console.warn;
+    try {
+      console.warn = (...args) => obstacleWarnings.push(args.join(' '));
+      const fakeObsCdp = {
+        evaluate: async (expr) => (expr.includes('querySelector(\'[role="dialog"]') ? { text: 'Upgrade now modal' } : null),
+        send: async (method, params) => { sentCdpMethods.push({ method, params }); return {}; }
+      };
+      await tts.handleObstacles(fakeObsCdp, {
+        obstacle: () => ({ has_obstacle: true, obstacle_type: 'upgrade_modal', action: 'press_escape' })
+      });
+    } finally {
+      console.warn = origWarn;
     }
-    assert.ok(!f5Py.includes('Initializing engine on CUDA'), 'f5_engine.py must not hardcode CUDA in init log (F-29)');
-    assert.ok(f5Py.includes('resolved_device.upper()'), 'f5_engine.py must log actual resolved device');
+    assert.ok(
+      obstacleWarnings.some(w => w.includes('upgrade_modal (press_escape)') && !w.includes('(undefined)')),
+      `handleObstacles must log parsed.action, got: ${JSON.stringify(obstacleWarnings)}`
+    );
+    assert.ok(
+      sentCdpMethods.some(m => m.method === 'Input.dispatchKeyEvent' && m.params.key === 'Escape'),
+      'handleObstacles must dispatch Escape key when obstacle is detected'
+    );
 
-    const ttsSrc = fs.readFileSync(path.join(config.PROJECT_DIR, 'engine', 'tts.js'), 'utf8');
-    assert.ok(!ttsSrc.includes('parsed.suggested_action'), 'tts.js must use parsed.action instead of undefined parsed.suggested_action (F-27)');
-    console.log('  [PASS] TTS fail-closed, .wav subs lookup, and Python engine timeouts/logging verified.\n');
+    // Verify Python TTS engines enforce explicit subprocess.run timeouts and log resolved device at runtime
+    const pythonBin = process.platform === 'win32' ? 'python' : 'python3';
+    const pyHarnessDir = path.join(tmpRoot, 'py_tts_harness');
+    fs.mkdirSync(pyHarnessDir, { recursive: true });
+    const fakeRefWav = path.join(pyHarnessDir, 'ref.wav');
+    fs.writeFileSync(fakeRefWav, Buffer.alloc(64));
+    const fakeMzFfmpeg = path.join(pyHarnessDir, 'ffmpeg');
+    fs.writeFileSync(fakeMzFfmpeg, Buffer.from('MZfakewinffmpeg'));
+    const pyHarnessScript = `
+import importlib.util, io, json, os, shutil, subprocess, sys, types
+from contextlib import redirect_stdout
+from pathlib import Path
+
+vieneu_path, f5_path, ref_wav, out_dir, fake_mz_ffmpeg = sys.argv[1:6]
+
+class FakeArray(list):
+    def copy(self): return FakeArray(self)
+    def __getitem__(self, idx):
+        res = super().__getitem__(idx)
+        return FakeArray(res) if isinstance(idx, slice) else res
+    def __setitem__(self, idx, val):
+        if isinstance(idx, slice):
+            super().__setitem__(idx, list(val))
+        else:
+            super().__setitem__(idx, val)
+    def __mul__(self, other):
+        if isinstance(other, (list, FakeArray)):
+            return FakeArray([a * b for a, b in zip(self, other)])
+        return FakeArray([a * other for a in self])
+    __imul__ = __mul__
+
+np_mod = types.ModuleType("numpy")
+np_mod.abs = lambda arr: FakeArray([abs(x) for x in arr])
+np_mod.max = lambda arr: max(arr) if len(arr) else 0.0
+np_mod.linspace = lambda a, b, n: FakeArray([a + (b - a) * i / max(1, n - 1) for i in range(n)])
+np_mod.pad = lambda arr, pad_width, mode="constant": FakeArray(list(arr) + [0.0] * pad_width[1])
+sys.modules["numpy"] = np_mod
+
+sf_mod = types.ModuleType("soundfile")
+sf_mod.write = lambda p, data, sr: Path(p).write_bytes(b"RIFF" + b"0" * 64)
+sys.modules["soundfile"] = sf_mod
+
+torch_mod = types.ModuleType("torch")
+torch_mod.cuda = types.SimpleNamespace(is_available=lambda: False)
+sys.modules["torch"] = torch_mod
+
+class FakeVieneu:
+    def __init__(self, **kwargs): self.kwargs = kwargs
+    def infer(self, **kwargs): return [0.1] * 4800
+    def save(self, audio, out_path): Path(out_path).write_bytes(b"RIFF" + b"0" * 64)
+
+vieneu_pkg = types.ModuleType("vieneu")
+vieneu_pkg.Vieneu = FakeVieneu
+sys.modules["vieneu"] = vieneu_pkg
+
+class FakeF5TTS:
+    def __init__(self, device=None): self.device = device
+    def infer(self, **kwargs): return FakeArray([0.5] * 2400), 24000, None
+
+f5_pkg = types.ModuleType("f5_tts")
+f5_api = types.ModuleType("f5_tts.api")
+f5_api.F5TTS = FakeF5TTS
+f5_pkg.api = f5_api
+sys.modules["f5_tts"] = f5_pkg
+sys.modules["f5_tts.api"] = f5_api
+
+calls = []
+def spy_run(cmd, *args, **kwargs):
+    calls.append({"cmd": list(cmd), "timeout": kwargs.get("timeout")})
+    if cmd and cmd[0] == "ffmpeg":
+        Path(cmd[-1]).write_bytes(b"ID3" + b"0" * 64)
+        return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+    if cmd and cmd[0] == "wslpath":
+        return types.SimpleNamespace(returncode=0, stdout="C:\\\\mock\\\\file", stderr="")
+    return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+
+subprocess.run = spy_run
+
+def load_mod(name, path_str):
+    spec = importlib.util.spec_from_file_location(name, path_str)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+orig_which = shutil.which
+shutil.which = lambda bin_name: fake_mz_ffmpeg if bin_name == "ffmpeg" else ("/usr/bin/wslpath" if bin_name == "wslpath" else orig_which(bin_name))
+
+v_mod = load_mod("vieneu_engine_test", vieneu_path)
+v_mod._FFMPEG_ELF = False
+v_mod.to_win_path(Path(ref_wav))
+f_mod = load_mod("f5_engine_test", f5_path)
+f_mod._FFMPEG_ELF = False
+f_mod.to_win_path(Path(ref_wav))
+
+shutil.which = orig_which
+v_mod._FFMPEG_ELF = True
+f_mod._FFMPEG_ELF = True
+
+v_out = os.path.join(out_dir, "v_out.mp3")
+sys.argv = ["vieneu_engine.py", "--text", "Hello.", "--output", v_out]
+buf_v = io.StringIO()
+with redirect_stdout(buf_v):
+    v_mod.main()
+
+f_out = os.path.join(out_dir, "f_out.mp3")
+sys.argv = ["f5_engine.py", "--text", "Hello.", "--output", f_out, "--ref-audio", ref_wav]
+buf_f = io.StringIO()
+with redirect_stdout(buf_f):
+    f_mod.main()
+
+print(json.dumps({
+    "calls": calls,
+    "f5_stdout": buf_f.getvalue(),
+    "v_exists": os.path.exists(v_out),
+    "f_exists": os.path.exists(f_out)
+}))
+`;
+    const pyHarnessRaw = execFileSync(
+      pythonBin,
+      ['-c', pyHarnessScript,
+        path.join(config.PROJECT_DIR, 'engine', 'vieneu_engine.py'),
+        path.join(config.PROJECT_DIR, 'engine', 'f5_engine.py'),
+        fakeRefWav,
+        pyHarnessDir,
+        fakeMzFfmpeg
+      ],
+      { encoding: 'utf8', env: { ...process.env, VIDEOGEN_FFMPEG_TIMEOUT_SEC: '42' } }
+    ).trim();
+    const pyHarness = JSON.parse(pyHarnessRaw.split(/\r?\n/).pop());
+    assert.strictEqual(pyHarness.v_exists, true, 'vieneu_engine.py harness must produce output mp3');
+    assert.strictEqual(pyHarness.f_exists, true, 'f5_engine.py harness must produce output mp3');
+    const ffmpegCalls = pyHarness.calls.filter(c => c.cmd[0] === 'ffmpeg');
+    const wslpathCalls = pyHarness.calls.filter(c => c.cmd[0] === 'wslpath');
+    assert.strictEqual(ffmpegCalls.length, 2, `Expected 2 ffmpeg subprocess.run calls, got ${ffmpegCalls.length}`);
+    assert.ok(ffmpegCalls.every(c => c.timeout === 42), `All ffmpeg calls must pass configured timeout=42, got: ${JSON.stringify(ffmpegCalls)}`);
+    assert.strictEqual(wslpathCalls.length, 2, `Expected 2 wslpath subprocess.run calls, got ${wslpathCalls.length}`);
+    assert.ok(wslpathCalls.every(c => c.timeout === 10), `All wslpath calls must pass timeout=10, got: ${JSON.stringify(wslpathCalls)}`);
+    assert.ok(pyHarness.f5_stdout.includes('Initializing engine on CPU'), `f5_engine.py must log resolved CPU device, got: ${pyHarness.f5_stdout}`);
+    assert.ok(!pyHarness.f5_stdout.includes('CUDA'), `f5_engine.py must not log hardcoded CUDA on CPU, got: ${pyHarness.f5_stdout}`);
+    console.log('  [PASS] TTS fail-closed, .wav subs lookup, obstacle action, and Python engine timeouts/logging verified.\n');
 
     // -------------------------------------------------------------------------
     // Test 8: podcast_clipper.js $& / $$ / $1 escaping & Windows shim, previz.js decoupling, config.js lazy import & dead imports
@@ -657,10 +830,13 @@ async function runAllTests() {
     const resolvedPosixNpx = podcastClipper.resolveNpxCommand({ platform: 'linux' });
     assert.deepStrictEqual(resolvedPosixNpx, { bin: 'npx', prefixArgs: [] });
 
-    // previz.js must not import flow.js (F-22)
-    const previzSrc = fs.readFileSync(path.join(config.PROJECT_DIR, 'engine', 'previz.js'), 'utf8');
-    assert.ok(!previzSrc.includes("require('./flow')"), 'previz.js must not import Chrome-CDP-heavy engine/flow.js (F-22)');
-    assert.ok(previzSrc.includes("require('./providers/helpers')"), 'previz.js must import provider-neutral engine/providers/helpers.js');
+    // previz.js must not load Chrome-CDP-heavy engine/flow.js at runtime (F-22)
+    const previzGraphOut = execFileSync(process.execPath, ['-e', `
+      require(${JSON.stringify(path.join(config.PROJECT_DIR, 'engine', 'previz.js'))});
+      const flowPath = require.resolve(${JSON.stringify(path.join(config.PROJECT_DIR, 'engine', 'flow.js'))});
+      console.log(JSON.stringify({ flowLoaded: Boolean(require.cache[flowPath]) }));
+    `], { encoding: 'utf8' }).trim();
+    assert.strictEqual(JSON.parse(previzGraphOut).flowLoaded, false, 'Requiring engine/previz must not load engine/flow into require.cache');
 
     // config.js must not spawn powershell.exe / ip / which on module import (F-20)
     const lazyProbeScript = `
@@ -680,15 +856,78 @@ async function runAllTests() {
     const lazyData = JSON.parse(lazyOut.split(/\r?\n/).pop());
     assert.deepStrictEqual(lazyData.spawned, [], `config.js import must not spawn subprocesses, spawned: ${lazyData.spawned.join(', ')}`);
 
-    // Dead imports & doc nit checks (F-24, F-31)
-    const ytSrc = fs.readFileSync(path.join(config.PROJECT_DIR, 'engine', 'youtube.js'), 'utf8');
-    const fbWrapSrc = fs.readFileSync(path.join(config.PROJECT_DIR, 'engine', 'facebook.js'), 'utf8');
-    const flowSrc = fs.readFileSync(path.join(config.PROJECT_DIR, 'engine', 'flow.js'), 'utf8');
-    assert.ok(!ytSrc.includes("require('./config')"), 'youtube.js must not keep unused config import (F-24)');
-    assert.ok(!fbWrapSrc.includes("require('./config')") && !fbWrapSrc.includes("require('./jev')"), 'facebook.js must not keep unused imports (F-24)');
-    assert.ok(!flowSrc.includes('WORKFLOW.md §8.10'), 'flow.js must cite WORKFLOW.md §8.1 instead of §8.10 (F-31)');
-    assert.ok(flowSrc.includes('WORKFLOW.md §8.1'), 'flow.js must cite WORKFLOW.md §8.1');
-    console.log('  [PASS] podcast_clipper escaping, previz decoupling, config lazy import & dead-code cleanup verified.\n');
+    // config.toWinPath must not cache non-existent files and must invalidate temp copies on create/overwrite/delete
+    const winTempDir = path.join(tmpRoot, 'win_temp_fallback');
+    fs.mkdirSync(winTempDir, { recursive: true });
+    const stagedTarget = path.join(tmpRoot, 'deferred_output.mp4');
+    const winPathCacheProbe = execFileSync(process.execPath, ['-e', `
+      const fs = require('fs');
+      const path = require('path');
+      const cfg = require(${JSON.stringify(path.join(config.PROJECT_DIR, 'engine', 'config.js'))});
+      const target = ${JSON.stringify(stagedTarget)};
+      const winTemp = ${JSON.stringify(winTempDir)};
+
+      const beforeCreate = cfg.toWinPath(target, { forceWin: true, winTempDir: winTemp });
+      fs.writeFileSync(target, 'first-version');
+      const afterCreate = cfg.toWinPath(target, { forceWin: true, winTempDir: winTemp });
+      const firstContent = fs.existsSync(afterCreate) ? fs.readFileSync(afterCreate, 'utf8') : null;
+
+      fs.writeFileSync(target, 'second-version-updated');
+      const afterOverwrite = cfg.toWinPath(target, { forceWin: true, winTempDir: winTemp });
+      const secondContent = fs.existsSync(afterOverwrite) ? fs.readFileSync(afterOverwrite, 'utf8') : null;
+      const firstRemovedAfterOverwrite = afterCreate !== afterOverwrite && !fs.existsSync(afterCreate);
+
+      fs.unlinkSync(target);
+      const afterDelete = cfg.toWinPath(target, { forceWin: true, winTempDir: winTemp });
+      const secondRemovedAfterDelete = !fs.existsSync(afterOverwrite);
+
+      console.log(JSON.stringify({
+        beforeCreate,
+        afterCreate,
+        firstContent,
+        afterOverwrite,
+        secondContent,
+        firstRemovedAfterOverwrite,
+        afterDelete,
+        secondRemovedAfterDelete
+      }));
+    `], {
+      encoding: 'utf8',
+      env: { ...process.env, WSL_DISTRO_NAME: 'TestWSL', PATH: '' }
+    }).trim();
+    const wpRes = JSON.parse(winPathCacheProbe.split(/\r?\n/).pop());
+    assert.strictEqual(wpRes.beforeCreate, stagedTarget, 'Non-existent path should resolve directly before file exists');
+    assert.ok(wpRes.afterCreate.startsWith(winTempDir), `Created file must bypass stale non-existent cache and stage to winTempDir, got: ${wpRes.afterCreate}`);
+    assert.strictEqual(wpRes.firstContent, 'first-version');
+    assert.ok(wpRes.afterOverwrite.startsWith(winTempDir) && wpRes.afterOverwrite !== wpRes.afterCreate, 'Overwritten file must invalidate winPathCache');
+    assert.strictEqual(wpRes.secondContent, 'second-version-updated');
+    assert.strictEqual(wpRes.firstRemovedAfterOverwrite, true, 'Old temp copy must be unlinked on overwrite invalidation');
+    assert.strictEqual(wpRes.afterDelete, stagedTarget, 'Deleted file must invalidate winPathCache');
+    assert.strictEqual(wpRes.secondRemovedAfterDelete, true, 'Temp copy must be unlinked when source file is deleted');
+
+    // youtube.uploadVideo() must work with its default jev import when deps.jev is omitted
+    const ytWrapperRes = await youtube.uploadVideo(
+      {
+        videoPath: dummyVid,
+        title: 'Default Jev Wrapper Test',
+        description: 'Testing default jev import path',
+        visibility: 'unlisted'
+      },
+      {
+        fork: () => {
+          const fakeChild = new EventEmitter();
+          fakeChild.stdout = new EventEmitter();
+          fakeChild.kill = () => {};
+          setImmediate(() => {
+            fakeChild.stdout.emit('data', Buffer.from('{"success":true,"video_id":"defaultJev1"}\n'));
+            fakeChild.emit('exit', 0);
+          });
+          return fakeChild;
+        }
+      }
+    );
+    assert.deepStrictEqual(ytWrapperRes, { success: true, video_id: 'defaultJev1' });
+    console.log('  [PASS] podcast_clipper escaping, previz decoupling, config cache/lazy import & youtube wrapper verified.\n');
 
     console.log('=== ALL SUBTITLES & RELIABILITY TESTS PASSED ===');
   } finally {

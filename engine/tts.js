@@ -92,7 +92,7 @@ function getNewestDownload(downloadsDir) {
 }
 
 // Helper: Detect and dismiss popups/obstacles using TypeSafe Jev
-async function handleObstacles(cdp) {
+async function handleObstacles(cdp, jevClient = jev) {
   try {
     const obstacleInfo = await cdp.evaluate(`(() => {
       const dialog = document.querySelector('[role="dialog"]:not([data-voice-menu]), [role="alertdialog"], .modal');
@@ -103,7 +103,7 @@ async function handleObstacles(cdp) {
     })()`);
 
     if (obstacleInfo && obstacleInfo.text) {
-      const parsed = jev.obstacle(obstacleInfo.text);
+      const parsed = jevClient.obstacle(obstacleInfo.text);
       if (parsed.has_obstacle) {
         console.warn(`    [!] TypeSafe Jev phát hiện popup ElevenLabs: ${parsed.obstacle_type} (${parsed.action || 'dismiss'})`);
         await cdp.evaluate(`(() => {
@@ -1593,6 +1593,7 @@ async function generateAllVoices(storyboardData, targetShotIds = null, sbPath = 
 
 module.exports = {
   getElevenLabsClient,
+  handleObstacles,
   normalizeElevenLabsHistoryText,
   matchElevenLabsHistoryItem,
   generateClip,

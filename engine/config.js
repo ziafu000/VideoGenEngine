@@ -599,9 +599,7 @@ function getIsFfmpegElf() {
 function statFileSafe(filePath) {
   try {
     const st = fs.statSync(filePath);
-    if (!st.isDirectory()) {
-      return { size: st.size, mtimeMs: st.mtimeMs };
-    }
+    return { isDirectory: st.isDirectory(), size: st.size, mtimeMs: st.mtimeMs };
   } catch {}
   return null;
 }
@@ -627,11 +625,12 @@ function toWinPath(p, options = {}) {
 
   if (winPathCache.has(cacheKey)) {
     const entry = winPathCache.get(cacheKey);
-    const sameFile = !entry.tempCopyPath || (
+    const sameFile = Boolean(
       currentStat &&
+      entry.isDirectory === currentStat.isDirectory &&
       entry.size === currentStat.size &&
       entry.mtimeMs === currentStat.mtimeMs &&
-      fs.existsSync(entry.tempCopyPath)
+      (!entry.tempCopyPath || fs.existsSync(entry.tempCopyPath))
     );
     if (sameFile) {
       return entry.result;
@@ -644,6 +643,7 @@ function toWinPath(p, options = {}) {
   }
 
   const setCache = (result, tempCopyPath = null) => {
+    if (!currentStat) return;
     if (winPathCache.size >= MAX_WINPATH_CACHE) {
       const firstKey = winPathCache.keys().next().value;
       const evicted = winPathCache.get(firstKey);
@@ -656,8 +656,9 @@ function toWinPath(p, options = {}) {
     winPathCache.set(cacheKey, {
       result,
       tempCopyPath,
-      size: currentStat ? currentStat.size : null,
-      mtimeMs: currentStat ? currentStat.mtimeMs : null
+      isDirectory: currentStat.isDirectory,
+      size: currentStat.size,
+      mtimeMs: currentStat.mtimeMs
     });
   };
 

@@ -24,6 +24,7 @@ console.log('=== RUNNING ZERO-LEAK PARITY & EXPLAINER RCE SECURITY TEST SUITE ==
 
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'videogen-zero-leak-test-'));
 
+(async () => {
 try {
   // ---------------------------------------------------------------------------
   // 1. P0 RCE Elimination in engine/explainer.js (JSON-only custom scenes)
@@ -344,6 +345,60 @@ try {
   assert.ok(doctor.maskHostValue('127.0.0.1').includes('127.0.0.1'), 'Loopback host remains clear');
   assert.strictEqual(doctor.maskHostValue('192.168.50.12'), '192.168.*.* (redacted)', 'Non-loopback IPv4 must redact last two octets');
   assert.strictEqual(doctor.maskHostValue('my-private-host.lan'), '<configured>', 'Custom hostname must be redacted');
+  assert.strictEqual(doctor.maskUrlValue('http://127.0.0.1:9223'), 'http://127.0.0.1:9223', 'Loopback CDP URL stays readable');
+  assert.strictEqual(doctor.maskUrlValue('http://172.26.16.1:9223'), 'http://172.26.*.*:9223', 'Non-loopback IPv4 CDP URL must be masked');
+  assert.strictEqual(doctor.maskUrlValue('http://my-private-host.lan:9224'), 'http://<redacted-host>:9224', 'Private hostname CDP URL must be masked');
+  const sampleWslDl = '/mnt/c/Us' + 'ers/realuser/Downloads';
+  const sampleLinuxDl = '/ho' + 'me/realuser/Downloads';
+  const sampleWinDl = 'C:\\Us' + 'ers\\realuser\\Downloads';
+  const sampleSharedProfile = '/ho' + 'me/realuser/chrome-shared';
+  assert.strictEqual(doctor.maskPathValue(sampleWslDl), '/mnt/c/Us' + 'ers/<user>/Downloads', 'WSL Downloads path must redact username');
+  assert.strictEqual(doctor.maskPathValue(sampleLinuxDl), '/ho' + 'me/<user>/Downloads', 'Linux home Downloads path must redact username');
+  assert.strictEqual(doctor.maskPathValue(sampleWinDl), 'C:\\Us' + 'ers\\<user>\\Downloads', 'Windows Downloads path must redact username');
+  assert.strictEqual(doctor.maskPathValue('/mnt/d/Downloads'), '/mnt/d/Downloads', 'Non-user Downloads path stays unchanged');
+
+  // Verify checkOptionalProviders and checkCdpIsolation redact non-loopback host IPs and user paths in console output
+  const doctorLogs = [];
+  const origDocLog = console.log;
+  try {
+    console.log = (...args) => doctorLogs.push(args.join(' '));
+    await doctor.checkOptionalProviders({
+      providersModule: {
+        healthCheck: async () => ({
+          'google-flow': { ready: false, detail: 'CDP bridge offline at http://172.26.16.1:9223 (run ./videogen bridge)' },
+          gateway: { configured: false, ready: false, detail: 'Not configured' }
+        })
+      }
+    });
+    await doctor.checkCdpIsolation({
+      checkRenderTargets: false,
+      env: {
+        CDP_RENDER_HOST: '172.26.16.1',
+        CDP_RENDER_PORT: '9223',
+        CDP_PUBLISH_HOST: '172.26.16.1',
+        CDP_PUBLISH_PORT: '9224'
+      }
+    });
+    await doctor.checkCdpIsolation({
+      checkRenderTargets: false,
+      env: {
+        CDP_RENDER_HOST: '172.26.16.1',
+        CDP_RENDER_PORT: '9223',
+        CDP_RENDER_USER_DATA_DIR: sampleSharedProfile,
+        CDP_PUBLISH_HOST: '172.26.16.1',
+        CDP_PUBLISH_PORT: '9224',
+        CDP_PUBLISH_USER_DATA_DIR: sampleSharedProfile
+      }
+    });
+  } finally {
+    console.log = origDocLog;
+  }
+  const doctorLogText = doctorLogs.join('\n');
+  assert.ok(!doctorLogText.includes('172.26.16.1'), `Doctor console output must never leak raw host IP, got:\n${doctorLogText}`);
+  assert.ok(!doctorLogText.includes('realuser'), `Doctor console output must never leak OS username in paths, got:\n${doctorLogText}`);
+  assert.ok(doctorLogText.includes('http://172.26.*.*:9223'), 'Doctor console output should show redacted render CDP URL');
+  assert.ok(doctorLogText.includes('http://172.26.*.*:9224'), 'Doctor console output should show redacted publish CDP URL');
+  assert.ok(doctorLogText.includes('/ho' + 'me/<user>/chrome-shared'), 'Doctor isolation violation should redact username segment');
 
   // 3b. Binary file detection (extension + null-byte probe)
   const binNullFile = path.join(tmpRoot, 'opaque.txt');
@@ -388,6 +443,10 @@ try {
     ['GOOGLE', '_API_KEY="real_google_secret_987654"'].join(''),
     ['ELEVENLABS', '_API_KEY=el_real_secret_value_1234'].join(''),
     ['OPENAI', '_API_KEY=openai_real_secret_value_1234'].join(''),
+    ['OPENAI', '_API_KEY=true_live_secret_98765'].join(''),
+    ['GEMINI', '_API_KEY=none_abc123456789'].join(''),
+    ['GEMINI', '_API_KEY=real_gemini_secret_987654 node videogen doctor'].join(''),
+    ['GEMINI', '_API_KEY=YOUR_KEY ', 'OPENAI', '_API_KEY=real_secret_123456'].join(''),
     ['ANTHROPIC', '_API_KEY=anthropic_real_secret_1234'].join(''),
     '-----BEGIN ' + 'RSA PRIVATE KEY-----',
     '-----BEGIN ' + 'OPENSSH PRIVATE KEY-----',
@@ -417,6 +476,9 @@ try {
     'YOUR_API_KEY',
     'provider production profile developer devtools', // short aliases pro/dev must NOT false-positive inside words
     ['GEMINI', '_API_KEY=YOUR_GEMINI_API_KEY'].join(''),
+    ['GEMINI', '_API_KEY=PLACEHOLDER'].join(''),
+    ['OPENAI', '_API_KEY=REDACTED'].join(''),
+    ['OPENAI', '_API_KEY="PLACEHOLDER"'].join(''),
     ['GEMINI', '_API_KEY=${GEMINI_API_KEY}'].join(''),
     ['GOOGLE', '_API_KEY=<your-google-key>'].join(''),
     ['ELEVENLABS', '_API_KEY='].join(''),
@@ -524,6 +586,10 @@ try {
     ['GOOGLE_API_KEY assignment', ['GOOGLE', '_API_KEY="real_google_secret_987654"'].join('') + '\n'],
     ['ELEVENLABS_API_KEY assignment', ['ELEVENLABS', '_API_KEY=el_real_secret_value_1234'].join('') + '\n'],
     ['OPENAI_API_KEY assignment', ['OPENAI', '_API_KEY=openai_real_secret_value_1234'].join('') + '\n'],
+    ['OPENAI_API_KEY true-prefix secret', ['OPENAI', '_API_KEY=true_live_secret_98765'].join('') + '\n'],
+    ['GEMINI_API_KEY none-prefix secret', ['GEMINI', '_API_KEY=none_abc123456789'].join('') + '\n'],
+    ['Inline shell command API secret', ['GEMINI', '_API_KEY=real_gemini_secret_987654 node videogen doctor'].join('') + '\n'],
+    ['Multi-assignment line second secret', ['GEMINI', '_API_KEY=YOUR_KEY ', 'OPENAI', '_API_KEY=real_secret_123456'].join('') + '\n'],
     ['ANTHROPIC_API_KEY assignment', ['ANTHROPIC', '_API_KEY=anthropic_real_secret_1234'].join('') + '\n'],
     ['PEM Private Key', '-----BEGIN ' + 'EC PRIVATE KEY-----\n'],
     ['Real Linux home path', 'dir = "/ho' + 'me/realdeveloper/app"\n'],
@@ -537,6 +603,9 @@ try {
   // Placeholder provider API key assignments must PASS
   const placeholderEnvDoc = [
     ['GEMINI', '_API_KEY=YOUR_GEMINI_API_KEY'].join(''),
+    ['GEMINI', '_API_KEY=PLACEHOLDER'].join(''),
+    ['OPENAI', '_API_KEY=REDACTED'].join(''),
+    ['OPENAI', '_API_KEY="PLACEHOLDER"'].join(''),
     ['GOOGLE', '_API_KEY=${GOOGLE_API_KEY}'].join(''),
     ['ELEVENLABS', '_API_KEY=<your-elevenlabs-key>'].join(''),
     ['OPENAI', '_API_KEY='].join(''),
@@ -627,6 +696,10 @@ try {
     ['POSIX GOOGLE_API_KEY', ['GOOGLE', '_API_KEY="real_google_secret_987654"'].join('') + '\n'],
     ['POSIX ELEVENLABS_API_KEY', ['ELEVENLABS', '_API_KEY=el_real_secret_value_1234'].join('') + '\n'],
     ['POSIX OPENAI_API_KEY', ['OPENAI', '_API_KEY=openai_real_secret_value_1234'].join('') + '\n'],
+    ['POSIX OPENAI_API_KEY true-prefix secret', ['OPENAI', '_API_KEY=true_live_secret_98765'].join('') + '\n'],
+    ['POSIX GEMINI_API_KEY none-prefix secret', ['GEMINI', '_API_KEY=none_abc123456789'].join('') + '\n'],
+    ['POSIX inline shell command API secret', ['GEMINI', '_API_KEY=real_gemini_secret_987654 node videogen doctor'].join('') + '\n'],
+    ['POSIX multi-assignment line second secret', ['GEMINI', '_API_KEY=YOUR_KEY ', 'OPENAI', '_API_KEY=real_secret_123456'].join('') + '\n'],
     ['POSIX ANTHROPIC_API_KEY', ['ANTHROPIC', '_API_KEY=anthropic_real_secret_1234'].join('') + '\n']
   ]) {
     const res = runPosixPreCommitOnStaged('posix_leak_check.txt', line);
@@ -681,3 +754,7 @@ try {
 } finally {
   try { fs.rmSync(tmpRoot, { recursive: true, force: true }); } catch {}
 }
+})().catch((err) => {
+  console.error('TEST SUITE FAILED:', err);
+  process.exit(1);
+});
