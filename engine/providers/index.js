@@ -13,7 +13,6 @@
 
 const fs = require('fs');
 const path = require('path');
-const crypto = require('crypto');
 const config = require('../config');
 const lifecycle = require('../lifecycle');
 const helpers = require('./helpers');
@@ -464,7 +463,8 @@ async function renderStoryboard(sb, options = {}) {
     const ext = isShotImage ? '.png' : '.mp4';
     const outFile = path.join(epRenderDir, `${shotId}${ext}`);
     const promptText = s.image_prompt || s.flow_prompt || s.prompt || '';
-    const hasLocalMediaIngredients = resolvedIngredients.some(ing => Boolean(ing.path));
+    const hasLocalMediaIngredients = resolvedIngredients.some(ing => Boolean(ing.path))
+      || Boolean(s.first_frame || s.last_frame || s.extend_from);
     const effectiveRatio = s.aspect_ratio || s.ratio || ratio;
     const explicitFlowMode = (typeof s.flow_mode === 'string' && s.flow_mode.trim())
       ? s.flow_mode.trim()
@@ -479,7 +479,8 @@ async function renderStoryboard(sb, options = {}) {
       flowMode: effectiveFlowMode,
       ingredients: resolvedIngredients,
       provider: target.provider,
-      model: target.modelId || target.model || ''
+      model: target.modelId || target.model || '',
+      sbPath
     });
     const hashFile = path.join(epRenderDir, `.${shotId}.hash`);
 
@@ -542,9 +543,9 @@ async function renderStoryboard(sb, options = {}) {
       if (filesScheduledForOverwrite.has(fullPath)) continue;
       try {
         if (f.endsWith('.png')) {
-          seenHashes.add(crypto.createHash('md5').update(fs.readFileSync(fullPath)).digest('hex'));
+          seenHashes.add(await helpers.hashFileMd5Stream(fullPath));
         } else if (f.endsWith('.mp4')) {
-          seenVideoHashes.add(crypto.createHash('md5').update(fs.readFileSync(fullPath)).digest('hex'));
+          seenVideoHashes.add(await helpers.hashFileMd5Stream(fullPath));
         }
       } catch {}
     }
@@ -643,8 +644,10 @@ async function renderStoryboard(sb, options = {}) {
           });
           try { lifecycle.writeFileAtomically(hashFile, contentHash, 'utf8'); } catch {}
           results.push({ shotId, status: 'rendered', file: outFile, provider: target.provider, model: target.model, meta: imgRes });
-          if (provider.postImageDelayMs > 0 && planIdx < renderPlan.length - 1) {
-            await new Promise(r => setTimeout(r, provider.postImageDelayMs));
+          const hasRemainingRenderWork = renderPlan.slice(planIdx + 1).some(next => !next.cachedSkip);
+          if (provider.postImageDelayMs > 0 && hasRemainingRenderWork) {
+            const delayFn = typeof sleepFn === 'function' ? sleepFn : (ms => new Promise(r => setTimeout(r, ms)));
+            await delayFn(provider.postImageDelayMs);
           }
         } else {
           const effectiveFlowMode = explicitFlowMode || (resolvedIngredients.length > 0 ? 'ingredients' : null);

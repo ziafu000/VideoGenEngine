@@ -606,7 +606,9 @@ function resolveGenerationTarget(shot = {}, sb = {}, cliOptions = {}, env = proc
     const err = new Error(
       `[Provider Config Error] Model "${resolvedModelRaw}" (${resolvedProvider}) thuộc chế độ "${mismatchModality}", không tương thích với chế độ "${modality}".`
     );
+    err.code = 'PROVIDER_CONFIG_ERROR';
     err.fatal = true;
+    err.retryable = false;
     throw err;
   }
   const modelId = spec ? spec.id : null;
