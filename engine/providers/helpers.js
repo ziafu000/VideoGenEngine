@@ -386,11 +386,11 @@ function redactProviderSecrets(text, secrets = null) {
       out = out.split(s.trim()).join('[REDACTED]');
     }
   }
-  out = out.replace(/(Bearer\s+)[A-Za-z0-9._\-~+/=]{6,}/gi, '$1[REDACTED]');
-  out = out.replace(/((?:x-goog-api-key|x-api-key|authorization)\s*[:=]\s*)([^\s,;'"`]+)/gi, '$1[REDACTED]');
+  out = out.replace(/(\bBearer\s+)[A-Za-z0-9._\-~+/=]{6,}/gi, '$1[REDACTED]');
+  out = out.replace(/((?<![A-Za-z0-9_-])(?:x-goog-api-key|x-api-key|authorization)\s*[:=]\s*)([^\s,;'"`]+)/gi, '$1[REDACTED]');
   out = out.replace(/([?&](?:key|api_key|apikey|token)=)([^&\s'"`]+)/gi, '$1[REDACTED]');
   out = out.replace(/\bAIza[0-9A-Za-z_-]{20,}\b/g, '[REDACTED]');
-  out = out.replace(/((?:sk|pk|vg|vck|litellm|api)[_-][A-Za-z0-9._-]{8,})/gi, '[REDACTED]');
+  out = out.replace(/(?<![A-Za-z0-9_-])((?:sk|pk|vg|vck|litellm|api)[_-][A-Za-z0-9._-]{8,})/gi, '[REDACTED]');
   return out;
 }
 
@@ -594,7 +594,9 @@ async function fetchWithRetry(url, fetchOpts = {}, retryOpts = {}) {
   if (rOpts.apiKey) secretValues.push(rOpts.apiKey);
   if (Array.isArray(rOpts.secrets)) secretValues.push(...rOpts.secrets);
   else if (rOpts.secrets) secretValues.push(rOpts.secrets);
-  const callerSignal = opts.signal || rOpts.signal || null;
+  const callerSignal = (opts.signal && rOpts.signal && opts.signal !== rOpts.signal)
+    ? AbortSignal.any([opts.signal, rOpts.signal])
+    : (opts.signal || rOpts.signal || null);
   const onRetry = typeof rOpts.onRetry === 'function' ? rOpts.onRetry : null;
 
   const computeBackoffDelay = (attempt) => {
@@ -622,16 +624,10 @@ async function fetchWithRetry(url, fetchOpts = {}, retryOpts = {}) {
 
     const attemptTimeoutMs = Math.max(1, Math.min(perRequestTimeoutMs, remainingMs));
     const attemptController = new AbortController();
+    const attemptSignal = callerSignal
+      ? AbortSignal.any([callerSignal, attemptController.signal])
+      : attemptController.signal;
     let attemptTimedOut = false;
-    let onCallerAbort = null;
-
-    if (callerSignal) {
-      onCallerAbort = () => attemptController.abort(callerSignal.reason);
-      if (callerSignal.aborted) {
-        throw createCallerAbortError(callerSignal);
-      }
-      callerSignal.addEventListener('abort', onCallerAbort, { once: true });
-    }
 
     const attemptTimer = setTimeout(() => {
       attemptTimedOut = true;
@@ -642,11 +638,10 @@ async function fetchWithRetry(url, fetchOpts = {}, retryOpts = {}) {
     try {
       res = await fetchFn(url, {
         ...opts,
-        signal: attemptController.signal
+        signal: attemptSignal
       });
     } catch (err) {
       clearTimeout(attemptTimer);
-      if (callerSignal && onCallerAbort) callerSignal.removeEventListener('abort', onCallerAbort);
 
       if (callerSignal && callerSignal.aborted) {
         throw createCallerAbortError(callerSignal);
@@ -674,7 +669,12 @@ async function fetchWithRetry(url, fetchOpts = {}, retryOpts = {}) {
 
       const retryableErr = isRetryableNetworkError(err, callerSignal);
       if (!retryableErr || attempt >= maxRetries) {
-        if (err && (err.code === 'PROVIDER_SSRF_BLOCKED' || err.fatal === true || err.statusCode !== undefined)) {
+        if (err && (
+          err.fatal === true ||
+          err.statusCode !== undefined ||
+          err.provider ||
+          String(err.code || '').startsWith('PROVIDER_')
+        )) {
           throw err;
         }
         throw createProviderError(err && err.message ? err.message : String(err), {
@@ -707,7 +707,6 @@ async function fetchWithRetry(url, fetchOpts = {}, retryOpts = {}) {
     }
 
     clearTimeout(attemptTimer);
-    if (callerSignal && onCallerAbort) callerSignal.removeEventListener('abort', onCallerAbort);
 
     if (!res || res.ok || NON_RETRYABLE_HTTP_STATUSES.has(res.status) || !isRetryableHttpStatus(res.status)) {
       return res;
@@ -802,6 +801,7 @@ module.exports = {
   isRetryableHttpStatus,
   isRetryableNetworkError,
   parseRetryAfterMs,
+  sleepWithAbort,
   fetchWithRetry,
   hashFileMd5Stream: lifecycle.hashFileMd5Stream,
   hashFileMd5ChunkedSync: lifecycle.hashFileMd5ChunkedSync,

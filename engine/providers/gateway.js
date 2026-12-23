@@ -38,16 +38,17 @@ const VISION_MIME_BY_EXT = Object.freeze({
 });
 const VISION_IMAGE_EXTS = new Set(Object.keys(VISION_MIME_BY_EXT));
 
-function sleep(ms) {
-  return new Promise(resolve => setTimeout(resolve, ms));
-}
-
 function normalizeHost(hostname) {
   return String(hostname || '').trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
 }
 
+function stripIpv6Zone(host) {
+  const s = String(host || '');
+  return s.includes(':') ? s.split('%')[0] : s;
+}
+
 function parseIpv6Hextets(rawHost) {
-  const zoneStripped = String(rawHost || '').split('%')[0].toLowerCase();
+  const zoneStripped = stripIpv6Zone(String(rawHost || '')).toLowerCase();
   if (net.isIP(zoneStripped) !== 6) return null;
 
   let addr = zoneStripped;
@@ -118,7 +119,7 @@ function isLoopbackHost(hostname) {
 }
 
 function isBlockedPrivateOrMetadataIp(hostname) {
-  const h = normalizeHost(hostname);
+  const h = stripIpv6Zone(normalizeHost(hostname));
   const ipVer = net.isIP(h);
   if (ipVer === 4) {
     const parts = h.split('.').map(n => parseInt(n, 10));
@@ -145,17 +146,26 @@ function isBlockedPrivateOrMetadataIp(hostname) {
  */
 function validateGatewayUrl(rawUrl) {
   if (!rawUrl || typeof rawUrl !== 'string' || !rawUrl.trim()) {
-    throw new Error('VIDEOGEN_GATEWAY_URL chưa được cấu hình. Hãy thiết lập VIDEOGEN_GATEWAY_URL trong .env (ví dụ https://ai-gateway.vercel.sh hoặc http://127.0.0.1:4000).');
+    throw helpers.createProviderError(
+      'VIDEOGEN_GATEWAY_URL chưa được cấu hình. Hãy thiết lập VIDEOGEN_GATEWAY_URL trong .env (ví dụ https://ai-gateway.vercel.sh hoặc http://127.0.0.1:4000).',
+      { code: 'PROVIDER_CONFIG_ERROR', provider: 'gateway', fatal: true, retryable: false }
+    );
   }
   let parsed;
   try {
     parsed = new URL(rawUrl.trim());
   } catch {
-    throw new Error(`VIDEOGEN_GATEWAY_URL không hợp lệ: "${rawUrl}"`);
+    throw helpers.createProviderError(
+      `VIDEOGEN_GATEWAY_URL không hợp lệ: "${rawUrl}"`,
+      { code: 'PROVIDER_CONFIG_ERROR', provider: 'gateway', fatal: true, retryable: false }
+    );
   }
 
   if (parsed.username || parsed.password) {
-    throw new Error('VIDEOGEN_GATEWAY_URL không được chứa thông tin xác thực (username/password) trong URL.');
+    throw helpers.createProviderError(
+      'VIDEOGEN_GATEWAY_URL không được chứa thông tin xác thực (username/password) trong URL.',
+      { code: 'PROVIDER_SSRF_BLOCKED', provider: 'gateway', fatal: true, retryable: false }
+    );
   }
 
   const proto = parsed.protocol.toLowerCase();
@@ -164,14 +174,23 @@ function validateGatewayUrl(rawUrl) {
 
   if (proto === 'http:') {
     if (!loopback) {
-      throw new Error(`VIDEOGEN_GATEWAY_URL không an toàn: chỉ cho phép http:// trên loopback (127.0.0.1 / localhost), nhận được "${parsed.origin}". Dùng https:// cho gateway từ xa.`);
+      throw helpers.createProviderError(
+        `VIDEOGEN_GATEWAY_URL không an toàn: chỉ cho phép http:// trên loopback (127.0.0.1 / localhost), nhận được "${parsed.origin}". Dùng https:// cho gateway từ xa.`,
+        { code: 'PROVIDER_SSRF_BLOCKED', provider: 'gateway', fatal: true, retryable: false }
+      );
     }
   } else if (proto === 'https:') {
     if (!loopback && isBlockedPrivateOrMetadataIp(host)) {
-      throw new Error(`VIDEOGEN_GATEWAY_URL bị từ chối vì trỏ tới địa chỉ IP nội bộ/metadata không an toàn: "${parsed.hostname}"`);
+      throw helpers.createProviderError(
+        `VIDEOGEN_GATEWAY_URL bị từ chối vì trỏ tới địa chỉ IP nội bộ/metadata không an toàn: "${parsed.hostname}"`,
+        { code: 'PROVIDER_SSRF_BLOCKED', provider: 'gateway', fatal: true, retryable: false }
+      );
     }
   } else {
-    throw new Error(`VIDEOGEN_GATEWAY_URL chỉ hỗ trợ giao thức https:// hoặc loopback http:// (nhận được "${proto}")`);
+    throw helpers.createProviderError(
+      `VIDEOGEN_GATEWAY_URL chỉ hỗ trợ giao thức https:// hoặc loopback http:// (nhận được "${proto}")`,
+      { code: 'PROVIDER_SSRF_BLOCKED', provider: 'gateway', fatal: true, retryable: false }
+    );
   }
 
   return parsed.toString().replace(/\/+$/, '');
@@ -185,10 +204,16 @@ function validateMediaDownloadUrl(rawUrl, gatewayBaseUrl = null) {
   try {
     parsed = new URL(String(rawUrl || '').trim());
   } catch {
-    throw new Error(`URL tải media từ gateway không hợp lệ: "${rawUrl}"`);
+    throw helpers.createProviderError(
+      `URL tải media từ gateway không hợp lệ: "${rawUrl}"`,
+      { code: 'PROVIDER_INVALID_INPUT', provider: 'gateway', fatal: false, retryable: false }
+    );
   }
   if (parsed.username || parsed.password) {
-    throw new Error('URL tải media từ gateway không được chứa credentials.');
+    throw helpers.createProviderError(
+      'URL tải media từ gateway không được chứa credentials.',
+      { code: 'PROVIDER_SSRF_BLOCKED', provider: 'gateway', fatal: true, retryable: false }
+    );
   }
 
   const proto = parsed.protocol.toLowerCase();
@@ -205,17 +230,29 @@ function validateMediaDownloadUrl(rawUrl, gatewayBaseUrl = null) {
 
   if (proto === 'http:') {
     if (!loopback || !matchesGatewayOrigin) {
-      throw new Error(`Từ chối tải media qua HTTP không an toàn: "${parsed.origin}" (chỉ cho phép https:// hoặc cùng loopback gateway).`);
+      throw helpers.createProviderError(
+        `Từ chối tải media qua HTTP không an toàn: "${parsed.origin}" (chỉ cho phép https:// hoặc cùng loopback gateway).`,
+        { code: 'PROVIDER_SSRF_BLOCKED', provider: 'gateway', fatal: true, retryable: false }
+      );
     }
   } else if (proto === 'https:') {
     if (loopback && !matchesGatewayOrigin) {
-      throw new Error(`Từ chối tải media từ địa chỉ loopback khác origin (chống SSRF): "${parsed.origin}"`);
+      throw helpers.createProviderError(
+        `Từ chối tải media từ địa chỉ loopback khác origin (chống SSRF): "${parsed.origin}"`,
+        { code: 'PROVIDER_SSRF_BLOCKED', provider: 'gateway', fatal: true, retryable: false }
+      );
     }
     if (!loopback && isBlockedPrivateOrMetadataIp(host)) {
-      throw new Error(`Từ chối tải media từ địa chỉ IP nội bộ/metadata (chống SSRF): "${parsed.hostname}"`);
+      throw helpers.createProviderError(
+        `Từ chối tải media từ địa chỉ IP nội bộ/metadata (chống SSRF): "${parsed.hostname}"`,
+        { code: 'PROVIDER_SSRF_BLOCKED', provider: 'gateway', fatal: true, retryable: false }
+      );
     }
   } else {
-    throw new Error(`Từ chối giao thức tải media không hợp lệ: "${proto}"`);
+    throw helpers.createProviderError(
+      `Từ chối giao thức tải media không hợp lệ: "${proto}"`,
+      { code: 'PROVIDER_SSRF_BLOCKED', provider: 'gateway', fatal: true, retryable: false }
+    );
   }
 
   return parsed.toString();
@@ -236,21 +273,22 @@ async function assertSafeResolvedHost(parsedUrl, { allowLoopback = false, dnsLoo
     });
   }
 
-  const ipVer = net.isIP(host);
+  const ipHost = stripIpv6Zone(host);
+  const ipVer = net.isIP(ipHost);
   if (ipVer === 4 || ipVer === 6) {
-    if (isBlockedPrivateOrMetadataIp(host)) {
+    if (isBlockedPrivateOrMetadataIp(ipHost)) {
       throw helpers.createProviderError(
         `Từ chối kết nối tới địa chỉ IP nội bộ/metadata không an toàn (chống SSRF): "${parsedUrl.hostname}"`,
         { code: 'PROVIDER_SSRF_BLOCKED', provider: 'gateway', fatal: true, retryable: false }
       );
     }
-    if (isLoopbackHost(host) && !allowLoopback) {
+    if (isLoopbackHost(ipHost) && !allowLoopback) {
       throw helpers.createProviderError(
         `Từ chối kết nối tới địa chỉ loopback không được phép (chống SSRF): "${parsedUrl.hostname}"`,
         { code: 'PROVIDER_SSRF_BLOCKED', provider: 'gateway', fatal: true, retryable: false }
       );
     }
-    return [{ address: host, family: ipVer }];
+    return [{ address: ipHost, family: ipVer }];
   }
 
   const lookup = typeof dnsLookupFn === 'function'
@@ -264,9 +302,11 @@ async function assertSafeResolvedHost(parsedUrl, { allowLoopback = false, dnsLoo
     if (isLoopbackHost(host) && allowLoopback) {
       return [];
     }
+    const dnsErrCode = String((err && err.code) || (err && err.cause && err.cause.code) || '').toUpperCase();
+    const isTransientDns = helpers.RETRYABLE_NETWORK_CODES.has(dnsErrCode);
     throw helpers.createProviderError(
       `Không thể phân giải DNS cho "${parsedUrl.hostname}": ${err && err.message ? err.message : String(err)}`,
-      { code: 'PROVIDER_DNS_ERROR', provider: 'gateway', fatal: false, retryable: false, cause: err }
+      { code: 'PROVIDER_DNS_ERROR', provider: 'gateway', fatal: false, retryable: isTransientDns, cause: err }
     );
   }
 
@@ -285,7 +325,7 @@ async function assertSafeResolvedHost(parsedUrl, { allowLoopback = false, dnsLoo
   }
 
   for (const rec of list) {
-    const addr = normalizeHost(rec && rec.address);
+    const addr = stripIpv6Zone(normalizeHost(rec && rec.address));
     if (!addr) continue;
     if (isBlockedPrivateOrMetadataIp(addr)) {
       throw helpers.createProviderError(
@@ -310,7 +350,7 @@ async function assertSafeResolvedHost(parsedUrl, { allowLoopback = false, dnsLoo
 async function validateResolvedGatewayUrl(rawUrl, options = {}) {
   const validUrl = validateGatewayUrl(rawUrl);
   const parsed = new URL(validUrl);
-  const allowLoopback = isLoopbackHost(parsed.hostname) || Boolean(options.allowLocal);
+  const allowLoopback = isLoopbackHost(parsed.hostname);
   await assertSafeResolvedHost(parsed, { allowLoopback, dnsLookupFn: options.dnsLookupFn });
   return validUrl;
 }
@@ -327,7 +367,7 @@ async function validateResolvedMediaDownloadUrl(rawUrl, gatewayBaseUrl = null, o
       matchesGatewayOrigin = new URL(gatewayBaseUrl).origin === parsed.origin;
     } catch {}
   }
-  const allowLoopback = isLoopbackHost(parsed.hostname) && (matchesGatewayOrigin || Boolean(options.allowLocal));
+  const allowLoopback = isLoopbackHost(parsed.hostname) && matchesGatewayOrigin;
   await assertSafeResolvedHost(parsed, { allowLoopback, dnsLookupFn: options.dnsLookupFn });
   return validUrl;
 }
@@ -411,13 +451,12 @@ async function fetchWithValidatedRedirects(initialUrl, {
   allowedAuthOrigin = null,
   maxRedirects = MAX_REDIRECT_HOPS,
   isGatewayRequest = false,
-  allowLocal = false,
   dnsLookupFn = null,
   fetchFn = globalThis.fetch
 } = {}) {
   let currentUrl = isGatewayRequest
-    ? await validateResolvedGatewayUrl(initialUrl, { allowLocal, dnsLookupFn })
-    : await validateResolvedMediaDownloadUrl(initialUrl, gatewayBaseUrl, { allowLocal, dnsLookupFn });
+    ? await validateResolvedGatewayUrl(initialUrl, { dnsLookupFn })
+    : await validateResolvedMediaDownloadUrl(initialUrl, gatewayBaseUrl, { dnsLookupFn });
   let currentMethod = method;
   let currentBody = body;
   const currentHeaders = { ...headers };
@@ -462,7 +501,7 @@ async function fetchWithValidatedRedirects(initialUrl, {
     }
 
     const nextUrl = new URL(location, currentUrl).toString();
-    currentUrl = await validateResolvedMediaDownloadUrl(nextUrl, gatewayBaseUrl, { allowLocal, dnsLookupFn });
+    currentUrl = await validateResolvedMediaDownloadUrl(nextUrl, gatewayBaseUrl, { dnsLookupFn });
 
     if (res.status === 303 || ((res.status === 301 || res.status === 302) && currentMethod === 'POST')) {
       currentMethod = 'GET';
@@ -489,6 +528,19 @@ function resolveHttpErrorCode(status) {
   return 'PROVIDER_HTTP_ERROR';
 }
 
+function createGatewayAbortError(message, { cause = undefined, apiKey = '' } = {}) {
+  const err = helpers.createProviderError(message, {
+    code: 'ABORT_ERR',
+    provider: 'gateway',
+    retryable: false,
+    fatal: false,
+    cause,
+    apiKey
+  });
+  err.name = 'AbortError';
+  return err;
+}
+
 function createDeadlineAbortContext(deadline, callerSignal, timeoutMsg, abortMsg, apiKey) {
   const remainingMs = deadline - Date.now();
   if (remainingMs <= 0) {
@@ -505,13 +557,7 @@ function createDeadlineAbortContext(deadline, callerSignal, timeoutMsg, abortMsg
   let onCallerAbort = null;
   if (callerSignal) {
     if (callerSignal.aborted) {
-      throw helpers.createProviderError(abortMsg, {
-        code: 'ABORT_ERR',
-        provider: 'gateway',
-        retryable: false,
-        fatal: false,
-        apiKey
-      });
+      throw createGatewayAbortError(abortMsg, { cause: callerSignal.reason, apiKey });
     }
     onCallerAbort = () => controller.abort(callerSignal.reason);
     callerSignal.addEventListener('abort', onCallerAbort, { once: true });
@@ -540,7 +586,6 @@ async function gatewayJsonFetch(url, {
   retryBaseDelayMs = undefined,
   apiKey = '',
   gatewayBaseUrl = null,
-  allowLocal = false,
   dnsLookupFn = null,
   fetchFn = globalThis.fetch,
   sleepFn = null,
@@ -587,7 +632,6 @@ async function gatewayJsonFetch(url, {
           gatewayBaseUrl: originBase,
           allowedAuthOrigin,
           isGatewayRequest: true,
-          allowLocal,
           dnsLookupFn,
           fetchFn
         })
@@ -628,7 +672,13 @@ async function gatewayJsonFetch(url, {
     }
     return parsed;
   } catch (err) {
-    if (err && (err.code === 'PROVIDER_TIMEOUT' || (err.name === 'AbortError' && !(signal && signal.aborted)))) {
+    if (signal && signal.aborted) {
+      throw createGatewayAbortError(
+        err && err.message ? err.message : 'Gateway request aborted by caller',
+        { cause: err, apiKey }
+      );
+    }
+    if (err && (err.code === 'PROVIDER_TIMEOUT' || err.name === 'AbortError')) {
       throw helpers.createProviderError(`Gateway request timeout sau ${timeoutMs}ms`, {
         code: 'PROVIDER_TIMEOUT',
         provider: 'gateway',
@@ -663,14 +713,13 @@ async function downloadMediaBuffer(mediaUrl, {
   maxMediaBytes = DEFAULT_MAX_MEDIA_BYTES,
   maxRetries = DEFAULT_MAX_RETRIES,
   retryBaseDelayMs = undefined,
-  allowLocal = false,
   dnsLookupFn = null,
   fetchFn = globalThis.fetch,
   sleepFn = null,
   rng = null,
   signal = null
 }) {
-  const safeUrl = await validateResolvedMediaDownloadUrl(mediaUrl, gatewayBaseUrl, { allowLocal, dnsLookupFn });
+  const safeUrl = validateMediaDownloadUrl(mediaUrl, gatewayBaseUrl);
   const effectiveDeadline = (typeof deadline === 'number' && Number.isFinite(deadline))
     ? deadline
     : (Date.now() + timeoutMs);
@@ -714,7 +763,6 @@ async function downloadMediaBuffer(mediaUrl, {
           gatewayBaseUrl,
           allowedAuthOrigin,
           isGatewayRequest: false,
-          allowLocal,
           dnsLookupFn,
           fetchFn
         })
@@ -780,7 +828,13 @@ async function downloadMediaBuffer(mediaUrl, {
     }
     return Buffer.from(arrBuf);
   } catch (err) {
-    if (err && (err.code === 'PROVIDER_TIMEOUT' || (err.name === 'AbortError' && !(signal && signal.aborted)))) {
+    if (signal && signal.aborted) {
+      throw createGatewayAbortError(
+        err && err.message ? err.message : 'Tải media bị hủy bởi caller',
+        { cause: err, apiKey }
+      );
+    }
+    if (err && (err.code === 'PROVIDER_TIMEOUT' || err.name === 'AbortError')) {
       throw helpers.createProviderError(`Tải media từ gateway timeout sau ${timeoutMs}ms`, {
         code: 'PROVIDER_TIMEOUT',
         provider: 'gateway',
@@ -795,6 +849,7 @@ async function downloadMediaBuffer(mediaUrl, {
     }
     throw helpers.createProviderError(err && err.message ? err.message : String(err), {
       code: (err && err.code) || 'PROVIDER_ERROR',
+      status: (err && (err.status || err.statusCode)) || null,
       provider: 'gateway',
       fatal: Boolean(err && err.fatal),
       retryable: Boolean(err && err.retryable),
@@ -836,10 +891,7 @@ async function generateImage(options = {}) {
   }
 
   const cfg = getGatewayConfig(options);
-  const baseUrl = await validateResolvedGatewayUrl(cfg.rawUrl, {
-    allowLocal: Boolean(options.allowLocal),
-    dnsLookupFn: options.dnsLookupFn
-  });
+  const baseUrl = validateGatewayUrl(cfg.rawUrl);
   const endpoint = joinGatewayPath(baseUrl, '/v1/images/generations');
   const deadline = Date.now() + cfg.timeoutMs;
 
@@ -861,7 +913,6 @@ async function generateImage(options = {}) {
     retryBaseDelayMs: options.retryBaseDelayMs,
     apiKey: cfg.apiKey,
     gatewayBaseUrl: baseUrl,
-    allowLocal: Boolean(options.allowLocal),
     dnsLookupFn: options.dnsLookupFn,
     fetchFn: options.fetchFn,
     sleepFn: options.sleepFn,
@@ -882,7 +933,6 @@ async function generateImage(options = {}) {
       maxMediaBytes: cfg.maxMediaBytes,
       maxRetries: cfg.maxRetries,
       retryBaseDelayMs: options.retryBaseDelayMs,
-      allowLocal: Boolean(options.allowLocal),
       dnsLookupFn: options.dnsLookupFn,
       fetchFn: options.fetchFn,
       sleepFn: options.sleepFn,
@@ -960,10 +1010,7 @@ async function generateVideo(options = {}) {
   }
 
   const cfg = getGatewayConfig(options);
-  const baseUrl = await validateResolvedGatewayUrl(cfg.rawUrl, {
-    allowLocal: Boolean(options.allowLocal),
-    dnsLookupFn: options.dnsLookupFn
-  });
+  const baseUrl = validateGatewayUrl(cfg.rawUrl);
   const submitUrl = joinGatewayPath(baseUrl, cfg.videoSubmitPath);
   const deadline = Date.now() + cfg.timeoutMs;
 
@@ -985,7 +1032,6 @@ async function generateVideo(options = {}) {
     retryBaseDelayMs: options.retryBaseDelayMs,
     apiKey: cfg.apiKey,
     gatewayBaseUrl: baseUrl,
-    allowLocal: Boolean(options.allowLocal),
     dnsLookupFn: options.dnsLookupFn,
     fetchFn: options.fetchFn,
     sleepFn: options.sleepFn,
@@ -1010,12 +1056,32 @@ async function generateVideo(options = {}) {
 
     const statusUrl = buildVideoStatusUrl(baseUrl, cfg.videoStatusPath, jobId);
     let reachedTerminalComplete = false;
-    const sleepImpl = typeof options.sleepFn === 'function' ? options.sleepFn : sleep;
+    const sleepImpl = typeof options.sleepFn === 'function' ? options.sleepFn : null;
 
     while (Date.now() < deadline) {
+      if (options.signal && options.signal.aborted) {
+        throw createGatewayAbortError('Gateway video polling aborted by caller', {
+          cause: options.signal.reason,
+          apiKey: cfg.apiKey
+        });
+      }
       const remainingBeforeSleep = deadline - Date.now();
       if (remainingBeforeSleep <= 0) break;
-      await sleepImpl(Math.min(cfg.pollIntervalMs, remainingBeforeSleep));
+      try {
+        await helpers.sleepWithAbort(
+          Math.min(cfg.pollIntervalMs, remainingBeforeSleep),
+          options.signal,
+          sleepImpl
+        );
+      } catch (sleepErr) {
+        if (options.signal && options.signal.aborted) {
+          throw createGatewayAbortError(
+            sleepErr && sleepErr.message ? sleepErr.message : 'Gateway video polling aborted by caller',
+            { cause: sleepErr, apiKey: cfg.apiKey }
+          );
+        }
+        throw sleepErr;
+      }
 
       const remainingMs = deadline - Date.now();
       if (remainingMs <= 0) break;
@@ -1033,7 +1099,6 @@ async function generateVideo(options = {}) {
           retryBaseDelayMs: options.retryBaseDelayMs,
           apiKey: cfg.apiKey,
           gatewayBaseUrl: baseUrl,
-          allowLocal: Boolean(options.allowLocal),
           dnsLookupFn: options.dnsLookupFn,
           fetchFn: options.fetchFn,
           sleepFn: options.sleepFn,
@@ -1094,7 +1159,6 @@ async function generateVideo(options = {}) {
       maxMediaBytes: cfg.maxMediaBytes,
       maxRetries: cfg.maxRetries,
       retryBaseDelayMs: options.retryBaseDelayMs,
-      allowLocal: Boolean(options.allowLocal),
       dnsLookupFn: options.dnsLookupFn,
       fetchFn: options.fetchFn,
       sleepFn: options.sleepFn,
@@ -1393,10 +1457,7 @@ async function generateText(options = {}) {
   } = options;
 
   const cfg = getGatewayConfig(options);
-  const baseUrl = await validateResolvedGatewayUrl(cfg.rawUrl, {
-    allowLocal: Boolean(options.allowLocal),
-    dnsLookupFn: options.dnsLookupFn
-  });
+  const baseUrl = validateGatewayUrl(cfg.rawUrl);
   const endpoint = joinGatewayPath(baseUrl, '/v1/chat/completions');
   const deadline = Date.now() + cfg.timeoutMs;
 
@@ -1447,7 +1508,6 @@ async function generateText(options = {}) {
     retryBaseDelayMs: options.retryBaseDelayMs,
     apiKey: cfg.apiKey,
     gatewayBaseUrl: baseUrl,
-    allowLocal: Boolean(options.allowLocal),
     dnsLookupFn: options.dnsLookupFn,
     fetchFn: options.fetchFn,
     sleepFn: options.sleepFn,
@@ -1516,14 +1576,26 @@ function validateRequest(options = {}) {
   try {
     validateGatewayUrl(cfg.rawUrl);
   } catch (err) {
-    const configErr = new Error(`[Provider Config Error] ${redactSecret(err.message, cfg.apiKey)}`);
-    configErr.fatal = true;
-    throw configErr;
+    throw helpers.createProviderError(`[Provider Config Error] ${err.message}`, {
+      code: 'PROVIDER_CONFIG_ERROR',
+      provider: 'gateway',
+      fatal: true,
+      retryable: false,
+      cause: err,
+      apiKey: cfg.apiKey
+    });
   }
   if (options.modality === 'video' && (!options.model || typeof options.model !== 'string')) {
-    const modelErr = new Error('[Provider Config Error] gateway.generateVideo yêu cầu chỉ định model (qua --model, storyboard, hoặc VIDEOGEN_DEFAULT_VIDEO_MODEL).');
-    modelErr.fatal = true;
-    throw modelErr;
+    throw helpers.createProviderError(
+      '[Provider Config Error] gateway.generateVideo yêu cầu chỉ định model (qua --model, storyboard, hoặc VIDEOGEN_DEFAULT_VIDEO_MODEL).',
+      {
+        code: 'PROVIDER_CONFIG_ERROR',
+        provider: 'gateway',
+        fatal: true,
+        retryable: false,
+        apiKey: cfg.apiKey
+      }
+    );
   }
   return true;
 }

@@ -893,7 +893,7 @@ class FakeFlowDomCdp {
         }
 
         if (req.url === '/redirect-internal') {
-          res.writeHead(302, { Location: `http://127.0.0.1:${internalServer.address().port}/secret-cdp` });
+          res.writeHead(302, { Location: `http://127.0.0.1:${internalServerPort}/secret-cdp` });
           res.end();
           return;
         }
@@ -980,12 +980,14 @@ class FakeFlowDomCdp {
     });
 
     let internalHits = 0;
+    let internalServerPort = 9222;
     const internalServer = http.createServer((req, res) => {
       internalHits++;
       res.writeHead(200, { 'Content-Type': 'text/plain' });
       res.end('INTERNAL_SECRET');
     });
     await new Promise(resolve => internalServer.listen(0, '127.0.0.1', resolve));
+    internalServerPort = internalServer.address().port;
 
     await new Promise(resolve => mockServer.listen(0, '127.0.0.1', resolve));
     const mockBaseUrl = `http://127.0.0.1:${mockServer.address().port}`;
@@ -1356,6 +1358,18 @@ class FakeFlowDomCdp {
     assert.ok(!redactedErr.message.includes(SECRET_TEST_KEY), 'Bearer/provider secret must be redacted');
     assert.strictEqual(helpers.isFatalProviderError(redactedErr), true);
 
+    const benignIdentifiers = 'task_processor_01 disk_space_full mask_layer_01.png svg-icon-renderer my-api-gateway my_api_endpoint';
+    assert.strictEqual(
+      helpers.redactProviderSecrets(benignIdentifiers),
+      benignIdentifiers,
+      'Word-boundary secret redaction must not corrupt ordinary identifiers or filenames'
+    );
+    const vckToken = ['vck', '0123456789abcdefghijkl'].join('_');
+    const mixedMsg = `file=mask_layer_01.png token=${vckToken} key=${SECRET_TEST_KEY}`;
+    const mixedRedacted = helpers.redactProviderSecrets(mixedMsg);
+    assert.ok(mixedRedacted.includes('mask_layer_01.png'));
+    assert.ok(!mixedRedacted.includes(vckToken) && !mixedRedacted.includes(SECRET_TEST_KEY));
+
     // 8b. fetchWithRetry retries 429 (with numeric Retry-After), 502, 503, 504 and transient network errors
     const retryDelays = [];
     let attemptCounter = 0;
@@ -1590,6 +1604,212 @@ class FakeFlowDomCdp {
       if (typeof flakyServer.closeAllConnections === 'function') flakyServer.closeAllConnections();
       await new Promise(resolve => flakyServer.close(resolve));
     }
+
+    // 8h. Stalled body abort clamping, mid-flight caller AbortSignal (body + polling sleep), structured errors, EAI_AGAIN retry & taxonomy
+    const stallServer = http.createServer((req, res) => {
+      const chunks = [];
+      req.on('data', c => chunks.push(c));
+      req.on('end', () => {
+        if (req.url === '/v1/chat/completions' && req.method === 'POST') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.write('{"partial":');
+          return;
+        }
+        if (req.url === '/v1/images/generations' && req.method === 'POST') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({
+            data: [{ url: `http://127.0.0.1:${stallServer.address().port}/media/stalled.png` }]
+          }));
+          return;
+        }
+        if (req.url === '/media/stalled.png' && req.method === 'GET') {
+          res.writeHead(200, { 'Content-Type': 'image/png' });
+          res.write(Buffer.alloc(16, 0x42));
+          return;
+        }
+        if (req.url === '/v1/videos/generations' && req.method === 'POST') {
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ id: 'job_sleep_abort', status: 'queued' }));
+          return;
+        }
+        res.writeHead(404);
+        res.end();
+      });
+    });
+    await new Promise(resolve => stallServer.listen(0, '127.0.0.1', resolve));
+    try {
+      const stallBaseUrl = `http://127.0.0.1:${stallServer.address().port}`;
+      const stallEnv = {
+        VIDEOGEN_GATEWAY_URL: stallBaseUrl,
+        VIDEOGEN_GATEWAY_API_KEY: SECRET_TEST_KEY
+      };
+
+      const jsonBodyStart = Date.now();
+      await assert.rejects(
+        () => gateway.generateText({
+          prompt: 'stalled json body',
+          timeoutMs: 180,
+          maxRetries: 0,
+          env: stallEnv
+        }),
+        err => err && err.code === 'PROVIDER_TIMEOUT' && err.provider === 'gateway'
+      );
+      assert.ok(Date.now() - jsonBodyStart < 1000, 'Stalled JSON body must abort at deadline');
+
+      const jsonAbortAc = new AbortController();
+      setTimeout(() => jsonAbortAc.abort(), 80);
+      const jsonAbortStart = Date.now();
+      await assert.rejects(
+        () => gateway.generateText({
+          prompt: 'caller abort during json body',
+          timeoutMs: 10000,
+          maxRetries: 0,
+          signal: jsonAbortAc.signal,
+          env: stallEnv
+        }),
+        err => err && err.code === 'ABORT_ERR' && err.name === 'AbortError' && err.retryable === false && err.provider === 'gateway'
+      );
+      assert.ok(Date.now() - jsonAbortStart < 1000, 'Mid-body caller abort on JSON must cancel promptly');
+
+      const mediaBodyStart = Date.now();
+      await assert.rejects(
+        () => gateway.generateImage({
+          prompt: 'stalled media body',
+          outputPath: path.join(tmpDir, 'stalled_dl.png'),
+          timeoutMs: 180,
+          maxRetries: 0,
+          env: stallEnv
+        }),
+        err => err && err.code === 'PROVIDER_TIMEOUT' && err.provider === 'gateway'
+      );
+      assert.ok(Date.now() - mediaBodyStart < 1000, 'Stalled media download body must abort at deadline');
+
+      const mediaAbortAc = new AbortController();
+      setTimeout(() => mediaAbortAc.abort(new Error('stop download')), 80);
+      const mediaAbortStart = Date.now();
+      await assert.rejects(
+        () => gateway.generateImage({
+          prompt: 'caller abort during media body',
+          outputPath: path.join(tmpDir, 'aborted_dl.png'),
+          timeoutMs: 10000,
+          maxRetries: 0,
+          signal: mediaAbortAc.signal,
+          env: stallEnv
+        }),
+        err => err && err.code === 'ABORT_ERR' && err.name === 'AbortError' && err.retryable === false && /stop download/i.test(err.message)
+      );
+      assert.ok(Date.now() - mediaAbortStart < 1000, 'Mid-body caller abort on media download must cancel promptly');
+
+      const pollAbortAc = new AbortController();
+      setTimeout(() => pollAbortAc.abort(), 80);
+      const pollAbortStart = Date.now();
+      await assert.rejects(
+        () => gateway.generateVideo({
+          prompt: 'abort during polling sleep',
+          outputPath: path.join(tmpDir, 'aborted_poll.mp4'),
+          model: 'fal-ai/kling-v2',
+          timeoutMs: 15000,
+          pollIntervalMs: 10000,
+          signal: pollAbortAc.signal,
+          env: stallEnv
+        }),
+        err => err && err.code === 'ABORT_ERR' && err.name === 'AbortError' && err.retryable === false && err.provider === 'gateway'
+      );
+      assert.ok(Date.now() - pollAbortStart < 1000, 'generateVideo polling sleep must wake immediately on AbortSignal');
+    } finally {
+      if (typeof stallServer.closeAllConnections === 'function') stallServer.closeAllConnections();
+      await new Promise(resolve => stallServer.close(resolve));
+    }
+
+    // Structured provider errors preserved through fetchWithRetry + transient EAI_AGAIN DNS retried
+    let enotfoundLookups = 0;
+    await assert.rejects(
+      () => gateway.generateText({
+        prompt: 'dns enotfound',
+        gatewayUrl: 'https://missing.example.invalid',
+        maxRetries: 2,
+        dnsLookupFn: async () => {
+          enotfoundLookups++;
+          throw Object.assign(new Error('getaddrinfo ENOTFOUND'), { code: 'ENOTFOUND' });
+        },
+        fetchFn: async () => { throw new Error('must not fetch'); }
+      }),
+      err => err && err.code === 'PROVIDER_DNS_ERROR' && err.retryable === false
+    );
+    assert.strictEqual(enotfoundLookups, 1, 'Non-transient ENOTFOUND must not retry');
+
+    let eaiLookups = 0;
+    const eaiRes = await gateway.generateText({
+      prompt: 'dns eai again',
+      gatewayUrl: 'https://transient.example.invalid',
+      maxRetries: 2,
+      retryBaseDelayMs: 5,
+      sleepFn: async () => {},
+      dnsLookupFn: async () => {
+        eaiLookups++;
+        if (eaiLookups === 1) {
+          throw Object.assign(new Error('getaddrinfo EAI_AGAIN'), { code: 'EAI_AGAIN' });
+        }
+        return [{ address: '93.184.216.34', family: 4 }];
+      },
+      fetchFn: async () => ({
+        ok: true,
+        status: 200,
+        headers: new Headers(),
+        text: async () => JSON.stringify({ choices: [{ message: { content: 'EAI_RECOVERED' }, finish_reason: 'stop' }] })
+      })
+    });
+    assert.strictEqual(eaiLookups, 2, 'Transient EAI_AGAIN DNS error must be retried');
+    assert.strictEqual(eaiRes.text, 'EAI_RECOVERED');
+
+    await assert.rejects(
+      () => gateway.generateText({
+        prompt: 'too many redirects',
+        gatewayUrl: 'https://redir.example.invalid',
+        maxRetries: 2,
+        dnsLookupFn: async () => [{ address: '93.184.216.34', family: 4 }],
+        fetchFn: async () => ({
+          ok: false,
+          status: 302,
+          headers: new Headers({ location: 'https://redir.example.invalid/loop' }),
+          body: { cancel: async () => {} }
+        })
+      }),
+      err => err && err.code === 'PROVIDER_TOO_MANY_REDIRECTS' && err.retryable === false
+    );
+
+    // Gateway SSRF & config error taxonomy + renderStoryboard fail-fast on SSRF media redirect
+    assert.throws(
+      () => gateway.validateGatewayUrl('http://api.openai.com'),
+      err => err && err.code === 'PROVIDER_SSRF_BLOCKED' && err.fatal === true && err.retryable === false
+    );
+    assert.throws(
+      () => gateway.validateMediaDownloadUrl('http://evil.example.com/a.mp4', mockBaseUrl),
+      err => err && err.code === 'PROVIDER_SSRF_BLOCKED' && err.fatal === true && err.retryable === false
+    );
+    assert.throws(
+      () => gateway.validateRequest({ env: {} }),
+      err => err && err.code === 'PROVIDER_CONFIG_ERROR' && err.fatal === true && err.retryable === false
+    );
+    assert.throws(
+      () => gateway.validateRequest({ modality: 'video', env: mockEnv }),
+      err => err && err.code === 'PROVIDER_CONFIG_ERROR' && err.fatal === true && err.retryable === false
+    );
+    const reqCountBeforeSsrfSb = seenRequests.length;
+    await assert.rejects(
+      () => providers.renderStoryboard({
+        project_name: 'gw_ssrf_fail_fast',
+        shots: [
+          { id: 'shot_01', type: 'image', image_prompt: 'REDIRECT_TO_INTERNAL' },
+          { id: 'shot_02', type: 'image', image_prompt: 'SHOULD_NEVER_RUN' }
+        ]
+      }, { provider: 'gateway', rendersDir: path.join(tmpDir, 'renders_ssrf_ff'), env: mockEnv }),
+      err => err && err.code === 'PROVIDER_SSRF_BLOCKED' && err.fatal === true
+    );
+    assert.ok(
+      !seenRequests.slice(reqCountBeforeSsrfSb).some(r => r.body && r.body.prompt === 'SHOULD_NEVER_RUN'),
+      'SSRF media redirect must fail fast and abort remaining shots in renderStoryboard'
+    );
     console.log('  [PASS] F-09 fetchWithRetry, error taxonomy & gateway polling resilience verified.\n');
 
     // =========================================================================
@@ -1677,16 +1897,36 @@ class FakeFlowDomCdp {
         /vượt quá giới hạn/i
       );
 
-      // 9d. DNS-resolved IP SSRF validation rejects hostnames resolving to loopback/private/metadata IPs
-      for (const badIp of ['127.0.0.1', '::1', '169.254.169.254', '10.0.0.8', '192.168.1.50', 'fe80::1', 'fc00::1']) {
+      // 9d. DNS-resolved IP SSRF validation rejects hostnames resolving to loopback/private/metadata/zone-scoped IPv6 IPs
+      for (const badIp of ['127.0.0.1', '::1', '::1%lo0', '169.254.169.254', '10.0.0.8', '192.168.1.50', 'fe80::1', 'fe80::1%eth0', 'fe80::1%2', '::ffff:169.254.169.254%eth0', 'fc00::1']) {
         await assert.rejects(
           () => gateway.validateResolvedGatewayUrl('https://rebind.attacker.example/v1', {
             dnsLookupFn: async () => [{ address: badIp, family: badIp.includes(':') ? 6 : 4 }]
           }),
-          /DNS-rebinding SSRF/i,
+          err => err && err.code === 'PROVIDER_SSRF_BLOCKED' && err.fatal === true && /DNS-rebinding SSRF/i.test(err.message),
           `Must reject DNS resolution to ${badIp}`
         );
       }
+
+      // allowLocal opt-in (for Vision loopback URLs) MUST NOT disable DNS-rebinding loopback rejection for remote hostnames
+      await assert.rejects(
+        () => gateway.validateResolvedGatewayUrl('https://rebind.attacker.example/v1', {
+          allowLocal: true,
+          dnsLookupFn: async () => [{ address: '127.0.0.1', family: 4 }]
+        }),
+        err => err && err.code === 'PROVIDER_SSRF_BLOCKED' && err.fatal === true
+      );
+      await assert.rejects(
+        () => gateway.validateResolvedMediaDownloadUrl('https://rebind.attacker.example/a.png', 'https://gateway.public.example', {
+          allowLocal: true,
+          dnsLookupFn: async () => [{ address: 'fe80::1%eth0', family: 6 }]
+        }),
+        err => err && err.code === 'PROVIDER_SSRF_BLOCKED' && err.fatal === true
+      );
+      assert.strictEqual(
+        await gateway.validateResolvedGatewayUrl('http://127.0.0.1:4000/v1', { allowLocal: true }),
+        'http://127.0.0.1:4000/v1'
+      );
 
       // Remote hostname resolving to public IP passes; network fetch is NEVER called when DNS check blocks
       const publicOk = await gateway.validateResolvedGatewayUrl('https://gateway.public.example/v1', {
