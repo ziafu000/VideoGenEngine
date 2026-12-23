@@ -219,45 +219,45 @@ function validateOutboundUrl(rawUrl, baseUrl, { sameOriginOnly = false } = {}) {
 
 function getGeminiConfig(options = {}) {
   const env = options.env || process.env;
-  const rawKey = options.apiKey !== undefined ? options.apiKey : (env.GEMINI_API_KEY || '');
+  const rawKey = pickDefined(options.apiKey, env.GEMINI_API_KEY, '');
   const apiKey = String(rawKey || '').trim();
   const baseUrl = validateBaseUrl(options.baseUrl);
 
-  const rawTimeout = options.timeoutMs !== undefined ? options.timeoutMs : env.GEMINI_API_TIMEOUT_MS;
+  const rawTimeout = pickDefined(options.timeoutMs, env.GEMINI_API_TIMEOUT_MS);
   let timeoutMs = DEFAULT_TIMEOUT_MS;
-  if (rawTimeout !== undefined && rawTimeout !== null && String(rawTimeout).trim() !== '') {
+  if (rawTimeout !== undefined && String(rawTimeout).trim() !== '') {
     const parsed = Number(rawTimeout);
     if (Number.isFinite(parsed) && parsed > 0) {
       timeoutMs = Math.min(MAX_TIMEOUT_MS, Math.floor(parsed));
     }
   }
 
-  const rawPollInterval = options.pollIntervalMs !== undefined ? options.pollIntervalMs : env.GEMINI_API_POLL_INTERVAL_MS;
+  const rawPollInterval = pickDefined(options.pollIntervalMs, env.GEMINI_API_POLL_INTERVAL_MS);
   let pollIntervalMs = DEFAULT_POLL_INTERVAL_MS;
-  if (rawPollInterval !== undefined && rawPollInterval !== null && String(rawPollInterval).trim() !== '') {
+  if (rawPollInterval !== undefined && String(rawPollInterval).trim() !== '') {
     const parsed = Number(rawPollInterval);
     if (Number.isFinite(parsed) && parsed >= 1) {
       pollIntervalMs = Math.floor(parsed);
     }
   }
 
-  const rawFilePoll = options.filePollIntervalMs !== undefined ? options.filePollIntervalMs : env.GEMINI_FILE_POLL_INTERVAL_MS;
-  const filePollIntervalMs = (rawFilePoll !== undefined && Number.isFinite(Number(rawFilePoll)) && Number(rawFilePoll) >= 1)
+  const rawFilePoll = pickDefined(options.filePollIntervalMs, env.GEMINI_FILE_POLL_INTERVAL_MS);
+  const filePollIntervalMs = (rawFilePoll !== undefined && String(rawFilePoll).trim() !== '' && Number.isFinite(Number(rawFilePoll)) && Number(rawFilePoll) >= 1)
     ? Math.floor(Number(rawFilePoll))
     : Math.min(DEFAULT_FILE_POLL_INTERVAL_MS, pollIntervalMs);
 
-  const rawRetries = options.maxRetries !== undefined ? options.maxRetries : env.GEMINI_API_MAX_RETRIES;
-  const maxRetries = (rawRetries !== undefined && Number.isFinite(Number(rawRetries)) && Number(rawRetries) >= 0)
+  const rawRetries = pickDefined(options.maxRetries, env.GEMINI_API_MAX_RETRIES);
+  const maxRetries = (rawRetries !== undefined && String(rawRetries).trim() !== '' && Number.isFinite(Number(rawRetries)) && Number(rawRetries) >= 0)
     ? Math.floor(Number(rawRetries))
     : DEFAULT_MAX_RETRIES;
 
-  const rawMaxMedia = options.maxMediaBytes !== undefined ? options.maxMediaBytes : env.GEMINI_API_MAX_MEDIA_BYTES;
-  const maxMediaBytes = (rawMaxMedia !== undefined && Number.isFinite(Number(rawMaxMedia)) && Number(rawMaxMedia) > 0)
+  const rawMaxMedia = pickDefined(options.maxMediaBytes, env.GEMINI_API_MAX_MEDIA_BYTES);
+  const maxMediaBytes = (rawMaxMedia !== undefined && String(rawMaxMedia).trim() !== '' && Number.isFinite(Number(rawMaxMedia)) && Number(rawMaxMedia) > 0)
     ? Math.floor(Number(rawMaxMedia))
     : DEFAULT_MAX_MEDIA_BYTES;
 
-  const rawMaxVision = options.maxVisionImageBytes !== undefined ? options.maxVisionImageBytes : env.GEMINI_API_MAX_VISION_BYTES;
-  const maxVisionImageBytes = (rawMaxVision !== undefined && Number.isFinite(Number(rawMaxVision)) && Number(rawMaxVision) > 0)
+  const rawMaxVision = pickDefined(options.maxVisionImageBytes, env.GEMINI_API_MAX_VISION_BYTES);
+  const maxVisionImageBytes = (rawMaxVision !== undefined && String(rawMaxVision).trim() !== '' && Number.isFinite(Number(rawMaxVision)) && Number(rawMaxVision) > 0)
     ? Math.floor(Number(rawMaxVision))
     : DEFAULT_MAX_VISION_IMAGE_BYTES;
 
@@ -305,7 +305,7 @@ function resolveHttpErrorCode(status) {
 
 function pickDefined(...values) {
   for (const v of values) {
-    if (v !== undefined) return v;
+    if (v !== undefined && v !== null) return v;
   }
   return undefined;
 }

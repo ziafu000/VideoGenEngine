@@ -411,6 +411,26 @@ function assertNoDeprecatedTags(payload) {
                 usage_metadata: { total_input_tokens: 120, total_output_tokens: 0 },
                 steps: [{ type: 'model_output', content: [] }]
               };
+            } else if (promptText.includes('SIMULATE_NULL_TOTAL_ZERO_OUTPUT_TOKENS')) {
+              const outFileId = `outvid_${nextFileCounter++}`;
+              const clipBuf = outVideoBufs[outClipCursor % outVideoBufs.length];
+              outClipCursor++;
+              const host = `http://127.0.0.1:${mockServer.address().port}`;
+              const outUri = `${host}/v1beta/files/${outFileId}`;
+              uploadedFiles.set(outFileId, {
+                name: `files/${outFileId}`,
+                uri: outUri,
+                mimeType: 'video/mp4',
+                bytes: clipBuf,
+                pollsLeft: 0,
+                deleted: false
+              });
+              finalResponse = {
+                id: interId,
+                status: 'completed',
+                usage_metadata: { total_input_tokens: 120, total_output_tokens: null, output_tokens: 0 },
+                steps: [{ type: 'model_output', content: [{ type: 'video', uri: outUri, mime_type: 'video/mp4' }] }]
+              };
             } else if (promptText.includes('SIMULATE_EMPTY_VIDEO')) {
               finalResponse = {
                 id: interId,
@@ -1375,6 +1395,85 @@ function assertNoDeprecatedTags(payload) {
     const imgRun3 = await providers.renderStoryboard(imgSbChanged, { ...commonOpts, rendersDir: imgCacheDir, env: SAMPLE_GEMINI_ENV });
     assert.strictEqual(imgRun3.results[0].status, 'rendered', 'Changing shot.background/mime_type must invalidate cached image');
     console.log('  [PASS] Gemini image/video shot cache hash coverage & end-to-end invalidation verified.\n');
+
+    // =========================================================================
+    // Test 16: Nullable Alias Fields Do Not Mask Fallbacks in Cache Hash or Validation
+    // =========================================================================
+    console.log('Test 16: Explicit null fields must not mask fallback aliases in computeShotContentHash & gemini...');
+    const hImgNullShotRes = helpers.computeShotContentHash(
+      { id: 'img_null_res', image_prompt: 'Ceramic bowl', resolution: null },
+      { isShotImage: true, resolution: '4k', ratio: '16:9', provider: 'gemini', model: 'gemini-nano-banana-3' }
+    );
+    const hImg4kShotRes = helpers.computeShotContentHash(
+      { id: 'img_null_res', image_prompt: 'Ceramic bowl', resolution: '4k' },
+      { isShotImage: true, resolution: '4k', ratio: '16:9', provider: 'gemini', model: 'gemini-nano-banana-3' }
+    );
+    const hImg1080p = helpers.computeShotContentHash(
+      { id: 'img_null_res', image_prompt: 'Ceramic bowl' },
+      { isShotImage: true, resolution: '1080p', ratio: '16:9', provider: 'gemini', model: 'gemini-nano-banana-3' }
+    );
+    assert.strictEqual(hImgNullShotRes, hImg4kShotRes, 'shot.resolution: null must fall back to storyboard resolution "4k" in image cache hash');
+    assert.notStrictEqual(hImgNullShotRes, hImg1080p, 'Storyboard 4k resolution must differ from 1080p even when shot.resolution is null');
+
+    const hVidNullSourceAlias = helpers.computeShotContentHash(
+      { id: 'vid_alias', prompt: 'Edit clip', source_video: null, video: srcVideoWithAudio },
+      { isShotImage: false, resolution: '720p', ratio: '16:9', clipDuration: 6, provider: 'gemini', model: 'gemini-omni-1.2-flash' }
+    );
+    const hVidDirectSource = helpers.computeShotContentHash(
+      { id: 'vid_alias', prompt: 'Edit clip', source_video: srcVideoWithAudio },
+      { isShotImage: false, resolution: '720p', ratio: '16:9', clipDuration: 6, provider: 'gemini', model: 'gemini-omni-1.2-flash' }
+    );
+    const hVidNoSource = helpers.computeShotContentHash(
+      { id: 'vid_alias', prompt: 'Edit clip', source_video: null },
+      { isShotImage: false, resolution: '720p', ratio: '16:9', clipDuration: 6, provider: 'gemini', model: 'gemini-omni-1.2-flash' }
+    );
+    assert.strictEqual(hVidNullSourceAlias, hVidDirectSource, 'shot.source_video: null must fall back to shot.video in video cache hash');
+    assert.notStrictEqual(hVidNullSourceAlias, hVidNoSource, 'shot.video must not be dropped from hash when shot.source_video is null');
+
+    // validateRequest must NOT skip validateVideoContract checks on shot.video when shot.source_video is null
+    assert.throws(
+      () => gemini.validateRequest({
+        ...commonOpts,
+        modality: 'video',
+        shot: { id: 'vid_long_alias', source_video: null, video: srcVideoLong, duration_seconds: 6 }
+      }),
+      /<= 10 seconds/i,
+      'shot.source_video: null must not bypass >10s pre-flight check on shot.video'
+    );
+    assert.throws(
+      () => gemini.validateVideoContract({
+        ...commonOpts,
+        shot: { id: 'vid_dur_alias', duration_seconds: null, duration: 16 }
+      }),
+      /between 3 and 15/i,
+      'shot.duration_seconds: null must not mask shot.duration in validateVideoContract'
+    );
+
+    // usage_metadata { total_output_tokens: null, output_tokens: 0 } must still fail closed as regional empty output
+    await assert.rejects(
+      () => gemini.generateVideo({
+        ...commonOpts,
+        prompt: 'SIMULATE_NULL_TOTAL_ZERO_OUTPUT_TOKENS test',
+        clipDuration: 6,
+        outputPath: path.join(tmpDir, 'null_total_zero_out.mp4')
+      }),
+      (err) => err.code === 'GEMINI_REGIONAL_OR_EMPTY_OUTPUT' && err.fatal === true && err.regionalRestricted === true
+    );
+
+    // generateImage with options.background: null / mimeType: null must fall back to shot.background / shot.mime_type
+    const nullOptsImgRes = await gemini.generateImage({
+      ...commonOpts,
+      prompt: 'Transparent ceramic cup',
+      background: null,
+      mimeType: null,
+      shot: { background: 'transparent', mime_type: 'image/png' },
+      outputPath: path.join(tmpDir, 'null_opts_img.png')
+    });
+    assert.strictEqual(nullOptsImgRes.apiVersion, 'v1beta', 'options.background/mimeType null must fall back to shot fields and opt into v1beta');
+    const nullOptsImgReq = [...recordedRequests].reverse().find(r => r.method === 'POST' && r.pathname === '/v1beta/interactions');
+    assert.strictEqual(nullOptsImgReq.json.response_format.background, 'transparent');
+    assert.strictEqual(nullOptsImgReq.json.response_format.mime_type, 'image/png');
+    console.log('  [PASS] Null-safe fallback resolution across cache hashes, contract validation, token checks & image options verified.\n');
 
     // doctor.checkOptionalProviders & ./videogen providers list gemini cleanly and never print GEMINI_API_KEY
     const docHealthConfigured = await doctor.checkOptionalProviders({ silent: true, env: SAMPLE_GEMINI_ENV });

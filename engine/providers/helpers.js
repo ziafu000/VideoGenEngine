@@ -258,7 +258,7 @@ function computeMediaRefFingerprint(rawRef, context = {}) {
 
 function pickDefined(...values) {
   for (const val of values) {
-    if (val !== undefined) return val;
+    if (val !== undefined && val !== null) return val;
   }
   return undefined;
 }
@@ -332,10 +332,13 @@ function computeShotContentHash(shot = {}, options = {}) {
   };
 
   if (options.isShotImage) {
-    const rawExplicitImageSize = pickDefined(options.imageSize, options.image_size, shot.image_size);
-    const resolvedImageSize = rawExplicitImageSize !== undefined && rawExplicitImageSize !== null && String(rawExplicitImageSize).trim() !== ''
+    const rawExplicitImageSize = [options.imageSize, options.image_size, shot.image_size]
+      .find(v => v !== undefined && v !== null && String(v).trim() !== '');
+    const rawImageRes = [shot.resolution, options.resolution]
+      .find(v => v !== undefined && v !== null && String(v).trim() !== '');
+    const resolvedImageSize = rawExplicitImageSize !== undefined
       ? String(rawExplicitImageSize).trim().toUpperCase()
-      : normalizeOptionalImageSize(pickDefined(shot.resolution, options.resolution));
+      : normalizeOptionalImageSize(rawImageRes);
     if (resolvedImageSize) {
       parts.push(`image_size=${resolvedImageSize}`);
     }
@@ -373,16 +376,14 @@ function computeShotContentHash(shot = {}, options = {}) {
       if (imgsFp) parts.push(`images=${imgsFp}`);
     }
   } else {
-    const rawDuration = options.clipDuration !== undefined
-      ? options.clipDuration
-      : (shot.duration_sec ?? shot.duration_seconds ?? shot.duration ?? null);
+    const rawDuration = pickDefined(options.clipDuration, shot.duration_sec, shot.duration_seconds, shot.duration);
     if (rawDuration !== null && rawDuration !== undefined && rawDuration !== '') {
       const parsedDuration = Number(rawDuration);
       if (Number.isFinite(parsedDuration) && parsedDuration > 0) {
         parts.push(`duration=${parsedDuration}`);
       }
     }
-    const rawFlowMode = options.flowMode !== undefined ? options.flowMode : (shot.flow_mode ?? null);
+    const rawFlowMode = pickDefined(options.flowMode, shot.flow_mode);
     if (rawFlowMode !== null && rawFlowMode !== undefined && String(rawFlowMode).trim() !== '') {
       parts.push(`flow_mode=${String(rawFlowMode).trim().toLowerCase()}`);
     }
