@@ -1,5 +1,5 @@
 /**
- * engine/providers/helpers.js: Provider-neutral media & caching helpers.
+ * engine/providers/helpers.js: Provider-neutral media, caching, retry, and error-taxonomy helpers.
  *
  * Extracted from engine/flow.js so the Unified Provider Registry and any
  * headless provider (HTTP Gateway, local engines, custom adapters) can run
@@ -396,7 +396,7 @@ function redactProviderSecrets(text, secrets = null) {
 
 /**
  * Create a structured, secret-redacted provider error shared across HTTP providers
- * (gateway.js, gemini.js, custom adapters).
+ * (gateway.js and custom/HTTP adapters).
  */
 function createProviderError(message, options = {}) {
   const {
