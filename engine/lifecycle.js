@@ -420,6 +420,53 @@ function hashFileSha256Stream(filePath) {
   });
 }
 
+/**
+ * Compute lowercase hex MD5 digest of a file using O(1) streaming RAM.
+ * @param {string} filePath
+ * @returns {Promise<string>}
+ */
+function hashFileMd5Stream(filePath) {
+  return new Promise((resolve, reject) => {
+    if (!filePath || typeof filePath !== 'string') {
+      reject(new Error('hashFileMd5Stream requires a valid file path'));
+      return;
+    }
+    const hash = crypto.createHash('md5');
+    const stream = fs.createReadStream(filePath);
+    stream.on('error', reject);
+    stream.on('data', (chunk) => hash.update(chunk));
+    stream.on('end', () => resolve(hash.digest('hex')));
+  });
+}
+
+/**
+ * Compute lowercase hex MD5 digest of a file synchronously using a fixed-size chunk buffer (O(1) RAM).
+ * Suitable for synchronous callers (e.g. cache fingerprinting, static cut verification) on large media files.
+ * @param {string} filePath
+ * @param {number} [chunkSize=65536]
+ * @returns {string}
+ */
+function hashFileMd5ChunkedSync(filePath, chunkSize = 65536) {
+  if (!filePath || typeof filePath !== 'string') {
+    throw new Error('hashFileMd5ChunkedSync requires a valid file path');
+  }
+  const size = (typeof chunkSize === 'number' && Number.isFinite(chunkSize) && chunkSize >= 1024)
+    ? Math.floor(chunkSize)
+    : 65536;
+  const hash = crypto.createHash('md5');
+  const buf = Buffer.allocUnsafe(size);
+  const fd = fs.openSync(filePath, 'r');
+  try {
+    let bytesRead = 0;
+    while ((bytesRead = fs.readSync(fd, buf, 0, size, null)) > 0) {
+      hash.update(bytesRead === size ? buf : buf.subarray(0, bytesRead));
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+  return hash.digest('hex');
+}
+
 function getLockStaleMs(options = {}) {
   if (typeof options.staleMs === 'number' && Number.isFinite(options.staleMs) && options.staleMs > 0) {
     return Math.floor(options.staleMs);
@@ -920,5 +967,7 @@ module.exports = {
   installSignalHandlers,
   assertSafeWriteTarget,
   writeFileAtomically,
-  hashFileSha256Stream
+  hashFileSha256Stream,
+  hashFileMd5Stream,
+  hashFileMd5ChunkedSync
 };

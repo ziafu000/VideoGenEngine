@@ -1,4 +1,5 @@
 const assert = require('assert');
+const crypto = require('crypto');
 const fs = require('fs');
 const http = require('http');
 const os = require('os');
@@ -8,11 +9,13 @@ const zlib = require('zlib');
 const { execFileSync } = require('child_process');
 
 const config = require('../engine/config');
+const lifecycle = require('../engine/lifecycle');
 const flow = require('../engine/flow');
 const explainer = require('../engine/explainer');
 const thumbnail = require('../engine/thumbnail');
 const doctor = require('../engine/doctor');
 const providers = require('../engine/providers');
+const helpers = require('../engine/providers/helpers');
 const catalog = require('../engine/providers/catalog');
 const gateway = require('../engine/providers/gateway');
 
@@ -1331,6 +1334,508 @@ class FakeFlowDomCdp {
     assert.ok(provOut.includes('omni-1.2'), './videogen providers must display default video model');
     assert.ok(!provOut.includes(SECRET_TEST_KEY), './videogen providers must NEVER print VIDEOGEN_GATEWAY_API_KEY');
     console.log('  [PASS] explainer, thumbnail, doctor & ./videogen providers CLI verified.\n');
+
+    // =========================================================================
+    // Test 8: F-09 Shared fetchWithRetry, Deadline Clamping & Structured Errors
+    // =========================================================================
+    console.log('Test 8: F-09 fetchWithRetry (429 Retry-After, 502/503/504, transient network, no retry on 4xx/abort, deadline clamp) & gateway polling resilience...');
+
+    // 8a. Structured provider error taxonomy + secret redaction
+    const fakeGoogleKey = ['AIza', 'SyMockRedactionTestKey1234567890'].join('');
+    const redactedErr = helpers.createProviderError(
+      `Failed x-goog-api-key: ${fakeGoogleKey} and ?key=${fakeGoogleKey} Bearer ${SECRET_TEST_KEY}`,
+      { code: 'GEMINI_REGIONAL_OR_EMPTY_OUTPUT', status: 403, provider: 'gemini', regionalRestricted: true, apiKey: SECRET_TEST_KEY }
+    );
+    assert.strictEqual(redactedErr.code, 'GEMINI_REGIONAL_OR_EMPTY_OUTPUT');
+    assert.strictEqual(redactedErr.status, 403);
+    assert.strictEqual(redactedErr.statusCode, 403);
+    assert.strictEqual(redactedErr.fatal, true);
+    assert.strictEqual(redactedErr.retryable, false);
+    assert.strictEqual(redactedErr.regionalRestricted, true);
+    assert.ok(!redactedErr.message.includes(fakeGoogleKey), 'Google API key must be redacted');
+    assert.ok(!redactedErr.message.includes(SECRET_TEST_KEY), 'Bearer/provider secret must be redacted');
+    assert.strictEqual(helpers.isFatalProviderError(redactedErr), true);
+
+    // 8b. fetchWithRetry retries 429 (with numeric Retry-After), 502, 503, 504 and transient network errors
+    const retryDelays = [];
+    let attemptCounter = 0;
+    const fakeResponses = [
+      { ok: false, status: 429, headers: new Headers({ 'retry-after': '0.05' }), body: { cancel: async () => {} } },
+      { ok: false, status: 502, headers: new Headers(), body: { cancel: async () => {} } },
+      { ok: false, status: 503, headers: new Headers(), body: { cancel: async () => {} } },
+      { ok: true, status: 200, headers: new Headers(), text: async () => '{"ok":true}' }
+    ];
+    const retryRes = await helpers.fetchWithRetry('https://api.example.test/retry', {}, {
+      maxRetries: 3,
+      timeoutMs: 5000,
+      baseDelayMs: 10,
+      rng: () => 0.5,
+      sleepFn: async (ms) => { retryDelays.push(ms); },
+      fetchFn: async () => fakeResponses[attemptCounter++]
+    });
+    assert.strictEqual(retryRes.status, 200);
+    assert.strictEqual(attemptCounter, 4);
+    assert.strictEqual(retryDelays[0], 50, 'Must honor numeric Retry-After header (0.05s = 50ms)');
+    assert.ok(retryDelays[1] >= 10 && retryDelays[2] >= retryDelays[1], 'Exponential backoff must grow across attempts');
+
+    // 8c. fetchWithRetry retries transient network errors (ECONNRESET, UND_ERR_SOCKET, bare TypeError: fetch failed)
+    let netAttempts = 0;
+    const netErrors = [
+      Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }),
+      Object.assign(new TypeError('fetch failed'), { cause: { code: 'UND_ERR_SOCKET' } }),
+      new TypeError('fetch failed')
+    ];
+    const netRes = await helpers.fetchWithRetry('https://api.example.test/net', {}, {
+      maxRetries: 3,
+      timeoutMs: 5000,
+      baseDelayMs: 5,
+      sleepFn: async () => {},
+      fetchFn: async () => {
+        if (netAttempts < netErrors.length) throw netErrors[netAttempts++];
+        netAttempts++;
+        return { ok: true, status: 200, headers: new Headers() };
+      }
+    });
+    assert.strictEqual(netRes.status, 200);
+    assert.strictEqual(netAttempts, 4);
+
+    // 8d. fetchWithRetry NEVER retries 400, 401, 403, 404, 422
+    for (const fatalStatus of [400, 401, 403, 404, 422]) {
+      let calls = 0;
+      const nonRetryRes = await helpers.fetchWithRetry('https://api.example.test/fatal', {}, {
+        maxRetries: 3,
+        timeoutMs: 5000,
+        sleepFn: async () => {},
+        fetchFn: async () => {
+          calls++;
+          return { ok: false, status: fatalStatus, headers: new Headers() };
+        }
+      });
+      assert.strictEqual(nonRetryRes.status, fatalStatus);
+      assert.strictEqual(calls, 1, `HTTP ${fatalStatus} must NEVER be retried`);
+    }
+
+    // 8e. fetchWithRetry NEVER retries caller AbortSignal cancellation
+    let abortCalls = 0;
+    const callerAc = new AbortController();
+    await assert.rejects(
+      () => helpers.fetchWithRetry('https://api.example.test/abort', { signal: callerAc.signal }, {
+        maxRetries: 3,
+        timeoutMs: 5000,
+        fetchFn: async (_u, init) => {
+          abortCalls++;
+          callerAc.abort(new Error('user cancelled'));
+          assert.strictEqual(init.signal.aborted, true);
+          throw Object.assign(new Error('aborted'), { name: 'AbortError' });
+        }
+      }),
+      /user cancelled|aborted/i
+    );
+    assert.strictEqual(abortCalls, 1, 'Caller AbortSignal cancellation must never retry');
+
+    // 8f. Strict remaining-deadline clamping: oversized Retry-After and hanging server never overshoot timeoutMs
+    const raStart = Date.now();
+    const raClampedRes = await helpers.fetchWithRetry('https://api.example.test/ra-clamp', {}, {
+      maxRetries: 3,
+      timeoutMs: 180,
+      fetchFn: async () => ({
+        ok: false,
+        status: 429,
+        headers: new Headers({ 'retry-after': '120' }),
+        body: { cancel: async () => {} }
+      })
+    });
+    assert.strictEqual(raClampedRes.status, 429);
+    assert.ok(Date.now() - raStart < 500, 'Retry-After exceeding remaining deadline must return promptly without waiting 120s');
+
+    const hangStart = Date.now();
+    await assert.rejects(
+      () => helpers.fetchWithRetry('https://api.example.test/hang', {}, {
+        maxRetries: 2,
+        timeoutMs: 160,
+        perRequestTimeoutMs: 30000,
+        fetchFn: async (_u, init) => new Promise((_resolve, reject) => {
+          init.signal.addEventListener('abort', () => {
+            reject(Object.assign(new Error('aborted'), { name: 'AbortError' }));
+          }, { once: true });
+        })
+      }),
+      /timeout/i
+    );
+    const hangElapsed = Date.now() - hangStart;
+    assert.ok(hangElapsed < 700, `Per-request timeout must be clamped to remaining deadline (elapsed=${hangElapsed}ms)`);
+
+    // 8g. gateway.js video polling survives transient 429/502/503/504, fails fast on 401/403, and clamps poll deadline
+    let flakyPollCount = 0;
+    let fatalPollCount = 0;
+    const flakyServer = http.createServer((req, res) => {
+      const chunks = [];
+      req.on('data', c => chunks.push(c));
+      req.on('end', () => {
+        const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : null;
+        if (req.url === '/v1/videos/generations' && req.method === 'POST') {
+          if (body && body.prompt === 'FLAKY_POLL') {
+            flakyPollCount = 0;
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ id: 'job_flaky', status: 'queued' }));
+            return;
+          }
+          if (body && body.prompt === 'FATAL_POLL_403') {
+            fatalPollCount = 0;
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ id: 'job_fatal_403', status: 'queued' }));
+            return;
+          }
+          if (body && body.prompt === 'HANG_POLL_DEADLINE') {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ id: 'job_hang', status: 'queued' }));
+            return;
+          }
+        }
+        if (req.url === '/v1/videos/generations/job_flaky' && req.method === 'GET') {
+          flakyPollCount++;
+          if (flakyPollCount === 1) {
+            res.writeHead(429, { 'Content-Type': 'application/json', 'Retry-After': '0.02' });
+            res.end(JSON.stringify({ error: { message: 'rate limited' } }));
+            return;
+          }
+          if (flakyPollCount === 2) {
+            res.writeHead(503, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ error: { message: 'temporarily unavailable' } }));
+            return;
+          }
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({
+            id: 'job_flaky',
+            status: 'completed',
+            video_url: `http://127.0.0.1:${flakyServer.address().port}/media/flaky.mp4`
+          }));
+          return;
+        }
+        if (req.url === '/v1/videos/generations/job_fatal_403' && req.method === 'GET') {
+          fatalPollCount++;
+          res.writeHead(403, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: { message: 'Forbidden key' } }));
+          return;
+        }
+        if (req.url === '/v1/videos/generations/job_hang' && req.method === 'GET') {
+          // Intentionally hang longer than timeoutMs to verify deadline clamping
+          setTimeout(() => {
+            if (!res.writableEnded) {
+              res.writeHead(200, { 'Content-Type': 'application/json' });
+              res.end(JSON.stringify({ id: 'job_hang', status: 'processing' }));
+            }
+          }, 3000).unref();
+          return;
+        }
+        if (req.url === '/media/flaky.mp4') {
+          res.writeHead(200, { 'Content-Type': 'video/mp4' });
+          res.end(mp4Buf);
+          return;
+        }
+        res.writeHead(404);
+        res.end();
+      });
+    });
+    await new Promise(resolve => flakyServer.listen(0, '127.0.0.1', resolve));
+    try {
+      const flakyBaseUrl = `http://127.0.0.1:${flakyServer.address().port}`;
+      const flakyEnv = {
+        VIDEOGEN_GATEWAY_URL: flakyBaseUrl,
+        VIDEOGEN_GATEWAY_API_KEY: SECRET_TEST_KEY,
+        VIDEOGEN_GATEWAY_TIMEOUT_MS: '8000',
+        VIDEOGEN_GATEWAY_POLL_INTERVAL_MS: '15'
+      };
+      const flakyOut = path.join(tmpDir, 'flaky_poll.mp4');
+      const flakyRes = await providers.generateVideo({
+        prompt: 'FLAKY_POLL',
+        outputPath: flakyOut,
+        provider: 'gateway',
+        model: 'fal-ai/kling-v2',
+        retryBaseDelayMs: 15,
+        env: flakyEnv
+      });
+      assert.strictEqual(flakyRes.probe.valid, true);
+      assert.strictEqual(flakyPollCount, 3, 'Video polling must survive transient 429 and 503 blips and finish');
+
+      await assert.rejects(
+        () => providers.generateVideo({
+          prompt: 'FATAL_POLL_403',
+          outputPath: path.join(tmpDir, 'fatal_poll.mp4'),
+          provider: 'gateway',
+          model: 'fal-ai/kling-v2',
+          retryBaseDelayMs: 10,
+          env: flakyEnv
+        }),
+        /Gateway HTTP 403/i
+      );
+      assert.strictEqual(fatalPollCount, 1, 'Fatal HTTP 403 during polling must fail fast without retrying');
+
+      const pollHangStart = Date.now();
+      await assert.rejects(
+        () => providers.generateVideo({
+          prompt: 'HANG_POLL_DEADLINE',
+          outputPath: path.join(tmpDir, 'hang_poll.mp4'),
+          provider: 'gateway',
+          model: 'fal-ai/kling-v2',
+          timeoutMs: 240,
+          pollIntervalMs: 15,
+          env: flakyEnv
+        }),
+        /timeout/i
+      );
+      const pollHangElapsed = Date.now() - pollHangStart;
+      assert.ok(pollHangElapsed < 1200, `Gateway video poll must clamp to remaining deadline (elapsed=${pollHangElapsed}ms)`);
+    } finally {
+      if (typeof flakyServer.closeAllConnections === 'function') flakyServer.closeAllConnections();
+      await new Promise(resolve => flakyServer.close(resolve));
+    }
+    console.log('  [PASS] F-09 fetchWithRetry, error taxonomy & gateway polling resilience verified.\n');
+
+    // =========================================================================
+    // Test 9: F-10 Symlink-Safe Atomic Writes, buildVisionImagePart & DNS SSRF
+    // =========================================================================
+    console.log('Test 9: F-10 symlink-safe atomic writes, buildVisionImagePart SSRF/path/size guards & DNS-rebinding SSRF...');
+
+    // 9a. Escaping symlink at outputPath MUST be rejected by lifecycle.writeFileAtomically (target untouched)
+    const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vg-symlink-outside-'));
+    const insideDir = path.join(tmpDir, 'symlink_inside');
+    fs.mkdirSync(insideDir, { recursive: true });
+    try {
+      const outsideVictim = path.join(outsideDir, 'victim.png');
+      fs.writeFileSync(outsideVictim, 'UNTOUCHED_SECRET');
+      const escapingSymlink = path.join(insideDir, 'escape_out.png');
+      fs.symlinkSync(outsideVictim, escapingSymlink);
+
+      await assert.rejects(
+        () => providers.generateImage({
+          prompt: 'Symlink escape attempt',
+          outputPath: escapingSymlink,
+          provider: 'gateway',
+          model: 'openai/gpt-image-1',
+          env: mockEnv
+        }),
+        /escaping symlink/i
+      );
+      assert.strictEqual(fs.readFileSync(outsideVictim, 'utf8'), 'UNTOUCHED_SECRET', 'Escaping symlink target must remain untouched');
+
+      // 9b. buildVisionImagePart SSRF URL rejection
+      for (const badUrl of [
+        'http://127.0.0.1:9222/json',
+        'https://127.0.0.1:9222/img.png',
+        'https://localhost/img.png',
+        'https://169.254.169.254/latest/meta-data',
+        'https://10.0.0.5/internal.png',
+        'https://[::ffff:169.254.169.254]/img.png',
+        'http://evil.example.com/img.png',
+        'file:///etc/passwd',
+        'https://user:pass@example.com/img.png'
+      ]) {
+        assert.throws(
+          () => gateway.buildVisionImagePart({ url: badUrl }),
+          /SSRF|không hợp lệ|credentials|loopback|nội bộ|HTTP không an toàn/i,
+          `buildVisionImagePart must reject SSRF URL: ${badUrl}`
+        );
+      }
+
+      // Explicit allowLocal opt-in allows loopback http(s) URL for local gateways/tests
+      const localAllowedPart = gateway.buildVisionImagePart('http://127.0.0.1:4000/img.png', { allowLocal: true });
+      assert.strictEqual(localAllowedPart.image_url.url, 'http://127.0.0.1:4000/img.png');
+
+      // 9c. buildVisionImagePart local path containment, escaping symlink, and max-bytes rejection
+      const safeVisionRoot = path.join(tmpDir, 'vision_safe');
+      fs.mkdirSync(safeVisionRoot, { recursive: true });
+      const validLocalImg = path.join(safeVisionRoot, 'ok.png');
+      fs.writeFileSync(validLocalImg, pngBuf1);
+
+      const okPart = gateway.buildVisionImagePart({ path: validLocalImg }, { allowedRoots: [safeVisionRoot], maxVisionImageBytes: 1024 * 1024 });
+      assert.ok(okPart.image_url.url.startsWith('data:image/png;base64,'));
+
+      // Path escape outside allowedRoots
+      const outsideImg = path.join(outsideDir, 'outside.png');
+      fs.writeFileSync(outsideImg, pngBuf1);
+      assert.throws(
+        () => gateway.buildVisionImagePart({ path: outsideImg }, { allowedRoots: [safeVisionRoot] }),
+        /ngoài thư mục được phép/i
+      );
+      assert.throws(
+        () => gateway.buildVisionImagePart({ path: '../outside.png' }, { baseDir: safeVisionRoot, allowedRoots: [safeVisionRoot] }),
+        /ngoài thư mục được phép/i
+      );
+
+      // Escaping symlink inside allowedRoots pointing to outsideImg
+      const visionSymlink = path.join(safeVisionRoot, 'link_escape.png');
+      fs.symlinkSync(outsideImg, visionSymlink);
+      assert.throws(
+        () => gateway.buildVisionImagePart({ path: visionSymlink }, { allowedRoots: [safeVisionRoot] }),
+        /symlink/i
+      );
+
+      // Oversized local image rejected via statSync BEFORE read
+      assert.throws(
+        () => gateway.buildVisionImagePart({ path: validLocalImg }, { allowedRoots: [safeVisionRoot], maxVisionImageBytes: 16 }),
+        /vượt quá giới hạn/i
+      );
+
+      // 9d. DNS-resolved IP SSRF validation rejects hostnames resolving to loopback/private/metadata IPs
+      for (const badIp of ['127.0.0.1', '::1', '169.254.169.254', '10.0.0.8', '192.168.1.50', 'fe80::1', 'fc00::1']) {
+        await assert.rejects(
+          () => gateway.validateResolvedGatewayUrl('https://rebind.attacker.example/v1', {
+            dnsLookupFn: async () => [{ address: badIp, family: badIp.includes(':') ? 6 : 4 }]
+          }),
+          /DNS-rebinding SSRF/i,
+          `Must reject DNS resolution to ${badIp}`
+        );
+      }
+
+      // Remote hostname resolving to public IP passes; network fetch is NEVER called when DNS check blocks
+      const publicOk = await gateway.validateResolvedGatewayUrl('https://gateway.public.example/v1', {
+        dnsLookupFn: async () => [{ address: '93.184.216.34', family: 4 }]
+      });
+      assert.strictEqual(publicOk, 'https://gateway.public.example/v1');
+
+      let ssrfFetchHits = 0;
+      await assert.rejects(
+        () => gateway.generateText({
+          prompt: 'Should be blocked by DNS SSRF before fetch',
+          gatewayUrl: 'https://rebind.attacker.example',
+          dnsLookupFn: async () => [{ address: '169.254.169.254', family: 4 }],
+          fetchFn: async () => {
+            ssrfFetchHits++;
+            throw new Error('fetchFn must not be called');
+          }
+        }),
+        /DNS-rebinding SSRF/i
+      );
+      assert.strictEqual(ssrfFetchHits, 0, 'DNS SSRF rejection must happen before fetch() is invoked');
+    } finally {
+      try { fs.rmSync(outsideDir, { recursive: true, force: true }); } catch {}
+    }
+    console.log('  [PASS] F-10 symlink-safe atomic writes, vision guards & DNS-rebinding SSRF verified.\n');
+
+    // =========================================================================
+    // Test 10: F-12 Streaming & Chunked File Hashing Parity
+    // =========================================================================
+    console.log('Test 10: F-12 streaming MD5 (hashFileMd5Stream / hashFileMd5ChunkedSync) parity with buffered MD5...');
+    const multiChunkFile = path.join(tmpDir, 'multi_chunk_payload.bin');
+    const bigBuf = crypto.randomBytes(210 * 1024 + 37); // > 3x 64 KiB chunks with unaligned tail
+    fs.writeFileSync(multiChunkFile, bigBuf);
+    const expectedMd5 = crypto.createHash('md5').update(bigBuf).digest('hex');
+    const streamedMd5 = await helpers.hashFileMd5Stream(multiChunkFile);
+    const chunkedSyncMd5 = helpers.hashFileMd5ChunkedSync(multiChunkFile);
+    assert.strictEqual(streamedMd5, expectedMd5, 'hashFileMd5Stream must match buffered MD5 exactly');
+    assert.strictEqual(chunkedSyncMd5, expectedMd5, 'hashFileMd5ChunkedSync must match buffered MD5 exactly');
+    assert.strictEqual(await lifecycle.hashFileMd5Stream(multiChunkFile), expectedMd5);
+    await assert.rejects(() => helpers.hashFileMd5Stream(path.join(tmpDir, 'does_not_exist.bin')));
+    console.log('  [PASS] F-12 streaming & chunked MD5 hashing verified.\n');
+
+    // =========================================================================
+    // Test 11: F-30 No Trailing postImageDelayMs & PR4 computeShotContentHash Readiness
+    // =========================================================================
+    console.log('Test 11: F-30 postImageDelayMs skipped after final shot & PR4 computeShotContentHash fields...');
+    let delayCalls = [];
+    let delayRenderSeq = 0;
+    providers.registerProvider({
+      id: 'mock-delayed',
+      name: 'Mock Delayed Image Provider',
+      postImageDelayMs: 3500,
+      capabilities: { image: true, video: false, video_ingredients: false, character_sheet: false, llm: false },
+      async generateImage({ outputPath }) {
+        delayRenderSeq++;
+        const buf = makeSolidPng((delayRenderSeq * 40) % 255, (delayRenderSeq * 70) % 255, 120);
+        fs.mkdirSync(path.dirname(outputPath), { recursive: true });
+        fs.writeFileSync(outputPath, buf);
+        return { path: outputPath, size: buf.length, provider: 'mock-delayed', model: 'm1' };
+      }
+    });
+    try {
+      const delayDir = path.join(tmpDir, 'delay_renders');
+      // 1-shot storyboard -> 0 post-image delays
+      delayCalls = [];
+      await providers.renderStoryboard({
+        project_name: 'delay_single',
+        shots: [{ id: 'shot_01', type: 'image', image_prompt: 'Single shot' }]
+      }, {
+        provider: 'mock-delayed',
+        model: 'm1',
+        rendersDir: delayDir,
+        sleepFn: async (ms) => { delayCalls.push(ms); }
+      });
+      assert.strictEqual(delayCalls.length, 0, 'Single-shot image render must NOT sleep postImageDelayMs after final shot');
+
+      // 2-shot storyboard -> exactly 1 delay (between shot 1 and shot 2, NOT after shot 2)
+      delayCalls = [];
+      await providers.renderStoryboard({
+        project_name: 'delay_pair',
+        shots: [
+          { id: 'shot_01', type: 'image', image_prompt: 'First shot' },
+          { id: 'shot_02', type: 'image', image_prompt: 'Second shot' }
+        ]
+      }, {
+        provider: 'mock-delayed',
+        model: 'm1',
+        rendersDir: delayDir,
+        sleepFn: async (ms) => { delayCalls.push(ms); }
+      });
+      assert.deepStrictEqual(delayCalls, [3500], 'Two-shot image render must sleep once between shots and skip trailing sleep');
+
+      // Re-rendering shot_01 when shot_02 is already cached -> 0 delays
+      delayCalls = [];
+      await providers.renderStoryboard({
+        project_name: 'delay_pair',
+        shots: [
+          { id: 'shot_01', type: 'image', image_prompt: 'First shot UPDATED' },
+          { id: 'shot_02', type: 'image', image_prompt: 'Second shot' }
+        ]
+      }, {
+        provider: 'mock-delayed',
+        model: 'm1',
+        rendersDir: delayDir,
+        sleepFn: async (ms) => { delayCalls.push(ms); }
+      });
+      assert.strictEqual(delayCalls.length, 0, 'Must skip postImageDelayMs when all remaining planned shots are cached');
+    } finally {
+      providers.unregisterProvider('mock-delayed');
+    }
+
+    // PR4 cache-hash readiness: backward-compatible when omitted, sensitive to each PR4 field + file contents
+    const pr4BaseShot = { id: 'shot_01', flow_prompt: 'Cinematic sunrise drone reveal' };
+    const baseHash = helpers.computeShotContentHash(pr4BaseShot, {
+      isShotImage: false,
+      resolution: '1080p',
+      provider: 'google-flow',
+      model: 'omni-1.2'
+    });
+    const baseHashExplicitFalse = helpers.computeShotContentHash(
+      { ...pr4BaseShot, strip_audio: false, first_frame: undefined, last_frame: undefined, extend_from: undefined, previous_interaction_id: undefined },
+      { isShotImage: false, resolution: '1080p', provider: 'google-flow', model: 'omni-1.2' }
+    );
+    assert.strictEqual(baseHash, baseHashExplicitFalse, 'Absent/false PR4 fields must remain 100% backward compatible');
+
+    const frame1Path = path.join(tmpDir, 'first_frame.png');
+    const frame2Path = path.join(tmpDir, 'last_frame.png');
+    const extClipPath = path.join(tmpDir, 'extend_src.mp4');
+    fs.writeFileSync(frame1Path, pngBuf1);
+    fs.writeFileSync(frame2Path, pngBuf2);
+    fs.writeFileSync(extClipPath, mp4Buf);
+
+    const hFirstFrame = helpers.computeShotContentHash({ ...pr4BaseShot, first_frame: frame1Path }, { isShotImage: false, resolution: '1080p', provider: 'google-flow', model: 'omni-1.2' });
+    const hLastFrame = helpers.computeShotContentHash({ ...pr4BaseShot, first_frame: frame1Path, last_frame: frame2Path }, { isShotImage: false, resolution: '1080p', provider: 'google-flow', model: 'omni-1.2' });
+    const hStripAudio = helpers.computeShotContentHash({ ...pr4BaseShot, strip_audio: true }, { isShotImage: false, resolution: '1080p', provider: 'google-flow', model: 'omni-1.2' });
+    const hExtendFrom = helpers.computeShotContentHash({ ...pr4BaseShot, extend_from: extClipPath }, { isShotImage: false, resolution: '1080p', provider: 'google-flow', model: 'omni-1.2' });
+    const hPrevInteraction = helpers.computeShotContentHash({ ...pr4BaseShot, previous_interaction_id: 'inter_abc_123' }, { isShotImage: false, resolution: '1080p', provider: 'google-flow', model: 'omni-1.2' });
+
+    assert.notStrictEqual(hFirstFrame, baseHash, 'first_frame must invalidate hash');
+    assert.notStrictEqual(hLastFrame, hFirstFrame, 'last_frame must invalidate hash');
+    assert.notStrictEqual(hStripAudio, baseHash, 'strip_audio: true must invalidate hash');
+    assert.notStrictEqual(hExtendFrom, baseHash, 'extend_from must invalidate hash');
+    assert.notStrictEqual(hPrevInteraction, baseHash, 'previous_interaction_id must invalidate hash');
+
+    // Modifying local first_frame file bytes on disk must invalidate hash
+    fs.writeFileSync(frame1Path, Buffer.concat([pngBuf1, Buffer.from('mutated')]));
+    const hFirstFrameMutated = helpers.computeShotContentHash({ ...pr4BaseShot, first_frame: frame1Path }, { isShotImage: false, resolution: '1080p', provider: 'google-flow', model: 'omni-1.2' });
+    assert.notStrictEqual(hFirstFrameMutated, hFirstFrame, 'Modifying local first_frame file must invalidate content hash');
+    console.log('  [PASS] F-30 postImageDelayMs & PR4 computeShotContentHash readiness verified.\n');
 
     console.log('=== ALL UNIFIED PROVIDER REGISTRY & FLOW MODELS TESTS PASSED ===');
   } finally {

@@ -1,6 +1,5 @@
 const fs = require('fs');
 const path = require('path');
-const crypto = require('crypto');
 const config = require('./config');
 const lifecycle = require('./lifecycle');
 
@@ -938,7 +937,7 @@ async function compositeSilentCinema({
       if (!probe.valid) {
         throw new Error(`Clip thứ ${i + 1} (${path.basename(vf)}) không hợp lệ qua ffprobe: ${probe.reason}`);
       }
-      const vHash = crypto.createHash('md5').update(fs.readFileSync(vf)).digest('hex');
+      const vHash = await lifecycle.hashFileMd5Stream(vf);
       if (seenVideoHashes.has(vHash)) {
         const prevIdx = seenVideoHashes.get(vHash);
         throw new Error(`PHÁT HIỆN LỖI LẶP VIDEO (Video Doubling): Phân cảnh ${i + 1} (${path.basename(vf)}) trùng md5 100% với Phân cảnh ${prevIdx + 1}! MD5: ${vHash}.`);
@@ -1151,7 +1150,7 @@ async function compositeVideo({
     for (let i = 0; i < audioFiles.length; i++) {
       const aFile = audioFiles[i];
       if (aFile && fs.existsSync(aFile)) {
-        const hash = crypto.createHash('md5').update(fs.readFileSync(aFile)).digest('hex');
+        const hash = await lifecycle.hashFileMd5Stream(aFile);
         if (seenAudioHashes.has(hash)) {
           const prevIdx = seenAudioHashes.get(hash);
           throw new Error(`PHÁT HIỆN LỖI LẶP VOICE (Voice Doubling): Phân cảnh ${i + 1} (${path.basename(aFile)}) trùng md5 100% với Phân cảnh ${prevIdx + 1}! MD5: ${hash}. Dừng quy trình xuất master.`);
@@ -1165,7 +1164,7 @@ async function compositeVideo({
     for (let i = 0; i < videoFiles.length; i++) {
       const vFile = videoFiles[i];
       if (vFile && fs.existsSync(vFile)) {
-        const vHash = crypto.createHash('md5').update(fs.readFileSync(vFile)).digest('hex');
+        const vHash = await lifecycle.hashFileMd5Stream(vFile);
         if (seenVideoHashes.has(vHash)) {
           const prevIdx = seenVideoHashes.get(vHash);
           throw new Error(`PHÁT HIỆN LỖI LẶP VIDEO (Video Doubling): Phân cảnh ${i + 1} (${path.basename(vFile)}) trùng md5 100% với Phân cảnh ${prevIdx + 1}! MD5: ${vHash}. Dừng quy trình xuất master.`);
@@ -1623,8 +1622,7 @@ function assembleStaticCuts({
     if (!fs.existsSync(imgPath)) {
       throw new Error(`[!] Không tìm thấy ảnh cho shot ${i + 1}: ${imgPath}`);
     }
-    const buf = fs.readFileSync(imgPath);
-    const hash = crypto.createHash('md5').update(buf).digest('hex');
+    const hash = lifecycle.hashFileMd5ChunkedSync(imgPath);
     if (seenImageHashes.has(hash)) {
       const prevIdx = seenImageHashes.get(hash);
       throw new Error(`PHÁT HIỆN LỖI TRÙNG ẢNH (Image Doubling): Shot ${i + 1} (${path.basename(imgPath)}) trùng md5 100% với Shot ${prevIdx + 1}! MD5: ${hash}. Dừng quy trình xuất master.`);
