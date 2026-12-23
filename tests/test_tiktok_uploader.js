@@ -401,10 +401,117 @@ async function testUploadFlow() {
   console.log('  [PASS] Fail-closed confirmation, staging cleanup, schedule navigation, and locale verified.\n');
 }
 
+// 6. Post-Submit Modal Fail-Closed Policy / Copyright Protection (F-05)
+console.log('Test 6: Post-submit copyright/policy/community modals fail closed...');
+async function testPostSubmitModalFailClosed() {
+  // Unit classifier checks (EN + VI warnings, still-checking, unrecognized vs benign)
+  for (const [label, text, buttons] of [
+    ['EN copyright warning', 'Copyright infringement detected. Your audio may be muted.', ['Cancel', 'Post now']],
+    ['VI copyright warning', 'Cảnh báo bản quyền: âm thanh có thể bị tắt tiếng.', ['Hủy', 'Vẫn đăng']],
+    ['EN community guidelines', 'This video may violate our Community Guidelines.', ['Edit', 'Continue']],
+    ['VI policy violation', 'Video có dấu hiệu vi phạm tiêu chuẩn cộng đồng và chính sách.', ['Quay lại', 'Tiếp tục']],
+    ['EN still checking', 'We are still checking your video for restrictions. Continue to post?', ['Cancel', 'Post now']],
+    ['VI still checking', 'Hệ thống đang kiểm tra video của bạn. Vẫn đăng?', ['Hủy', 'Vẫn đăng']],
+    ['Unrecognized modal', 'Unexpected confirmation popup without known text', ['Cancel', 'Post now']]
+  ]) {
+    const decision = tiktokUploader.classifyPostSubmitModal(text, buttons);
+    assert.strictEqual(decision.action, 'fail_closed', `${label} MUST fail closed`);
+  }
+
+  // Benign non-violation prompts
+  const notNowDecision = tiktokUploader.classifyPostSubmitModal('Enable desktop notifications for upload status?', ['Not now', 'Turn on']);
+  assert.strictEqual(notNowDecision.action, 'dismiss_non_blocking');
+  assert.strictEqual(notNowDecision.buttonLabel, 'Not now');
+
+  const benignConfirm = tiktokUploader.classifyPostSubmitModal('Continue to post? Your video is ready to post.', ['Cancel', 'Post now']);
+  assert.strictEqual(benignConfirm.action, 'confirm_benign');
+  assert.strictEqual(benignConfirm.buttonLabel, 'Post now');
+
+  // End-to-end through uploadSingleShortToTikTok: copyright modal triggers diagnostic screenshot,
+  // NEVER clicks Post now / Continue, cleans up staged files, and closes CDP.
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vg-tt-modal-'));
+  const downloads = path.join(root, 'Downloads');
+  const source = path.join(root, 'short.mp4');
+  fs.mkdirSync(downloads);
+  fs.writeFileSync(source, 'tiktok-modal-bytes');
+
+  let clickedModalButtons = [];
+  let diagnosticScreenshots = 0;
+  let closedCount = 0;
+  let stagedRef = null;
+
+  const modalCdp = {
+    enableDialogHandling: async () => {},
+    dismissModals: async () => [],
+    captureDiagnosticScreenshot: async () => { diagnosticScreenshots++; return '/tmp/tt_diag.png'; },
+    captureScreenshot: async () => { diagnosticScreenshots++; },
+    clickMouse: async () => {},
+    close: () => { closedCount++; },
+    send: async (method) => {
+      if (method === 'DOM.getDocument') return { root: { nodeId: 1 } };
+      if (method === 'DOM.querySelector') return { nodeId: 11 };
+      return {};
+    },
+    evaluate: async (expr) => {
+      if (expr === 'document.body.innerText.slice(0, 400)') return 'TikTok Studio Upload';
+      if (expr.includes('local-draft-card')) return false;
+      if (expr.includes("text.includes('Uploaded')")) return true;
+      if (expr.includes('4000')) return '20/4000';
+      if (expr.includes('return { text, buttons }')) {
+        return {
+          text: 'Cảnh báo bản quyền: âm thanh trong video này có thể bị tắt tiếng.',
+          buttons: ['Hủy', 'Vẫn đăng']
+        };
+      }
+      if (expr.includes('((targetLabel) =>')) {
+        clickedModalButtons.push(expr);
+        return true;
+      }
+      return null;
+    }
+  };
+
+  try {
+    await assert.rejects(
+      () => tiktokUploader.uploadSingleShortToTikTok(
+        { videoPath: source, caption: 'Copyright modal test' },
+        {
+          getClient: async () => modalCdp,
+          sleep: noSleep,
+          jev: { classify: () => ({ choice: 'logged_in' }) },
+          stageUpload: (file) => {
+            stagedRef = config.stageUploadFile(file, {
+              platform: 'linux',
+              isWsl: true,
+              downloadsDir: downloads,
+              resolveStaging: (abs, dir) => ({
+                copyTo: path.join(dir, path.basename(abs)),
+                winPath: `T:\\staged\\${path.basename(dir)}\\${path.basename(abs)}`
+              })
+            });
+            return stagedRef;
+          },
+          removeStaged: config.removeStagedUpload
+        }
+      ),
+      /fail-closed on copyright_or_policy_modal/i
+    );
+    assert.strictEqual(clickedModalButtons.length, 0, 'Must NEVER click Post now / Vẫn đăng / Continue on a copyright modal');
+    assert.strictEqual(diagnosticScreenshots, 1, 'Must capture diagnostic screenshot when aborting on copyright modal');
+    assert.strictEqual(closedCount, 1, 'Must close CDP client in finally');
+    assert.strictEqual(fs.existsSync(stagedRef.stagedPath), false, 'Must clean up staged file in finally');
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+
+  console.log('  [PASS] TikTok copyright/policy/community modal fail-closed behavior verified.\n');
+}
+
 (async () => {
   await testOptionsValidation();
   await testCalendarNavigation();
   await testUploadFlow();
+  await testPostSubmitModalFailClosed();
   console.log('=== ALL TIKTOK UPLOADER TESTS PASSED SUCCESSFULLY ===');
   process.exit(0);
 })().catch(err => {

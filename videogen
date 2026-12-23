@@ -244,10 +244,13 @@ Commands:
       Generate 16:9 or 9:16 thumbnails via the Unified Provider Registry and
       scale outputs to 1080p.
 
-  ./videogen archive <storyboard.json>
-      Archive raw materials (clips, audio, subtitles, storyboard backup) and
-      final master video to configured DEST_ORIGINAL / DEST_FINAL storage and
-      clean temporary workspace directories.
+  ./videogen archive <storyboard.json> [--clean-all]
+      Archive the target episode's raw materials (clips, images, audio, subtitles,
+      storyboard backup) and final master video to configured DEST_ORIGINAL /
+      DEST_FINAL storage, then clean only that episode's ephemeral files (preserving
+      sibling episodes, renders/.locks/, and output/ready_to_publish/). Pass
+      --clean-all to opt into legacy workspace-wide cleanup (still preserves
+      .gitkeep and renders/.locks/).
 
   ./videogen upload <storyboard.json | status> [--channel <id_or_alias>] [--schedule "DD/MM/YYYY HH:mm"] [--stage-only]
       Upload or schedule the master video on YouTube Studio via CDP (defaults to
@@ -934,21 +937,22 @@ async function main() {
       }
 
       case 'archive': {
-        const parsed = parseAndValidateFlags('archive', args.slice(1));
+        const parsed = parseAndValidateFlags('archive', args.slice(1), {
+          boolFlags: ['--clean-all']
+        });
         const sbArg = parsed.positional[0];
         if (!sbArg) {
-          console.error('[!] Please provide a storyboard path: ./videogen archive <storyboard.json>');
+          console.error('[!] Please provide a storyboard path: ./videogen archive <storyboard.json> [--clean-all]');
           process.exit(1);
         }
         const { path: sbPath, data: sb } = loadStoryboard(sbArg);
         const latestMaster = findMasterVideoForStoryboard(sb, sbArg);
 
         await archive.archiveProject({
+          storyboard: sb,
           storyboardPath: sbPath,
           masterVideoPath: latestMaster,
-          videoClipsDir: config.RENDERS_DIR,
-          audioDir: config.AUDIO_DIR,
-          assSubtitlePath: path.join(config.RENDERS_DIR, 'subtitles.ass')
+          cleanAll: parsed.flags.has('--clean-all')
         });
         break;
       }

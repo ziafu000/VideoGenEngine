@@ -2,14 +2,84 @@ const fs = require('fs');
 const path = require('path');
 const config = require('./config');
 
-function cleanDirectory(dirPath) {
+const PROTECTED_WORKSPACE_ENTRIES = new Set(['.gitkeep', '.locks']);
+const RENDER_ARCHIVE_EXTENSIONS = new Set(['.mp4', '.png', '.jpg', '.jpeg', '.webp', '.hash']);
+const AUDIO_ARCHIVE_EXTENSIONS = new Set(['.mp3', '.wav', '.hash']);
+const AUDIO_ARCHIVE_EXTRA_FILES = new Set(['clause_timings.json']);
+const SUBTITLE_FILENAMES = ['subtitles.ass', 'subtitles.srt'];
+
+function isSafeContainedFile(rootDir, filePath) {
+  if (!rootDir || !filePath) return false;
+  const resolvedRoot = path.resolve(rootDir);
+  const resolvedFile = path.resolve(filePath);
+  if (resolvedFile === resolvedRoot) return false;
+  if (!config.isPathContained(resolvedRoot, resolvedFile)) return false;
+  try {
+    const lst = fs.lstatSync(resolvedFile);
+    if (lst.isSymbolicLink()) {
+      const realRoot = fs.realpathSync(resolvedRoot);
+      const realTarget = fs.realpathSync(resolvedFile);
+      if (!config.isPathContained(realRoot, realTarget)) return false;
+    }
+  } catch {
+    return false;
+  }
+  return true;
+}
+
+function copyAndVerifyFile(srcPath, destPath, allowedSrcRoot, allowedDestRoot) {
+  const resolvedSrc = path.resolve(srcPath);
+  const resolvedDest = path.resolve(destPath);
+  if (allowedSrcRoot && !isSafeContainedFile(allowedSrcRoot, resolvedSrc)) {
+    throw new Error(`Unsafe archive source path outside allowed directory: ${resolvedSrc}`);
+  }
+  if (allowedDestRoot && !config.isPathContained(path.resolve(allowedDestRoot), resolvedDest)) {
+    throw new Error(`Unsafe archive destination path outside allowed directory: ${resolvedDest}`);
+  }
+
+  const srcStat = fs.statSync(resolvedSrc);
+  if (!srcStat.isFile()) {
+    throw new Error(`Archive source is not a regular file: ${resolvedSrc}`);
+  }
+
+  fs.mkdirSync(path.dirname(resolvedDest), { recursive: true });
+  fs.copyFileSync(resolvedSrc, resolvedDest);
+
+  if (!fs.existsSync(resolvedDest)) {
+    throw new Error(`Archive verification failed (missing destination): ${resolvedDest}`);
+  }
+  const destStat = fs.statSync(resolvedDest);
+  if (!destStat.isFile() || destStat.size !== srcStat.size) {
+    throw new Error(
+      `Archive verification failed (size mismatch for ${path.basename(resolvedSrc)}: expected ${srcStat.size}, got ${destStat.size})`
+    );
+  }
+  return { src: resolvedSrc, dest: resolvedDest, size: destStat.size };
+}
+
+function cleanDirectory(dirPath, options = {}) {
   if (!dirPath || !fs.existsSync(dirPath)) return;
-  const items = fs.readdirSync(dirPath);
+  const resolvedDir = path.resolve(dirPath);
+  const preserve = new Set(PROTECTED_WORKSPACE_ENTRIES);
+  if (options && Array.isArray(options.preserveNames)) {
+    for (const name of options.preserveNames) {
+      if (name) preserve.add(String(name));
+    }
+  }
+
+  const items = fs.readdirSync(resolvedDir);
   for (const it of items) {
-    if (it === '.gitkeep') continue;
-    const p = path.join(dirPath, it);
+    if (preserve.has(it)) continue;
+    const p = path.resolve(resolvedDir, it);
+    if (!config.isPathContained(resolvedDir, p) || p === resolvedDir) {
+      console.warn(`[!] Skipping unsafe cleanup path outside ${resolvedDir}: ${p}`);
+      continue;
+    }
     try {
-      if (fs.statSync(p).isDirectory()) {
+      const lst = fs.lstatSync(p);
+      if (lst.isSymbolicLink()) {
+        fs.unlinkSync(p);
+      } else if (lst.isDirectory()) {
         fs.rmSync(p, { recursive: true, force: true });
       } else {
         fs.unlinkSync(p);
@@ -20,92 +90,360 @@ function cleanDirectory(dirPath) {
   }
 }
 
+function resolveEpisodeScope({
+  storyboard = null,
+  storyboardPath = null,
+  episodeName: explicitEpisodeName = null,
+  rendersRoot = config.RENDERS_DIR,
+  audioRoot = config.AUDIO_DIR
+} = {}) {
+  const sb = storyboard && typeof storyboard === 'object' ? storyboard : null;
+  const baseName = storyboardPath ? path.basename(storyboardPath, '.json') : '';
+  const safeBaseName = baseName ? config.sanitizeIdentifier(baseName, '') : '';
+  const rawEpisodeName =
+    explicitEpisodeName ||
+    (sb && sb.series_id) ||
+    (sb && sb.project && sb.project.id ? sb.project.id : '') ||
+    (sb && sb.project_name) ||
+    baseName ||
+    '';
+  const episodeName = rawEpisodeName ? config.sanitizeIdentifier(String(rawEpisodeName), '') : '';
+
+  const resolvedRendersRoot = path.resolve(rendersRoot);
+  const resolvedAudioRoot = path.resolve(audioRoot);
+
+  let epRenderDir = null;
+  if (episodeName && !PROTECTED_WORKSPACE_ENTRIES.has(episodeName)) {
+    const candidate = path.resolve(resolvedRendersRoot, episodeName);
+    if (config.isPathContained(resolvedRendersRoot, candidate) && candidate !== resolvedRendersRoot) {
+      epRenderDir = candidate;
+    }
+  }
+
+  let epAudioDir = null;
+  if (episodeName && !PROTECTED_WORKSPACE_ENTRIES.has(episodeName)) {
+    const primaryAudio = path.resolve(resolvedAudioRoot, episodeName);
+    if (config.isPathContained(resolvedAudioRoot, primaryAudio) && primaryAudio !== resolvedAudioRoot) {
+      epAudioDir = primaryAudio;
+    }
+  }
+  if ((!epAudioDir || !fs.existsSync(epAudioDir)) && safeBaseName && !PROTECTED_WORKSPACE_ENTRIES.has(safeBaseName)) {
+    const fallbackAudio = path.resolve(resolvedAudioRoot, safeBaseName);
+    if (config.isPathContained(resolvedAudioRoot, fallbackAudio) && fallbackAudio !== resolvedAudioRoot && fs.existsSync(fallbackAudio)) {
+      epAudioDir = fallbackAudio;
+    }
+  }
+
+  const shotIds = new Set();
+  if (sb && Array.isArray(sb.shots)) {
+    for (let i = 0; i < sb.shots.length; i++) {
+      const rawId = (sb.shots[i] && sb.shots[i].id) || `shot_${String(i + 1).padStart(2, '0')}`;
+      const safeId = config.sanitizeIdentifier(String(rawId), '');
+      if (safeId) shotIds.add(safeId);
+    }
+  }
+
+  return {
+    episodeName,
+    safeBaseName,
+    epRenderDir,
+    epAudioDir,
+    shotIds
+  };
+}
+
+function matchesLegacyRenderFile(fileName, shotIds) {
+  const ext = path.extname(fileName).toLowerCase();
+  if (!RENDER_ARCHIVE_EXTENSIONS.has(ext)) return false;
+  if (!shotIds || shotIds.size === 0) return true;
+  const stem = fileName.startsWith('.') && ext === '.hash'
+    ? fileName.slice(1, -ext.length)
+    : fileName.slice(0, -ext.length);
+  return shotIds.has(stem);
+}
+
+function matchesLegacyAudioFile(fileName, shotIds) {
+  const ext = path.extname(fileName).toLowerCase();
+  if (!AUDIO_ARCHIVE_EXTENSIONS.has(ext) && !AUDIO_ARCHIVE_EXTRA_FILES.has(fileName)) return false;
+  if (!shotIds || shotIds.size === 0) return true;
+  if (AUDIO_ARCHIVE_EXTRA_FILES.has(fileName)) return true;
+  const rawStem = fileName.startsWith('.') && ext === '.hash'
+    ? fileName.slice(1, -ext.length)
+    : fileName.slice(0, -ext.length);
+  const normalizedStem = rawStem.startsWith('voice_') ? rawStem.slice('voice_'.length) : rawStem;
+  return shotIds.has(rawStem) || shotIds.has(normalizedStem);
+}
+
 async function archiveProject({
   storyboardPath,
-  masterVideoPath,
-  videoClipsDir,
-  audioDir,
-  assSubtitlePath
-}) {
+  storyboard = null,
+  episodeName: explicitEpisodeName = null,
+  masterVideoPath = null,
+  videoClipsDir = null,
+  audioDir = null,
+  assSubtitlePath = null,
+  cleanAll = false,
+  rendersRoot = config.RENDERS_DIR,
+  audioRoot = config.AUDIO_DIR,
+  outputRoot = config.OUTPUT_DIR,
+  destOriginal = config.DEST_ORIGINAL,
+  destFinal = config.DEST_FINAL
+} = {}) {
   console.log(`\n============================================================`);
   console.log(`        VIDEOGEN: ARCHIVE MATERIALS & WORKSPACE CLEANUP     `);
   console.log(`============================================================`);
 
-  if (!config.DEST_ORIGINAL || !config.DEST_FINAL || !fs.existsSync(config.DEST_ORIGINAL) || !fs.existsSync(config.DEST_FINAL)) {
+  if (!destOriginal || !destFinal || !fs.existsSync(destOriginal) || !fs.existsSync(destFinal)) {
     console.warn('[!] Warning: Configured archive directories (DEST_ORIGINAL / DEST_FINAL) do not exist. Skipping archive.');
     return false;
   }
 
-  let title = 'video_project';
-  if (storyboardPath && fs.existsSync(storyboardPath)) {
+  let sb = storyboard && typeof storyboard === 'object' ? storyboard : null;
+  if (!sb && storyboardPath && fs.existsSync(storyboardPath)) {
     try {
-      const sb = JSON.parse(fs.readFileSync(storyboardPath, 'utf8'));
-      title = (sb.project && sb.project.title) || (sb.series && sb.series + ' - ' + sb.episode_title) || sb.title || sb.project_name || 'video_project';
+      sb = JSON.parse(fs.readFileSync(storyboardPath, 'utf8'));
     } catch {}
   }
 
-  const safeName = config.sanitizeIdentifier(String(title).replace(/\s+/g, '_'), 'video_project');
-  const timestamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 15);
+  const title =
+    (sb && sb.project && sb.project.title) ||
+    (sb && sb.series && `${sb.series} - ${sb.episode_title || ''}`.trim()) ||
+    (sb && sb.title) ||
+    (sb && sb.project_name) ||
+    (sb && sb.series_id) ||
+    (storyboardPath ? path.basename(storyboardPath, '.json') : null) ||
+    'video_project';
 
-  const archiveMatDir = path.resolve(config.DEST_ORIGINAL, `${safeName}_materials_${timestamp}`);
-  if (!config.isPathContained(config.DEST_ORIGINAL, archiveMatDir)) {
+  const safeName = config.sanitizeIdentifier(String(title).replace(/\s+/g, '_'), 'video_project');
+  const timestamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
+
+  const resolvedDestOriginal = path.resolve(destOriginal);
+  const resolvedDestFinal = path.resolve(destFinal);
+  const resolvedRendersRoot = path.resolve(rendersRoot);
+  const resolvedAudioRoot = path.resolve(audioRoot);
+  const resolvedOutputRoot = path.resolve(outputRoot);
+
+  const archiveMatDir = path.resolve(resolvedDestOriginal, `${safeName}_materials_${timestamp}`);
+  if (!config.isPathContained(resolvedDestOriginal, archiveMatDir)) {
     throw new Error(`Unsafe archive destination path outside DEST_ORIGINAL: ${archiveMatDir}`);
   }
   fs.mkdirSync(archiveMatDir, { recursive: true });
 
+  const scope = resolveEpisodeScope({
+    storyboard: sb,
+    storyboardPath,
+    episodeName: explicitEpisodeName,
+    rendersRoot: resolvedRendersRoot,
+    audioRoot: resolvedAudioRoot
+  });
+
+  console.log(`[-] Target episode scope: ${scope.episodeName || '(legacy top-level)'}`);
   console.log(`[-] Raw materials archive directory: ${archiveMatDir}`);
 
-  // 1. Copy raw video clips
-  if (videoClipsDir && fs.existsSync(videoClipsDir)) {
-    const vFiles = fs.readdirSync(videoClipsDir).filter(f => f.endsWith('.mp4'));
-    for (const f of vFiles) {
-      fs.copyFileSync(path.join(videoClipsDir, f), path.join(archiveMatDir, f));
+  // Determine episode-scoped render source directory (prefer renders/<episode>/ over legacy top-level)
+  let renderSrcDir = null;
+  let renderScopeMode = 'none';
+  if (videoClipsDir && path.resolve(videoClipsDir) !== resolvedRendersRoot) {
+    const resolvedExplicit = path.resolve(videoClipsDir);
+    if (!config.isPathContained(resolvedRendersRoot, resolvedExplicit)) {
+      throw new Error(`Unsafe render source directory outside RENDERS_DIR: ${resolvedExplicit}`);
     }
-    console.log(`  [✓] Archived ${vFiles.length} raw video clip(s)`);
+    if (fs.existsSync(resolvedExplicit) && fs.statSync(resolvedExplicit).isDirectory()) {
+      renderSrcDir = resolvedExplicit;
+      renderScopeMode = 'episode_dir';
+    }
+  } else if (scope.epRenderDir && fs.existsSync(scope.epRenderDir) && fs.statSync(scope.epRenderDir).isDirectory()) {
+    renderSrcDir = scope.epRenderDir;
+    renderScopeMode = 'episode_dir';
+  } else if (fs.existsSync(resolvedRendersRoot) && fs.statSync(resolvedRendersRoot).isDirectory()) {
+    renderSrcDir = resolvedRendersRoot;
+    renderScopeMode = 'legacy_top_level';
   }
 
-  // 2. Copy audio files
-  if (audioDir && fs.existsSync(audioDir)) {
-    const destAudio = path.join(archiveMatDir, 'audio');
-    fs.mkdirSync(destAudio, { recursive: true });
-    const aFiles = fs.readdirSync(audioDir).filter(f => f.endsWith('.mp3') || f.endsWith('.wav'));
-    for (const f of aFiles) {
-      fs.copyFileSync(path.join(audioDir, f), path.join(destAudio, f));
+  // Determine episode-scoped audio source directory (prefer audio/<episode>/ over legacy top-level)
+  let audioSrcDir = null;
+  let audioScopeMode = 'none';
+  if (audioDir && path.resolve(audioDir) !== resolvedAudioRoot) {
+    const resolvedExplicit = path.resolve(audioDir);
+    if (!config.isPathContained(resolvedAudioRoot, resolvedExplicit)) {
+      throw new Error(`Unsafe audio source directory outside AUDIO_DIR: ${resolvedExplicit}`);
     }
-    console.log(`  [✓] Archived ${aFiles.length} audio file(s)`);
+    if (fs.existsSync(resolvedExplicit) && fs.statSync(resolvedExplicit).isDirectory()) {
+      audioSrcDir = resolvedExplicit;
+      audioScopeMode = 'episode_dir';
+    }
+  } else if (scope.epAudioDir && fs.existsSync(scope.epAudioDir) && fs.statSync(scope.epAudioDir).isDirectory()) {
+    audioSrcDir = scope.epAudioDir;
+    audioScopeMode = 'episode_dir';
+  } else if (fs.existsSync(resolvedAudioRoot) && fs.statSync(resolvedAudioRoot).isDirectory()) {
+    audioSrcDir = resolvedAudioRoot;
+    audioScopeMode = 'legacy_top_level';
   }
 
-  // 3. Copy ASS subtitle & Storyboard
+  const archivedLegacyRenderFiles = [];
+  const archivedLegacyAudioFiles = [];
+  const archivedSubtitles = new Set();
+
+  // 1. Copy episode render materials (.mp4, .png, .jpg, .jpeg, .webp, .hash)
+  if (renderSrcDir) {
+    const entries = fs.readdirSync(renderSrcDir);
+    let renderCount = 0;
+    for (const f of entries) {
+      if (PROTECTED_WORKSPACE_ENTRIES.has(f)) continue;
+      const fullSrc = path.resolve(renderSrcDir, f);
+      let st;
+      try {
+        st = fs.lstatSync(fullSrc);
+      } catch {
+        continue;
+      }
+      if (!st.isFile() && !st.isSymbolicLink()) continue;
+
+      const ext = path.extname(f).toLowerCase();
+      const isSubtitle = SUBTITLE_FILENAMES.includes(f);
+      if (isSubtitle) {
+        copyAndVerifyFile(fullSrc, path.resolve(archiveMatDir, f), renderSrcDir, archiveMatDir);
+        archivedSubtitles.add(f);
+        if (renderScopeMode === 'legacy_top_level') archivedLegacyRenderFiles.push(fullSrc);
+        continue;
+      }
+
+      if (renderScopeMode === 'episode_dir') {
+        if (!RENDER_ARCHIVE_EXTENSIONS.has(ext)) continue;
+      } else {
+        if (!matchesLegacyRenderFile(f, scope.shotIds)) continue;
+      }
+
+      copyAndVerifyFile(fullSrc, path.resolve(archiveMatDir, f), renderSrcDir, archiveMatDir);
+      renderCount++;
+      if (renderScopeMode === 'legacy_top_level') archivedLegacyRenderFiles.push(fullSrc);
+    }
+    console.log(`  [✓] Archived ${renderCount} render material file(s) from ${renderSrcDir}`);
+  }
+
+  // 2. Copy episode audio files (.mp3, .wav, .hash, clause_timings.json)
+  if (audioSrcDir) {
+    const destAudio = path.resolve(archiveMatDir, 'audio');
+    const entries = fs.readdirSync(audioSrcDir);
+    let audioCount = 0;
+    for (const f of entries) {
+      if (PROTECTED_WORKSPACE_ENTRIES.has(f)) continue;
+      const fullSrc = path.resolve(audioSrcDir, f);
+      let st;
+      try {
+        st = fs.lstatSync(fullSrc);
+      } catch {
+        continue;
+      }
+      if (!st.isFile() && !st.isSymbolicLink()) continue;
+
+      const ext = path.extname(f).toLowerCase();
+      if (audioScopeMode === 'episode_dir') {
+        if (!AUDIO_ARCHIVE_EXTENSIONS.has(ext) && !AUDIO_ARCHIVE_EXTRA_FILES.has(f)) continue;
+      } else {
+        if (!matchesLegacyAudioFile(f, scope.shotIds)) continue;
+      }
+
+      copyAndVerifyFile(fullSrc, path.resolve(destAudio, f), audioSrcDir, archiveMatDir);
+      audioCount++;
+      if (audioScopeMode === 'legacy_top_level') archivedLegacyAudioFiles.push(fullSrc);
+    }
+    console.log(`  [✓] Archived ${audioCount} audio file(s) from ${audioSrcDir}`);
+  }
+
+  // 3. Copy explicit ASS subtitle (if not already copied from episode render dir) & Storyboard backup
   if (assSubtitlePath && fs.existsSync(assSubtitlePath)) {
-    fs.copyFileSync(assSubtitlePath, path.join(archiveMatDir, path.basename(assSubtitlePath)));
-    console.log(`  [✓] Archived ASS subtitle file`);
+    const baseSub = path.basename(assSubtitlePath);
+    if (!archivedSubtitles.has(baseSub)) {
+      const resolvedSub = path.resolve(assSubtitlePath);
+      if (!config.isPathContained(resolvedRendersRoot, resolvedSub)) {
+        throw new Error(`Unsafe subtitle source path outside RENDERS_DIR: ${resolvedSub}`);
+      }
+      copyAndVerifyFile(resolvedSub, path.resolve(archiveMatDir, baseSub), resolvedRendersRoot, archiveMatDir);
+      archivedSubtitles.add(baseSub);
+      console.log(`  [✓] Archived subtitle file (${baseSub})`);
+    }
+  } else if (archivedSubtitles.size > 0) {
+    console.log(`  [✓] Archived episode subtitle file(s): ${Array.from(archivedSubtitles).join(', ')}`);
   }
 
   if (storyboardPath && fs.existsSync(storyboardPath)) {
-    fs.copyFileSync(storyboardPath, path.join(archiveMatDir, 'storyboard_backup.json'));
+    const resolvedSb = path.resolve(storyboardPath);
+    copyAndVerifyFile(resolvedSb, path.resolve(archiveMatDir, 'storyboard_backup.json'), path.dirname(resolvedSb), archiveMatDir);
     console.log(`  [✓] Archived storyboard_backup.json`);
   }
 
-  // 4. Copy Master Final Video to DEST_FINAL
+  // 4. Copy & verify Master Final Video to DEST_FINAL
+  let masterArchived = false;
   if (masterVideoPath && fs.existsSync(masterVideoPath)) {
-    const destMasterTimestamped = path.resolve(config.DEST_FINAL, `${safeName}_${timestamp}.mp4`);
-    const destMasterPrimary = path.resolve(config.DEST_FINAL, `${safeName}.mp4`);
-    if (!config.isPathContained(config.DEST_FINAL, destMasterTimestamped) || !config.isPathContained(config.DEST_FINAL, destMasterPrimary)) {
+    const resolvedMaster = path.resolve(masterVideoPath);
+    const destMasterTimestamped = path.resolve(resolvedDestFinal, `${safeName}_${timestamp}.mp4`);
+    const destMasterPrimary = path.resolve(resolvedDestFinal, `${safeName}.mp4`);
+    if (!config.isPathContained(resolvedDestFinal, destMasterTimestamped) || !config.isPathContained(resolvedDestFinal, destMasterPrimary)) {
       throw new Error(`Unsafe master archive destination outside DEST_FINAL`);
     }
 
-    fs.copyFileSync(masterVideoPath, destMasterTimestamped);
-    fs.copyFileSync(masterVideoPath, destMasterPrimary);
+    copyAndVerifyFile(resolvedMaster, destMasterTimestamped, path.dirname(resolvedMaster), resolvedDestFinal);
+    copyAndVerifyFile(resolvedMaster, destMasterPrimary, path.dirname(resolvedMaster), resolvedDestFinal);
+    masterArchived = true;
 
     console.log(`[✓] Archived final master video to DEST_FINAL:`);
     console.log(`  -> ${destMasterPrimary}`);
   }
 
-  // 5. Clean up repo working directories (keep only .gitkeep)
-  console.log(`[-] Cleaning ephemeral workspace directories (renders/, audio/, output/)...`);
-  cleanDirectory(config.RENDERS_DIR);
-  cleanDirectory(config.AUDIO_DIR);
-  cleanDirectory(config.OUTPUT_DIR);
+  // 5. Cleanup (only reached after all copies succeeded & verified)
+  if (cleanAll) {
+    console.log(`[-] --clean-all enabled: cleaning workspace directories (preserving .gitkeep and .locks/)...`);
+    cleanDirectory(resolvedRendersRoot);
+    cleanDirectory(resolvedAudioRoot);
+    cleanDirectory(resolvedOutputRoot);
+  } else {
+    console.log(`[-] Cleaning archived episode ephemeral files (preserving sibling episodes, .locks/, and ready_to_publish/)...`);
+
+    if (renderScopeMode === 'episode_dir' && renderSrcDir) {
+      if (
+        config.isPathContained(resolvedRendersRoot, renderSrcDir) &&
+        renderSrcDir !== resolvedRendersRoot &&
+        !PROTECTED_WORKSPACE_ENTRIES.has(path.basename(renderSrcDir)) &&
+        !fs.lstatSync(renderSrcDir).isSymbolicLink()
+      ) {
+        fs.rmSync(renderSrcDir, { recursive: true, force: true });
+      }
+    } else if (renderScopeMode === 'legacy_top_level') {
+      for (const f of archivedLegacyRenderFiles) {
+        if (isSafeContainedFile(resolvedRendersRoot, f)) {
+          try { fs.unlinkSync(f); } catch {}
+        }
+      }
+    }
+
+    if (audioScopeMode === 'episode_dir' && audioSrcDir) {
+      if (
+        config.isPathContained(resolvedAudioRoot, audioSrcDir) &&
+        audioSrcDir !== resolvedAudioRoot &&
+        !PROTECTED_WORKSPACE_ENTRIES.has(path.basename(audioSrcDir)) &&
+        !fs.lstatSync(audioSrcDir).isSymbolicLink()
+      ) {
+        fs.rmSync(audioSrcDir, { recursive: true, force: true });
+      }
+    } else if (audioScopeMode === 'legacy_top_level') {
+      for (const f of archivedLegacyAudioFiles) {
+        if (isSafeContainedFile(resolvedAudioRoot, f)) {
+          try { fs.unlinkSync(f); } catch {}
+        }
+      }
+    }
+
+    if (masterArchived && masterVideoPath) {
+      const resolvedMaster = path.resolve(masterVideoPath);
+      const readyToPublishDir = path.resolve(resolvedOutputRoot, 'ready_to_publish');
+      const isInsideReadyToPublish =
+        resolvedMaster === readyToPublishDir || config.isPathContained(readyToPublishDir, resolvedMaster);
+      if (!isInsideReadyToPublish && isSafeContainedFile(resolvedOutputRoot, resolvedMaster)) {
+        try { fs.unlinkSync(resolvedMaster); } catch {}
+      }
+    }
+  }
 
   console.log(`✓ Archive and workspace cleanup complete.`);
   console.log(`============================================================\n`);
@@ -113,6 +451,8 @@ async function archiveProject({
 }
 
 module.exports = {
+  PROTECTED_WORKSPACE_ENTRIES,
+  resolveEpisodeScope,
   archiveProject,
   cleanDirectory
 };

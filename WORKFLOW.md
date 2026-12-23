@@ -352,6 +352,6 @@ DEST_FINAL=/path/to/archive/final
 ```
 Run:
 ```bash
-./videogen archive storyboards/<project>.json
+./videogen archive storyboards/<project>.json [--clean-all]
 ```
-Migrates raw clips, synthesized voiceovers, storyboard backups, and final master videos to external storage and cleans temporary local directories (`renders/`, `audio/`, `output/`).
+Migrates the target episode's raw clips/images, synthesized voiceovers, subtitles, storyboard backup, and final master video to external storage (`DEST_ORIGINAL`, `DEST_FINAL`), verifies copied files, and cleans only that episode's ephemeral files by default (preserving sibling episodes, `renders/.locks/`, and `output/ready_to_publish/`). Pass `--clean-all` to opt into legacy workspace-wide cleanup (still preserves `.gitkeep` and `renders/.locks/`).

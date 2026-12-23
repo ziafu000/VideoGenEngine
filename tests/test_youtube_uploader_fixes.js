@@ -400,6 +400,33 @@ async function testYoutubeWrapperVideoIdGate() {
   });
   assert.strictEqual(okRes.video_id, 'abc123XYZ');
 
+  // Must resolve cleanly even when noisy prior stdout contains `{`, prior JSON objects, unmatched quotes, or trailing logs (F-06)
+  const noisyPayloads = [
+    [
+      'prior JSON + brace',
+      '[-] Debug payload: {"step": "upload", "pct": 100}\n[!] Unbalanced brace { and quote " here\n' +
+        JSON.stringify({ success: true, video_id: 'noisyId01', video_url: 'https://youtu.be/noisyId01' }) + '\n'
+    ],
+    [
+      'multiline pretty JSON with prior brace and trailing text',
+      '[-] Log with { brace\n{\n  "success": true,\n  "video_id": "prettyId02",\n  "meta": { "note": "contains } brace" }\n}\n[✓] Done\n'
+    ],
+    [
+      'prior log + trailing non-result JSON object',
+      '[-] Boot { init\n' +
+        JSON.stringify({ success: true, video_id: 'priorRes03' }) +
+        '\n{"debug":"cleanup_complete"}\n'
+    ]
+  ];
+  for (const [label, payload] of noisyPayloads) {
+    const res = await youtube.uploadVideo(baseOpts, {
+      fork: makeFakeFork(payload, 0),
+      jev: fakeJev
+    });
+    assert.strictEqual(res.success, true, `must parse noisy stdout (${label})`);
+    assert.ok(res.video_id && res.video_id.length > 0, `must extract video_id (${label})`);
+  }
+
   // Must reject when success === true but video_id is missing, empty, whitespace, or null
   for (const [label, payload] of [
     ['missing video_id', JSON.stringify({ success: true, video_url: 'https://youtu.be/' })],

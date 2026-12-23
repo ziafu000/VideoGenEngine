@@ -4,6 +4,78 @@ const config = require('./config');
 const jev = require('./jev');
 const lifecycle = require('./lifecycle');
 
+/**
+ * Extract the uploader's trailing JSON result object from noisy stdout safely.
+ * Immune to earlier diagnostic log lines containing unmatched braces `{`, `}`, or quotes `"`.
+ */
+function extractUploaderJsonResult(stdoutData) {
+  if (typeof stdoutData !== 'string' || !stdoutData) return null;
+
+  // Fast path: check trimmed lines from the end for a single-line JSON object
+  const lines = stdoutData.split(/\r?\n/);
+  let fallbackCandidate = null;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const trimmed = lines[i].trim();
+    if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) continue;
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        if ('success' in parsed || 'video_id' in parsed) {
+          return parsed;
+        }
+        if (!fallbackCandidate) fallbackCandidate = parsed;
+      }
+    } catch {}
+  }
+
+  // General path: scan balanced JSON `{...}` spans starting from each `{` from end to start
+  const openIndices = [];
+  for (let i = 0; i < stdoutData.length; i++) {
+    if (stdoutData[i] === '{') openIndices.push(i);
+  }
+  for (let k = openIndices.length - 1; k >= 0; k--) {
+    const start = openIndices[k];
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    for (let pos = start; pos < stdoutData.length; pos++) {
+      const ch = stdoutData[pos];
+      if (inString) {
+        if (escaped) {
+          escaped = false;
+        } else if (ch === '\\') {
+          escaped = true;
+        } else if (ch === '"') {
+          inString = false;
+        }
+        continue;
+      }
+      if (ch === '"') {
+        inString = true;
+      } else if (ch === '{') {
+        depth++;
+      } else if (ch === '}') {
+        depth--;
+        if (depth === 0) {
+          const candidate = stdoutData.slice(start, pos + 1);
+          try {
+            const parsed = JSON.parse(candidate);
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+              if ('success' in parsed || 'video_id' in parsed) {
+                return parsed;
+              }
+              if (!fallbackCandidate) fallbackCandidate = parsed;
+            }
+          } catch {}
+          break;
+        }
+      }
+    }
+  }
+
+  return fallbackCandidate;
+}
+
 async function uploadVideo({
   videoPath,
   title,
@@ -63,13 +135,7 @@ async function uploadVideo({
 
     child.on('exit', (code) => {
       if (code === 0) {
-        let parsedResult = null;
-        try {
-          const jsonMatch = stdoutData.match(/\{[\s\S]*"success":\s*true[\s\S]*\}/);
-          if (jsonMatch) {
-            parsedResult = JSON.parse(jsonMatch[0]);
-          }
-        } catch {}
+        const parsedResult = extractUploaderJsonResult(stdoutData);
 
         if (parsedResult && parsedResult.success && typeof parsedResult.video_id === 'string' && parsedResult.video_id.trim()) {
           resolve(parsedResult);
@@ -125,6 +191,7 @@ async function getStatus(deps = {}) {
 }
 
 module.exports = {
+  extractUploaderJsonResult,
   uploadVideo,
   getStatus
 };
