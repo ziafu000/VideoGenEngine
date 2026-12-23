@@ -12,6 +12,7 @@ const config = require('../engine/config');
 const bridge = require('../engine/bridge');
 const doctor = require('../engine/doctor');
 const providers = require('../engine/providers');
+const helpers = require('../engine/providers/helpers');
 const catalog = require('../engine/providers/catalog');
 const gemini = require('../engine/providers/gemini');
 const { validateStoryboard } = require('../engine/storyboard_validator');
@@ -215,6 +216,11 @@ function assertNoDeprecatedTags(payload) {
     const interactions = new Map(); // interactionId -> { pollsLeft, finalResponse }
     const transientQueue = []; // array of { status, retryAfter?, body? }
     let forceBadUploadUrl = null;
+    let forceUploadFileNamePrefix = '';
+    let forceUploadUriOverride = null;
+    let stallNextJsonBody = false;
+    let stallNextDownloadBody = false;
+    let stallNextUploadStartErrorBody = false;
     let nextFileCounter = 1;
     let nextSessionCounter = 1;
     let nextInteractionCounter = 1;
@@ -262,6 +268,12 @@ function assertNoDeprecatedTags(payload) {
 
         // 1. Files API resumable start: POST /upload/v1beta/files
         if (req.method === 'POST' && parsedUrl.pathname === '/upload/v1beta/files') {
+          if (stallNextUploadStartErrorBody) {
+            stallNextUploadStartErrorBody = false;
+            res.writeHead(400, { 'Content-Type': 'application/json' });
+            res.write('{"error":{"message":"stalled');
+            return;
+          }
           if (forceBadUploadUrl) {
             const bad = forceBadUploadUrl;
             forceBadUploadUrl = null;
@@ -293,14 +305,16 @@ function assertNoDeprecatedTags(payload) {
             return;
           }
           const fileId = `f${nextFileCounter++}`;
-          const name = `files/${fileId}`;
+          const name = `${forceUploadFileNamePrefix}files/${fileId}`;
+          forceUploadFileNamePrefix = '';
           const host = `http://127.0.0.1:${mockServer.address().port}`;
-          const uri = `${host}/v1beta/${name}`;
+          const uri = forceUploadUriOverride || `${host}/v1beta/files/${fileId}`;
+          forceUploadUriOverride = null;
           // Simulate PROCESSING -> ACTIVE polling for videos (2 polls) and immediate ACTIVE for images
           const isVideo = sess.mimeType.startsWith('video/');
           const state = isVideo ? 'PROCESSING' : 'ACTIVE';
           uploadedFiles.set(fileId, {
-            name,
+            name: `files/${fileId}`,
             uri,
             mimeType: sess.mimeType,
             bytes: Buffer.from(rawBody),
@@ -312,13 +326,24 @@ function assertNoDeprecatedTags(payload) {
           return;
         }
 
-        // 3. Files API download: GET /v1beta/files/:fileId:download?alt=media
-        const dlMatch = parsedUrl.pathname.match(/^\/v1beta\/files\/([a-zA-Z0-9_-]+):download$/);
+        // 3. Files API download: GET /(v1|v1beta)/files/:fileId:download?alt=media
+        const dlMatch = parsedUrl.pathname.match(/^\/(?:v1beta|v1)\/files\/([a-zA-Z0-9_-]+):download$/);
         if (req.method === 'GET' && dlMatch) {
           const entry = uploadedFiles.get(dlMatch[1]);
           if (!entry) {
             res.writeHead(404, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ error: { message: 'File not found' } }));
+            return;
+          }
+          if (parsedUrl.searchParams.get('alt') !== 'media') {
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ name: entry.name, uri: entry.uri, mimeType: entry.mimeType }));
+            return;
+          }
+          if (stallNextDownloadBody) {
+            stallNextDownloadBody = false;
+            res.writeHead(200, { 'Content-Type': entry.mimeType });
+            res.write(entry.bytes.subarray(0, 64));
             return;
           }
           res.writeHead(200, {
@@ -329,8 +354,8 @@ function assertNoDeprecatedTags(payload) {
           return;
         }
 
-        // 4. Files API status poll & delete: GET/DELETE /v1beta/files/:fileId
-        const fileMatch = parsedUrl.pathname.match(/^\/v1beta\/files\/([a-zA-Z0-9_-]+)$/);
+        // 4. Files API status poll & delete: GET/DELETE /(v1|v1beta)/files/:fileId
+        const fileMatch = parsedUrl.pathname.match(/^\/(?:v1beta|v1)\/files\/([a-zA-Z0-9_-]+)$/);
         if (fileMatch) {
           const entry = uploadedFiles.get(fileMatch[1]);
           if (!entry) {
@@ -362,6 +387,12 @@ function assertNoDeprecatedTags(payload) {
 
         // 5. Interactions API create: POST /v1/interactions or /v1beta/interactions
         if (req.method === 'POST' && (parsedUrl.pathname === '/v1/interactions' || parsedUrl.pathname === '/v1beta/interactions')) {
+          if (stallNextJsonBody) {
+            stallNextJsonBody = false;
+            res.writeHead(200, { 'Content-Type': 'application/json' });
+            res.write('{"id":"stalled_inter","status":"completed"');
+            return;
+          }
           const body = rec.json || {};
           assertNoDeprecatedTags(body);
           const model = String(body.model || '');
@@ -387,12 +418,24 @@ function assertNoDeprecatedTags(payload) {
                 usage_metadata: { total_input_tokens: 120, total_output_tokens: 50 },
                 steps: [{ type: 'model_output', content: [{ type: 'text', text: 'no video generated' }] }]
               };
+            } else if (promptText.includes('SIMULATE_MALFORMED_VIDEO_URI')) {
+              finalResponse = {
+                id: interId,
+                status: 'completed',
+                usage_metadata: { total_input_tokens: 100, total_output_tokens: 512 },
+                steps: [{ type: 'model_output', content: [{ type: 'video', uri: 'http://[bad-uri', mime_type: 'video/mp4' }] }]
+              };
             } else {
               const outFileId = `outvid_${nextFileCounter++}`;
               const clipBuf = outVideoBufs[outClipCursor % outVideoBufs.length];
               outClipCursor++;
               const host = `http://127.0.0.1:${mockServer.address().port}`;
-              const outUri = `${host}/v1beta/files/${outFileId}`;
+              let outUri = `${host}/v1beta/files/${outFileId}`;
+              if (promptText.includes('SIMULATE_V1_FILE_URI')) {
+                outUri = `${host}/v1/files/${outFileId}`;
+              } else if (promptText.includes('SIMULATE_DOWNLOAD_NO_ALT_URI')) {
+                outUri = `${host}/v1beta/files/${outFileId}:download`;
+              }
               uploadedFiles.set(outFileId, {
                 name: `files/${outFileId}`,
                 uri: outUri,
@@ -1065,6 +1108,273 @@ function assertNoDeprecatedTags(payload) {
     assert.strictEqual(cachedRes.results[1].status, 'cached');
     const interactionsAfterCache = recordedRequests.filter(r => r.method === 'POST' && r.pathname === '/v1/interactions').length;
     assert.strictEqual(interactionsAfterCache, interactionsBeforeCache, 'Cached Gemini shots must not re-call Interactions API');
+
+    // Resuming a fully cached Gemini storyboard without GEMINI_API_KEY must skip cached shots cleanly
+    const cachedNoKeyRes = await providers.renderStoryboard(geminiSb, {
+      baseUrl: mockBaseUrl,
+      rendersDir: path.join(tmpDir, 'renders_headless'),
+      env: {}
+    });
+    assert.strictEqual(cachedNoKeyRes.failedCount, 0);
+    assert.strictEqual(cachedNoKeyRes.results[0].status, 'cached');
+    assert.strictEqual(cachedNoKeyRes.results[1].status, 'cached');
+
+    // Partially cached storyboard with an uncached shot and missing key must still fail fast upfront
+    const partialSb = {
+      ...geminiSb,
+      shots: [
+        geminiSb.shots[0],
+        { id: 'shot_03_uncached', duration_seconds: 6, prompt: 'Fresh uncached shot' }
+      ]
+    };
+    await assert.rejects(
+      () => providers.renderStoryboard(partialSb, {
+        baseUrl: mockBaseUrl,
+        rendersDir: path.join(tmpDir, 'renders_headless'),
+        env: {}
+      }),
+      (err) => err.code === 'PROVIDER_AUTH_ERROR' && err.fatal === true
+    );
+
+    // =========================================================================
+    // Test 11: v1 File URI Download, :download?alt=media, Malformed URI, v1/files Name & Credentials
+    // =========================================================================
+    console.log('Test 11: /v1/files download, :download missing ?alt=media, malformed URI, v1/files name & credential rejection...');
+    const v1UriOut = path.join(tmpDir, 'out_v1_uri.mp4');
+    await gemini.generateVideo({
+      ...commonOpts,
+      prompt: 'SIMULATE_V1_FILE_URI ocean horizon',
+      clipDuration: 6,
+      outputPath: v1UriOut
+    });
+    assert.ok(fs.existsSync(v1UriOut), 'Video output from /v1/files/<id> URI must download bytes, not metadata JSON');
+    const lastV1DlReq = [...recordedRequests].reverse().find(r => r.method === 'GET' && r.pathname.startsWith('/v1/files/') && r.pathname.endsWith(':download'));
+    assert.ok(lastV1DlReq && lastV1DlReq.search.includes('alt=media'), 'Download URL for /v1/files/<id> must append :download?alt=media');
+
+    const dlNoAltOut = path.join(tmpDir, 'out_dl_no_alt.mp4');
+    await gemini.generateVideo({
+      ...commonOpts,
+      prompt: 'SIMULATE_DOWNLOAD_NO_ALT_URI sunrise cliffs',
+      clipDuration: 6,
+      outputPath: dlNoAltOut
+    });
+    assert.ok(fs.existsSync(dlNoAltOut), 'Video output from :download URI missing ?alt=media must append alt=media');
+
+    await assert.rejects(
+      () => gemini.generateVideo({
+        ...commonOpts,
+        prompt: 'SIMULATE_MALFORMED_VIDEO_URI broken uri',
+        clipDuration: 6,
+        outputPath: path.join(tmpDir, 'bad_malformed_uri.mp4')
+      }),
+      (err) => err.code === 'PROVIDER_INVALID_RESPONSE' && err.provider === 'gemini'
+    );
+
+    forceUploadFileNamePrefix = 'v1/';
+    const v1Uploaded = await gemini.uploadGeminiFile(frameStart, commonOpts);
+    assert.ok(v1Uploaded.name.startsWith('files/'), `v1/files/<id> must normalize to files/<id>, got ${v1Uploaded.name}`);
+    assert.strictEqual(await gemini.deleteGeminiFile(`v1/${v1Uploaded.name}`, commonOpts), true);
+
+    forceUploadUriOverride = `http://user:pass@127.0.0.1:${mockServer.address().port}/v1beta/files/credleak`;
+    await assert.rejects(
+      () => gemini.uploadGeminiFile(frameStart, commonOpts),
+      (err) => err.code === 'PROVIDER_SSRF_BLOCKED' && err.fatal === true
+    );
+
+    await assert.rejects(
+      () => gemini.generateVideo({
+        ...commonOpts,
+        prompt: 'Credentialed URI firstFrame',
+        firstFrame: 'https://user:pass@generativelanguage.googleapis.com/v1beta/files/abc123',
+        outputPath: path.join(tmpDir, 'bad_cred_ff.mp4')
+      }),
+      (err) => err.code === 'PROVIDER_SSRF_BLOCKED' && err.fatal === true
+    );
+    await assert.rejects(
+      () => gemini.generateImage({
+        ...commonOpts,
+        prompt: 'Credentialed URI image',
+        images: [{ uri: 'https://user:pass@generativelanguage.googleapis.com/v1beta/files/abc123' }],
+        outputPath: path.join(tmpDir, 'bad_cred_img.png')
+      }),
+      (err) => err.code === 'PROVIDER_SSRF_BLOCKED' && err.fatal === true
+    );
+    console.log('  [PASS] v1/v1beta File URI download, normalization & credential rejection verified.\n');
+
+    // =========================================================================
+    // Test 12: generateText Multi-Turn Role Preservation & Array System Messages
+    // =========================================================================
+    console.log('Test 12: generateText multi-turn roles (user/model) & array-valued system messages...');
+    await gemini.generateText({
+      ...commonOpts,
+      messages: [
+        { role: 'system', content: [{ type: 'text', text: 'Rule A.' }, { type: 'text', text: 'Rule B.' }] },
+        { role: 'user', content: 'My name is Ada.' },
+        { role: 'assistant', content: 'Hello Ada!' },
+        { role: 'user', content: [{ type: 'text', text: 'Describe this frame' }, { type: 'image', path: frameStart }] }
+      ]
+    });
+    const multiTurnReq = [...recordedRequests].reverse().find(r => r.method === 'POST' && r.pathname === '/v1/interactions');
+    assert.strictEqual(multiTurnReq.json.system_instruction, 'Rule A.\nRule B.');
+    assert.ok(Array.isArray(multiTurnReq.json.input) && multiTurnReq.json.input.length === 3, 'Multi-turn messages must emit 3 turn objects');
+    assert.deepStrictEqual(multiTurnReq.json.input[0], { role: 'user', content: 'My name is Ada.' });
+    assert.deepStrictEqual(multiTurnReq.json.input[1], { role: 'model', content: 'Hello Ada!' });
+    assert.strictEqual(multiTurnReq.json.input[2].role, 'user');
+    assert.ok(Array.isArray(multiTurnReq.json.input[2].content) && multiTurnReq.json.input[2].content.length === 2);
+    assert.strictEqual(multiTurnReq.json.input[2].content[0].type, 'text');
+    assert.strictEqual(multiTurnReq.json.input[2].content[1].type, 'image');
+    console.log('  [PASS] Multi-turn role boundaries and array system content verified.\n');
+
+    // =========================================================================
+    // Test 13: Mid-Body Stream Deadline Timeout Guards
+    // =========================================================================
+    console.log('Test 13: Deadline AbortController aborts mid-body stalls in JSON, upload & download...');
+    stallNextJsonBody = true;
+    await assert.rejects(
+      () => gemini.generateText({ ...commonOpts, prompt: 'Stalled JSON body', timeoutMs: 120, maxRetries: 0 }),
+      (err) => err.code === 'PROVIDER_TIMEOUT' && err.provider === 'gemini'
+    );
+
+    stallNextUploadStartErrorBody = true;
+    await assert.rejects(
+      () => gemini.uploadGeminiFile(frameStart, { ...commonOpts, timeoutMs: 120, maxRetries: 0 }),
+      (err) => err.code === 'PROVIDER_TIMEOUT' && err.provider === 'gemini'
+    );
+
+    stallNextDownloadBody = true;
+    await assert.rejects(
+      () => gemini.generateVideo({
+        ...commonOpts,
+        prompt: 'Stalled media download body',
+        clipDuration: 6,
+        timeoutMs: 250,
+        maxRetries: 0,
+        outputPath: path.join(tmpDir, 'stalled_dl.mp4')
+      }),
+      (err) => err.code === 'PROVIDER_TIMEOUT' && err.provider === 'gemini'
+    );
+    console.log('  [PASS] Mid-body deadline aborts verified across JSON, upload start, and download streams.\n');
+
+    // =========================================================================
+    // Test 14: Shared-Boundary SSRF Classification for Local Media Inputs
+    // =========================================================================
+    console.log('Test 14: Untrusted URLs in extend_from, source_video, { path } & uploadGeminiFile fail closed as PROVIDER_SSRF_BLOCKED...');
+    await assert.rejects(
+      () => gemini.generateVideo({
+        ...commonOpts,
+        prompt: 'SSRF extend_from',
+        extendFrom: 'https://evil.example.com/clip.mp4',
+        clipDuration: 6,
+        outputPath: path.join(tmpDir, 'ssrf_ext.mp4')
+      }),
+      (err) => err.code === 'PROVIDER_SSRF_BLOCKED' && err.fatal === true
+    );
+    await assert.rejects(
+      () => gemini.generateVideo({
+        ...commonOpts,
+        prompt: 'SSRF source_video',
+        sourceVideo: 'http://169.254.169.254/latest/meta-data/',
+        clipDuration: 6,
+        outputPath: path.join(tmpDir, 'ssrf_src.mp4')
+      }),
+      (err) => err.code === 'PROVIDER_SSRF_BLOCKED' && err.fatal === true
+    );
+    await assert.rejects(
+      () => gemini.generateImage({
+        ...commonOpts,
+        prompt: 'SSRF object path',
+        images: [{ path: 'https://evil.example.com/secret.png' }],
+        outputPath: path.join(tmpDir, 'ssrf_obj_img.png')
+      }),
+      (err) => err.code === 'PROVIDER_SSRF_BLOCKED' && err.fatal === true
+    );
+    await assert.rejects(
+      () => gemini.uploadGeminiFile('https://evil.example.com/secret.png', commonOpts),
+      (err) => err.code === 'PROVIDER_SSRF_BLOCKED' && err.fatal === true
+    );
+    console.log('  [PASS] Shared-boundary SSRF fail-closed classification verified.\n');
+
+    // =========================================================================
+    // Test 15: computeShotContentHash Coverage for Gemini Image & Video Options
+    // =========================================================================
+    console.log('Test 15: computeShotContentHash invalidates on Gemini image/video options & stays backward-compatible...');
+    const baseImgShot = { id: 'img_01', image_prompt: 'Ceramic bowl on oak table' };
+    const hImgBase = helpers.computeShotContentHash(baseImgShot, {
+      isShotImage: true,
+      resolution: '1080p',
+      ratio: '16:9',
+      provider: 'gemini',
+      model: 'gemini-nano-banana-3'
+    });
+    const hImgNoRes = helpers.computeShotContentHash(baseImgShot, {
+      isShotImage: true,
+      ratio: '16:9',
+      provider: 'gemini',
+      model: 'gemini-nano-banana-3'
+    });
+    assert.strictEqual(hImgBase, hImgNoRes, 'Default 1080p resolution must not alter legacy image hashes');
+
+    const imgVariants = [
+      { ...baseImgShot, image_size: '2K' },
+      { ...baseImgShot, resolution: '4k' },
+      { ...baseImgShot, background: 'transparent' },
+      { ...baseImgShot, mime_type: 'image/png' },
+      { ...baseImgShot, thinking_level: 'high' },
+      { ...baseImgShot, image_config: { task: 'upscale' } },
+      { ...baseImgShot, task: 'svg_layering' },
+      { ...baseImgShot, images: [frameStart] },
+      { ...baseImgShot, images: [{ path: frameStart, annotations: [{ type: 'image_metadata', reference_type: 'mask' }] }] }
+    ];
+    for (const variant of imgVariants) {
+      const hVar = helpers.computeShotContentHash(variant, {
+        isShotImage: true,
+        resolution: variant.resolution || '1080p',
+        ratio: '16:9',
+        provider: 'gemini',
+        model: 'gemini-nano-banana-3'
+      });
+      assert.notStrictEqual(hVar, hImgBase, `Image hash must change for option set: ${JSON.stringify(variant)}`);
+    }
+
+    const baseVidShot = { id: 'vid_01', prompt: 'Tracking shot through bamboo grove' };
+    const hVidBase = helpers.computeShotContentHash(baseVidShot, {
+      isShotImage: false,
+      resolution: '720p',
+      ratio: '16:9',
+      clipDuration: 8,
+      provider: 'gemini',
+      model: 'gemini-omni-1.2-flash'
+    });
+    const hVidTask = helpers.computeShotContentHash({ ...baseVidShot, video_task: 'edit' }, {
+      isShotImage: false,
+      resolution: '720p',
+      ratio: '16:9',
+      clipDuration: 8,
+      provider: 'gemini',
+      model: 'gemini-omni-1.2-flash'
+    });
+    assert.notStrictEqual(hVidTask, hVidBase, 'Video hash must change when shot.video_task changes');
+
+    // End-to-end cache invalidation in renderStoryboard when Gemini image shot background changes
+    const imgCacheDir = path.join(tmpDir, 'renders_img_cache');
+    const imgSb1 = {
+      project_name: 'gemini_img_cache_test',
+      provider: 'gemini',
+      render_mode: 'image',
+      model: 'gemini-nano-banana-3',
+      shots: [{ id: 'shot_img_01', image_prompt: 'Minimalist glass vase', image_size: '2K' }]
+    };
+    const imgRun1 = await providers.renderStoryboard(imgSb1, { ...commonOpts, rendersDir: imgCacheDir, env: SAMPLE_GEMINI_ENV });
+    assert.strictEqual(imgRun1.results[0].status, 'rendered');
+    const imgRun2 = await providers.renderStoryboard(imgSb1, { ...commonOpts, rendersDir: imgCacheDir, env: SAMPLE_GEMINI_ENV });
+    assert.strictEqual(imgRun2.results[0].status, 'cached');
+    const imgSbChanged = {
+      ...imgSb1,
+      shots: [{ ...imgSb1.shots[0], background: 'transparent', mime_type: 'image/png' }]
+    };
+    const imgRun3 = await providers.renderStoryboard(imgSbChanged, { ...commonOpts, rendersDir: imgCacheDir, env: SAMPLE_GEMINI_ENV });
+    assert.strictEqual(imgRun3.results[0].status, 'rendered', 'Changing shot.background/mime_type must invalidate cached image');
+    console.log('  [PASS] Gemini image/video shot cache hash coverage & end-to-end invalidation verified.\n');
 
     // doctor.checkOptionalProviders & ./videogen providers list gemini cleanly and never print GEMINI_API_KEY
     const docHealthConfigured = await doctor.checkOptionalProviders({ silent: true, env: SAMPLE_GEMINI_ENV });

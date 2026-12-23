@@ -462,22 +462,6 @@ async function renderStoryboard(sb, options = {}) {
     const effectiveFlowMode = isShotImage ? null : (explicitFlowMode || (hasIngredients ? 'ingredients' : 'frames'));
     const shotDuration = isShotImage ? null : (Number(s.duration_sec || s.duration_seconds || s.duration || clipDuration) || clipDuration);
 
-    if (typeof provider.validateRequest === 'function') {
-      provider.validateRequest({
-        modality: target.modality,
-        model: target.model,
-        shot: s,
-        ingredients: resolvedIngredients,
-        ratio: effectiveRatio,
-        resolution: effectiveResolution,
-        clipDuration: shotDuration,
-        sbPath,
-        baseUrl: options.baseUrl,
-        apiKey: options.apiKey,
-        env
-      });
-    }
-
     const ext = isShotImage ? '.png' : '.mp4';
     const outFile = path.join(epRenderDir, `${shotId}${ext}`);
     const promptText = s.image_prompt || s.flow_prompt || s.prompt || '';
@@ -505,6 +489,9 @@ async function renderStoryboard(sb, options = {}) {
       isShotImage,
       resolvedIngredients,
       hasLocalMediaIngredients,
+      effectiveRatio,
+      effectiveResolution,
+      shotDuration,
       explicitFlowMode,
       outFile,
       hashFile,
@@ -544,6 +531,25 @@ async function renderStoryboard(sb, options = {}) {
 
     if (!item.cachedSkip) {
       filesScheduledForOverwrite.add(path.resolve(item.outFile));
+    }
+  }
+
+  for (const item of renderPlan) {
+    if (item.cachedSkip) continue;
+    if (typeof item.provider.validateRequest === 'function') {
+      item.provider.validateRequest({
+        modality: item.target.modality,
+        model: item.target.model,
+        shot: item.shot,
+        ingredients: item.resolvedIngredients,
+        ratio: item.effectiveRatio,
+        resolution: item.effectiveResolution,
+        clipDuration: item.shotDuration,
+        sbPath,
+        baseUrl: options.baseUrl,
+        apiKey: options.apiKey,
+        env
+      });
     }
   }
 

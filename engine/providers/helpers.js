@@ -263,6 +263,52 @@ function pickDefined(...values) {
   return undefined;
 }
 
+function stableStringify(val) {
+  if (val === null || typeof val !== 'object') {
+    return JSON.stringify(val);
+  }
+  if (Array.isArray(val)) {
+    return `[${val.map(v => (v === undefined ? 'null' : stableStringify(v))).join(',')}]`;
+  }
+  const keys = Object.keys(val).filter(k => val[k] !== undefined).sort();
+  return `{${keys.map(k => `${JSON.stringify(k)}:${stableStringify(val[k])}`).join(',')}}`;
+}
+
+function computeImageInputFingerprint(img, fpCtx) {
+  if (img === null || img === undefined) return '';
+  if (typeof img === 'string') {
+    const trimmed = img.trim();
+    if (!trimmed) return '';
+    if (/^data:/i.test(trimmed)) {
+      return `data:${crypto.createHash('md5').update(trimmed).digest('hex').slice(0, 12)}`;
+    }
+    return computeMediaRefFingerprint(trimmed, fpCtx);
+  }
+  if (typeof img === 'object') {
+    const segs = [];
+    const refFp = computeMediaRefFingerprint(img, fpCtx);
+    if (refFp) segs.push(refFp);
+    if (img.base64 !== undefined && img.base64 !== null) {
+      segs.push(`b64:${crypto.createHash('md5').update(String(img.base64)).digest('hex').slice(0, 12)}`);
+    }
+    const mime = img.mimeType || img.mime_type;
+    if (mime !== undefined && mime !== null && String(mime).trim() !== '') {
+      segs.push(`mime=${String(mime).trim().toLowerCase()}`);
+    }
+    if (Array.isArray(img.annotations) && img.annotations.length > 0) {
+      segs.push(`ann=${stableStringify(img.annotations)}`);
+    }
+    return segs.join(';');
+  }
+  return '';
+}
+
+function normalizeOptionalImageSize(rawSize) {
+  if (rawSize === null || rawSize === undefined) return null;
+  const upper = String(rawSize).trim().toUpperCase();
+  return ['1K', '2K', '4K', '8K'].includes(upper) ? upper : null;
+}
+
 /**
  * Pure helper: compute shot content hash including prompt, mode/resolution,
  * aspect ratio, clip duration & flow mode (for video), normalized provider & model,
@@ -279,7 +325,54 @@ function computeShotContentHash(shot = {}, options = {}) {
   const ingFp = computeIngredientFingerprint(options.ingredients || []);
   const parts = [promptText, modeKey, `provider=${providerKey}`, `model=${modelKey}`, `ratio=${ratioKey}`];
 
-  if (!options.isShotImage) {
+  const fpCtx = {
+    projectDir: options.projectDir || config.PROJECT_DIR,
+    sbDir: options.sbDir || null,
+    sbPath: options.sbPath || ''
+  };
+
+  if (options.isShotImage) {
+    const rawExplicitImageSize = pickDefined(options.imageSize, options.image_size, shot.image_size);
+    const resolvedImageSize = rawExplicitImageSize !== undefined && rawExplicitImageSize !== null && String(rawExplicitImageSize).trim() !== ''
+      ? String(rawExplicitImageSize).trim().toUpperCase()
+      : normalizeOptionalImageSize(pickDefined(shot.resolution, options.resolution));
+    if (resolvedImageSize) {
+      parts.push(`image_size=${resolvedImageSize}`);
+    }
+
+    const rawBg = pickDefined(options.background, shot.background);
+    if (rawBg !== null && rawBg !== undefined && String(rawBg).trim() !== '') {
+      parts.push(`background=${String(rawBg).trim().toLowerCase()}`);
+    }
+
+    const rawMime = pickDefined(options.mimeType, options.mime_type, shot.mime_type);
+    if (rawMime !== null && rawMime !== undefined && String(rawMime).trim() !== '') {
+      parts.push(`mime_type=${String(rawMime).trim().toLowerCase()}`);
+    }
+
+    const rawThinking = pickDefined(options.thinkingLevel, options.thinking_level, shot.thinking_level);
+    if (rawThinking !== null && rawThinking !== undefined && String(rawThinking).trim() !== '') {
+      parts.push(`thinking_level=${String(rawThinking).trim().toLowerCase()}`);
+    }
+
+    const rawImageConfig = pickDefined(options.imageConfig, options.image_config, shot.image_config);
+    const mergedImageConfig = (rawImageConfig && typeof rawImageConfig === 'object') ? { ...rawImageConfig } : {};
+    const rawImgTask = pickDefined(options.task, shot.task);
+    if (rawImgTask !== null && rawImgTask !== undefined && String(rawImgTask).trim() !== '' && !mergedImageConfig.task) {
+      mergedImageConfig.task = String(rawImgTask).trim();
+    }
+    if (Object.keys(mergedImageConfig).length > 0) {
+      parts.push(`image_config=${stableStringify(mergedImageConfig)}`);
+    }
+
+    const rawImages = Array.isArray(options.images)
+      ? options.images
+      : (Array.isArray(shot.images) ? shot.images : null);
+    if (rawImages && rawImages.length > 0) {
+      const imgsFp = rawImages.map(img => computeImageInputFingerprint(img, fpCtx)).filter(Boolean).join('|');
+      if (imgsFp) parts.push(`images=${imgsFp}`);
+    }
+  } else {
     const rawDuration = options.clipDuration !== undefined
       ? options.clipDuration
       : (shot.duration_sec ?? shot.duration_seconds ?? shot.duration ?? null);
@@ -293,15 +386,13 @@ function computeShotContentHash(shot = {}, options = {}) {
     if (rawFlowMode !== null && rawFlowMode !== undefined && String(rawFlowMode).trim() !== '') {
       parts.push(`flow_mode=${String(rawFlowMode).trim().toLowerCase()}`);
     }
+    const rawVideoTask = pickDefined(options.task, options.videoTask, options.video_task, shot.video_task);
+    if (rawVideoTask !== null && rawVideoTask !== undefined && String(rawVideoTask).trim() !== '') {
+      parts.push(`video_task=${String(rawVideoTask).trim().toLowerCase()}`);
+    }
   }
 
   if (ingFp) parts.push(ingFp);
-
-  const fpCtx = {
-    projectDir: options.projectDir || config.PROJECT_DIR,
-    sbDir: options.sbDir || null,
-    sbPath: options.sbPath || ''
-  };
 
   const rawFirstFrame = pickDefined(options.firstFrame, options.first_frame, shot.first_frame);
   const firstFrameFp = computeMediaRefFingerprint(rawFirstFrame, fpCtx);

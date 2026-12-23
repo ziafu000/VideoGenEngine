@@ -314,10 +314,11 @@ function isGeminiFileUri(value, baseUrl = DEFAULT_BASE_URL) {
   if (typeof value !== 'string') return false;
   const trimmed = value.trim();
   if (!trimmed) return false;
-  if (/^files\/[a-zA-Z0-9_-]+$/i.test(trimmed)) return true;
+  if (/^(?:(?:v1beta|v1)\/)?files\/[a-zA-Z0-9_-]+$/i.test(trimmed)) return true;
   try {
     const parsed = new URL(trimmed);
-    if (!/\/files\/[a-zA-Z0-9_-]+/i.test(parsed.pathname)) return false;
+    if (parsed.username || parsed.password) return false;
+    if (!/^\/(?:(?:v1beta|v1)\/)?files\/[a-zA-Z0-9_-]+(?::download)?$/i.test(parsed.pathname)) return false;
     const host = normalizeHost(parsed.hostname);
     if (parsed.protocol === 'https:' && host === 'generativelanguage.googleapis.com') {
       return true;
@@ -338,28 +339,42 @@ function isGeminiFileUri(value, baseUrl = DEFAULT_BASE_URL) {
 function normalizeGeminiFileUri(rawUri, baseUrl = DEFAULT_BASE_URL) {
   const trimmed = String(rawUri || '').trim();
   if (!trimmed) return null;
-  const bareMatch = trimmed.match(/^files\/([a-zA-Z0-9_-]+)$/i);
+  const bareMatch = trimmed.match(/^(?:(v1beta|v1)\/)?files\/([a-zA-Z0-9_-]+)$/i);
   if (bareMatch) {
-    return `${baseUrl}/v1beta/files/${bareMatch[1]}`;
+    const ver = (bareMatch[1] || 'v1beta').toLowerCase();
+    return `${baseUrl}/${ver}/files/${bareMatch[2]}`;
   }
+  let parsed;
   try {
-    const parsed = new URL(trimmed);
-    parsed.search = '';
-    parsed.hash = '';
-    return parsed.toString();
+    parsed = new URL(trimmed);
   } catch {
-    return trimmed;
+    throw helpers.createProviderError(`Invalid Gemini File URI: "${trimmed}"`, {
+      code: 'PROVIDER_INVALID_INPUT',
+      provider: 'gemini',
+      fatal: true,
+      retryable: false
+    });
   }
+  if (parsed.username || parsed.password) {
+    throw helpers.createProviderError('Gemini File URI must not contain embedded credentials.', {
+      code: 'PROVIDER_SSRF_BLOCKED',
+      provider: 'gemini',
+      fatal: true,
+      retryable: false
+    });
+  }
+  parsed.pathname = parsed.pathname.replace(/:download$/i, '');
+  parsed.search = '';
+  parsed.hash = '';
+  return parsed.toString();
 }
 
 function normalizeGeminiFileName(rawName) {
   const trimmed = String(rawName || '').trim().replace(/^\/+/, '');
   if (!trimmed) return null;
-  if (/^v1beta\/files\/[a-zA-Z0-9_-]+$/i.test(trimmed)) {
-    return trimmed.slice('v1beta/'.length);
-  }
-  if (/^files\/[a-zA-Z0-9_-]+$/i.test(trimmed)) {
-    return trimmed;
+  const filesMatch = trimmed.match(/^(?:(?:v1beta|v1)\/)?files\/([a-zA-Z0-9_-]+)(?::download)?$/i);
+  if (filesMatch) {
+    return `files/${filesMatch[1]}`;
   }
   if (/^[a-zA-Z0-9_-]+$/.test(trimmed)) {
     return `files/${trimmed}`;
@@ -389,6 +404,19 @@ function resolveSafeLocalMediaFile(rawPath, options = {}) {
   }
 
   const expectedKind = options.kind || null; // 'image' | 'video' | null
+  const isWinDrive = /^[a-zA-Z]:[\\/]/.test(trimmed);
+  if (!isWinDrive && /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)) {
+    throw helpers.createProviderError(
+      `Refusing untrusted remote ${expectedKind || 'media'} URL for Gemini input ("${trimmed.split('?')[0]}"). Provide a local file path or trusted Gemini File URI.`,
+      {
+        code: 'PROVIDER_SSRF_BLOCKED',
+        provider: 'gemini',
+        fatal: true,
+        retryable: false
+      }
+    );
+  }
+
   const maxBytes = (typeof options.maxBytes === 'number' && Number.isFinite(options.maxBytes) && options.maxBytes > 0)
     ? options.maxBytes
     : DEFAULT_MAX_MEDIA_BYTES;
@@ -593,6 +621,60 @@ async function fetchWithValidatedRedirects(initialUrl, {
   });
 }
 
+function createGeminiAbortError(message, { cause = undefined, apiKey = '' } = {}) {
+  const err = helpers.createProviderError(message, {
+    code: 'ABORT_ERR',
+    provider: 'gemini',
+    retryable: false,
+    fatal: false,
+    cause,
+    apiKey
+  });
+  err.name = 'AbortError';
+  return err;
+}
+
+function createDeadlineAbortContext(deadline, callerSignal, timeoutMsg, abortMsg, apiKey) {
+  const remainingMs = deadline - Date.now();
+  if (remainingMs <= 0) {
+    throw helpers.createProviderError(timeoutMsg, {
+      code: 'PROVIDER_TIMEOUT',
+      provider: 'gemini',
+      retryable: false,
+      fatal: false,
+      apiKey
+    });
+  }
+
+  const controller = new AbortController();
+  let timedOut = false;
+  let onCallerAbort = null;
+  if (callerSignal) {
+    if (callerSignal.aborted) {
+      throw createGeminiAbortError(abortMsg, { cause: callerSignal.reason, apiKey });
+    }
+    onCallerAbort = () => controller.abort(callerSignal.reason);
+    callerSignal.addEventListener('abort', onCallerAbort, { once: true });
+  }
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, Math.max(1, remainingMs));
+
+  return {
+    signal: controller.signal,
+    isTimedOut() {
+      return timedOut;
+    },
+    cleanup() {
+      clearTimeout(timer);
+      if (callerSignal && onCallerAbort) {
+        callerSignal.removeEventListener('abort', onCallerAbort);
+      }
+    }
+  };
+}
+
 async function geminiJsonRequest(url, {
   method = 'GET',
   headers = {},
@@ -604,6 +686,15 @@ async function geminiJsonRequest(url, {
   options = {}
 } = {}) {
   const effectiveDeadline = Number.isFinite(deadline) ? deadline : (Date.now() + cfg.timeoutMs);
+  const timeoutMsg = `Gemini request timeout after ${cfg.timeoutMs}ms`;
+  const deadlineCtx = createDeadlineAbortContext(
+    effectiveDeadline,
+    options.signal,
+    timeoutMsg,
+    'Gemini request aborted by caller',
+    cfg.apiKey
+  );
+
   let requestBody;
   if (body !== undefined) {
     if (typeof body === 'string' || Buffer.isBuffer(body) || body instanceof Uint8Array) {
@@ -612,69 +703,92 @@ async function geminiJsonRequest(url, {
       requestBody = JSON.stringify(body);
     }
   }
-  const res = await helpers.fetchWithRetry(
-    url,
-    {
-      method,
-      headers,
-      body: requestBody,
-      signal: options.signal
-    },
-    {
-      maxRetries: cfg.maxRetries,
-      timeoutMs: cfg.timeoutMs,
-      deadline: effectiveDeadline,
-      perRequestTimeoutMs: perRequestTimeoutMs || Math.min(cfg.timeoutMs, 120000),
-      baseDelayMs: options.retryBaseDelayMs,
-      provider: 'gemini',
-      apiKey: cfg.apiKey,
-      sleepFn: options.sleepFn,
-      rng: options.rng,
-      fetchFn: (targetUrl, reqInit) => fetchWithValidatedRedirects(targetUrl, {
-        method: reqInit.method,
-        headers: reqInit.headers,
-        body: reqInit.body,
-        signal: reqInit.signal,
-        baseUrl: cfg.baseUrl,
-        sameOriginOnly,
-        fetchFn: options.fetchFn || globalThis.fetch
-      })
+
+  try {
+    const res = await helpers.fetchWithRetry(
+      url,
+      {
+        method,
+        headers,
+        body: requestBody,
+        signal: deadlineCtx.signal
+      },
+      {
+        maxRetries: cfg.maxRetries,
+        timeoutMs: cfg.timeoutMs,
+        deadline: effectiveDeadline,
+        perRequestTimeoutMs: perRequestTimeoutMs || Math.min(cfg.timeoutMs, 120000),
+        baseDelayMs: options.retryBaseDelayMs,
+        provider: 'gemini',
+        apiKey: cfg.apiKey,
+        sleepFn: options.sleepFn,
+        rng: options.rng,
+        fetchFn: (targetUrl, reqInit) => fetchWithValidatedRedirects(targetUrl, {
+          method: reqInit.method,
+          headers: reqInit.headers,
+          body: reqInit.body,
+          signal: reqInit.signal,
+          baseUrl: cfg.baseUrl,
+          sameOriginOnly,
+          fetchFn: options.fetchFn || globalThis.fetch
+        })
+      }
+    );
+
+    const rawText = await res.text();
+    let parsed = null;
+    if (rawText) {
+      try {
+        parsed = JSON.parse(rawText);
+      } catch {}
     }
-  );
 
-  const rawText = await res.text();
-  let parsed = null;
-  if (rawText) {
-    try {
-      parsed = JSON.parse(rawText);
-    } catch {}
+    if (!res.ok) {
+      const errDetail = (parsed && (parsed.error?.message || parsed.error || parsed.message)) || rawText.slice(0, 300) || res.statusText;
+      const detailStr = typeof errDetail === 'string' ? errDetail : JSON.stringify(errDetail);
+      const isAuthErr = res.status === 401 || res.status === 403;
+      throw helpers.createProviderError(`Gemini HTTP ${res.status}: ${detailStr}`, {
+        code: resolveHttpErrorCode(res.status),
+        status: res.status,
+        provider: 'gemini',
+        fatal: isAuthErr,
+        retryable: helpers.isRetryableHttpStatus(res.status),
+        apiKey: cfg.apiKey
+      });
+    }
+
+    if (parsed === null && rawText.trim().length > 0) {
+      throw helpers.createProviderError(`Gemini returned invalid JSON from ${url.split('?')[0]}`, {
+        code: 'PROVIDER_INVALID_JSON',
+        provider: 'gemini',
+        fatal: false,
+        retryable: false,
+        apiKey: cfg.apiKey
+      });
+    }
+
+    return { data: parsed || {}, headers: res.headers, status: res.status };
+  } catch (err) {
+    if (options.signal && options.signal.aborted) {
+      throw createGeminiAbortError(
+        err && err.message ? err.message : 'Gemini request aborted by caller',
+        { cause: err, apiKey: cfg.apiKey }
+      );
+    }
+    if (deadlineCtx.isTimedOut() || (err && (err.code === 'PROVIDER_TIMEOUT' || err.name === 'AbortError'))) {
+      throw helpers.createProviderError(timeoutMsg, {
+        code: 'PROVIDER_TIMEOUT',
+        provider: 'gemini',
+        retryable: false,
+        fatal: false,
+        cause: err,
+        apiKey: cfg.apiKey
+      });
+    }
+    throw err;
+  } finally {
+    deadlineCtx.cleanup();
   }
-
-  if (!res.ok) {
-    const errDetail = (parsed && (parsed.error?.message || parsed.error || parsed.message)) || rawText.slice(0, 300) || res.statusText;
-    const detailStr = typeof errDetail === 'string' ? errDetail : JSON.stringify(errDetail);
-    const isAuthErr = res.status === 401 || res.status === 403;
-    throw helpers.createProviderError(`Gemini HTTP ${res.status}: ${detailStr}`, {
-      code: resolveHttpErrorCode(res.status),
-      status: res.status,
-      provider: 'gemini',
-      fatal: isAuthErr,
-      retryable: helpers.isRetryableHttpStatus(res.status),
-      apiKey: cfg.apiKey
-    });
-  }
-
-  if (parsed === null && rawText.trim().length > 0) {
-    throw helpers.createProviderError(`Gemini returned invalid JSON from ${url.split('?')[0]}`, {
-      code: 'PROVIDER_INVALID_JSON',
-      provider: 'gemini',
-      fatal: false,
-      retryable: false,
-      apiKey: cfg.apiKey
-    });
-  }
-
-  return { data: parsed || {}, headers: res.headers, status: res.status };
 }
 
 /**
@@ -756,63 +870,102 @@ async function uploadGeminiFile(filePath, options = {}) {
 
     const startUrl = `${cfg.baseUrl}/upload/v1beta/files`;
     const displayName = options.displayName || localInfo.displayName;
-    const startRes = await helpers.fetchWithRetry(
-      startUrl,
-      {
-        method: 'POST',
-        headers: buildGeminiHeaders(cfg.apiKey, {
-          'Content-Type': 'application/json',
-          'X-Goog-Upload-Protocol': 'resumable',
-          'X-Goog-Upload-Command': 'start',
-          'X-Goog-Upload-Header-Content-Length': String(uploadSize),
-          'X-Goog-Upload-Header-Content-Type': uploadMime
-        }),
-        body: JSON.stringify({ file: { display_name: displayName } }),
-        signal: options.signal
-      },
-      {
-        maxRetries: cfg.maxRetries,
-        timeoutMs: cfg.timeoutMs,
-        deadline,
-        perRequestTimeoutMs: Math.min(cfg.timeoutMs, 60000),
-        baseDelayMs: options.retryBaseDelayMs,
-        provider: 'gemini',
-        apiKey: cfg.apiKey,
-        sleepFn: options.sleepFn,
-        rng: options.rng,
-        fetchFn: (targetUrl, reqInit) => fetchWithValidatedRedirects(targetUrl, {
-          method: reqInit.method,
-          headers: reqInit.headers,
-          body: reqInit.body,
-          signal: reqInit.signal,
-          baseUrl: cfg.baseUrl,
-          sameOriginOnly: true,
-          fetchFn: options.fetchFn || globalThis.fetch
-        })
-      }
+    const startTimeoutMsg = `Gemini Files API upload timeout after ${cfg.timeoutMs}ms`;
+    const startDeadlineCtx = createDeadlineAbortContext(
+      deadline,
+      options.signal,
+      startTimeoutMsg,
+      'Gemini Files API upload aborted by caller',
+      cfg.apiKey
     );
 
-    if (!startRes.ok) {
-      const errText = await startRes.text().catch(() => '');
-      const isAuthErr = startRes.status === 401 || startRes.status === 403;
-      throw helpers.createProviderError(
-        `Gemini Files API resumable start failed (HTTP ${startRes.status}): ${errText.slice(0, 300)}`,
+    let uploadUrlHeader = null;
+    try {
+      const startRes = await helpers.fetchWithRetry(
+        startUrl,
         {
-          code: resolveHttpErrorCode(startRes.status),
-          status: startRes.status,
+          method: 'POST',
+          headers: buildGeminiHeaders(cfg.apiKey, {
+            'Content-Type': 'application/json',
+            'X-Goog-Upload-Protocol': 'resumable',
+            'X-Goog-Upload-Command': 'start',
+            'X-Goog-Upload-Header-Content-Length': String(uploadSize),
+            'X-Goog-Upload-Header-Content-Type': uploadMime
+          }),
+          body: JSON.stringify({ file: { display_name: displayName } }),
+          signal: startDeadlineCtx.signal
+        },
+        {
+          maxRetries: cfg.maxRetries,
+          timeoutMs: cfg.timeoutMs,
+          deadline,
+          perRequestTimeoutMs: Math.min(cfg.timeoutMs, 60000),
+          baseDelayMs: options.retryBaseDelayMs,
           provider: 'gemini',
-          fatal: isAuthErr,
-          retryable: helpers.isRetryableHttpStatus(startRes.status),
-          apiKey: cfg.apiKey
+          apiKey: cfg.apiKey,
+          sleepFn: options.sleepFn,
+          rng: options.rng,
+          fetchFn: (targetUrl, reqInit) => fetchWithValidatedRedirects(targetUrl, {
+            method: reqInit.method,
+            headers: reqInit.headers,
+            body: reqInit.body,
+            signal: reqInit.signal,
+            baseUrl: cfg.baseUrl,
+            sameOriginOnly: true,
+            fetchFn: options.fetchFn || globalThis.fetch
+          })
         }
       );
-    }
 
-    const uploadUrlHeader = startRes.headers && typeof startRes.headers.get === 'function'
-      ? startRes.headers.get('x-goog-upload-url')
-      : null;
-    if (startRes.body && typeof startRes.body.cancel === 'function') {
-      await startRes.body.cancel().catch(() => {});
+      if (!startRes.ok) {
+        let errText = '';
+        try {
+          errText = await startRes.text();
+        } catch (readErr) {
+          if ((options.signal && options.signal.aborted) || startDeadlineCtx.isTimedOut()) {
+            throw readErr;
+          }
+        }
+        const isAuthErr = startRes.status === 401 || startRes.status === 403;
+        throw helpers.createProviderError(
+          `Gemini Files API resumable start failed (HTTP ${startRes.status}): ${errText.slice(0, 300)}`,
+          {
+            code: resolveHttpErrorCode(startRes.status),
+            status: startRes.status,
+            provider: 'gemini',
+            fatal: isAuthErr,
+            retryable: helpers.isRetryableHttpStatus(startRes.status),
+            apiKey: cfg.apiKey
+          }
+        );
+      }
+
+      uploadUrlHeader = startRes.headers && typeof startRes.headers.get === 'function'
+        ? startRes.headers.get('x-goog-upload-url')
+        : null;
+      if (startRes.body && typeof startRes.body.cancel === 'function') {
+        await startRes.body.cancel().catch(() => {});
+      }
+    } catch (err) {
+      if (options.signal && options.signal.aborted) {
+        throw createGeminiAbortError(
+          err && err.message ? err.message : 'Gemini Files API upload aborted by caller',
+          { cause: err, apiKey: cfg.apiKey }
+        );
+      }
+      if (startDeadlineCtx.isTimedOut() || (err && (err.code === 'PROVIDER_TIMEOUT' || err.name === 'AbortError'))) {
+        throw helpers.createProviderError(startTimeoutMsg, {
+          code: 'PROVIDER_TIMEOUT',
+          provider: 'gemini',
+          retryable: false,
+          fatal: false,
+          cause: err,
+          apiKey: cfg.apiKey
+        });
+      }
+      throw err;
+    } finally {
+      startDeadlineCtx.cleanup();
     }
     if (!uploadUrlHeader) {
       throw helpers.createProviderError('Gemini Files API start response missing x-goog-upload-url header.', {
@@ -983,19 +1136,30 @@ async function pollGeminiFileActive(fileName, options = {}) {
 async function deleteGeminiFile(fileName, options = {}) {
   const normalizedName = normalizeGeminiFileName(fileName);
   if (!normalizedName) return false;
+  let deadlineCtx = null;
   try {
     const cfg = options.cfg || getGeminiConfig(options);
     if (!cfg.apiKey) return false;
     const deleteUrl = `${cfg.baseUrl}/v1beta/${normalizedName}`;
+    const deleteDeadline = Date.now() + DEFAULT_CLEANUP_TIMEOUT_MS;
+    deadlineCtx = createDeadlineAbortContext(
+      deleteDeadline,
+      options.signal,
+      `Gemini file delete timeout after ${DEFAULT_CLEANUP_TIMEOUT_MS}ms`,
+      'Gemini file delete aborted by caller',
+      cfg.apiKey
+    );
     const res = await helpers.fetchWithRetry(
       deleteUrl,
       {
         method: 'DELETE',
-        headers: buildGeminiHeaders(cfg.apiKey)
+        headers: buildGeminiHeaders(cfg.apiKey),
+        signal: deadlineCtx.signal
       },
       {
         maxRetries: 0,
         timeoutMs: DEFAULT_CLEANUP_TIMEOUT_MS,
+        deadline: deleteDeadline,
         provider: 'gemini',
         apiKey: cfg.apiKey,
         fetchFn: (targetUrl, reqInit) => fetchWithValidatedRedirects(targetUrl, {
@@ -1014,6 +1178,8 @@ async function deleteGeminiFile(fileName, options = {}) {
     return Boolean(res && res.ok);
   } catch {
     return false;
+  } finally {
+    if (deadlineCtx) deadlineCtx.cleanup();
   }
 }
 
@@ -1463,14 +1629,38 @@ function extractTextOutput(interaction) {
 
 function buildDownloadUrlForGeminiUri(rawUri, baseUrl) {
   const trimmed = String(rawUri || '').trim();
-  const bareMatch = trimmed.match(/^files\/([a-zA-Z0-9_-]+)$/i);
-  if (bareMatch) {
-    return `${baseUrl}/v1beta/files/${bareMatch[1]}:download?alt=media`;
+  if (!trimmed) {
+    throw helpers.createProviderError('Gemini media output URI is empty.', {
+      code: 'PROVIDER_INVALID_RESPONSE',
+      provider: 'gemini',
+      fatal: false,
+      retryable: false
+    });
   }
-  const parsed = new URL(trimmed);
-  const pathMatch = parsed.pathname.match(/^\/(?:v1beta\/)?files\/([a-zA-Z0-9_-]+)$/);
-  if (pathMatch && !parsed.searchParams.has('alt')) {
-    return `${parsed.origin}/v1beta/files/${pathMatch[1]}:download?alt=media`;
+  const bareMatch = trimmed.match(/^(?:(v1beta|v1)\/)?files\/([a-zA-Z0-9_-]+)(?::download)?$/i);
+  if (bareMatch) {
+    const ver = (bareMatch[1] || 'v1beta').toLowerCase();
+    return `${baseUrl}/${ver}/files/${bareMatch[2]}:download?alt=media`;
+  }
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw helpers.createProviderError(`Invalid Gemini media output URI: "${trimmed}"`, {
+      code: 'PROVIDER_INVALID_RESPONSE',
+      provider: 'gemini',
+      fatal: false,
+      retryable: false
+    });
+  }
+  const pathMatch = parsed.pathname.match(/^\/(?:((?:download\/)?(?:v1beta|v1))\/)?files\/([a-zA-Z0-9_-]+)(?::download)?$/i);
+  if (pathMatch) {
+    const prefix = (pathMatch[1] || 'v1beta').toLowerCase();
+    parsed.pathname = `/${prefix}/files/${pathMatch[2]}:download`;
+    if (!parsed.searchParams.has('alt')) {
+      parsed.searchParams.set('alt', 'media');
+    }
+    return parsed.toString();
   }
   return parsed.toString();
 }
@@ -1478,88 +1668,119 @@ function buildDownloadUrlForGeminiUri(rawUri, baseUrl) {
 async function downloadGeminiMediaBuffer(rawUri, { cfg, deadline, options = {} }) {
   const downloadUrl = buildDownloadUrlForGeminiUri(rawUri, cfg.baseUrl);
   const validatedUrl = validateOutboundUrl(downloadUrl, cfg.baseUrl, { sameOriginOnly: false });
+  const effectiveDeadline = Number.isFinite(deadline) ? deadline : (Date.now() + cfg.timeoutMs);
+  const timeoutMsg = `Gemini media download timeout after ${cfg.timeoutMs}ms`;
+  const deadlineCtx = createDeadlineAbortContext(
+    effectiveDeadline,
+    options.signal,
+    timeoutMsg,
+    'Gemini media download aborted by caller',
+    cfg.apiKey
+  );
 
   const headers = isApiKeyAllowedOrigin(validatedUrl, cfg.baseUrl)
     ? { 'x-goog-api-key': cfg.apiKey }
     : {};
 
-  const res = await helpers.fetchWithRetry(
-    validatedUrl,
-    {
-      method: 'GET',
-      headers,
-      signal: options.signal
-    },
-    {
-      maxRetries: cfg.maxRetries,
-      timeoutMs: cfg.timeoutMs,
-      deadline,
-      perRequestTimeoutMs: Math.min(cfg.timeoutMs, 180000),
-      baseDelayMs: options.retryBaseDelayMs,
-      provider: 'gemini',
-      apiKey: cfg.apiKey,
-      sleepFn: options.sleepFn,
-      rng: options.rng,
-      fetchFn: (targetUrl, reqInit) => fetchWithValidatedRedirects(targetUrl, {
-        method: reqInit.method,
-        headers: reqInit.headers,
-        signal: reqInit.signal,
-        baseUrl: cfg.baseUrl,
-        sameOriginOnly: false,
-        fetchFn: options.fetchFn || globalThis.fetch
-      })
-    }
-  );
-
-  if (!res.ok) {
-    const isAuthErr = res.status === 401 || res.status === 403;
-    throw helpers.createProviderError(`Failed to download Gemini media output (HTTP ${res.status}).`, {
-      code: resolveHttpErrorCode(res.status),
-      status: res.status,
-      provider: 'gemini',
-      fatal: isAuthErr,
-      retryable: helpers.isRetryableHttpStatus(res.status),
-      apiKey: cfg.apiKey
-    });
-  }
-
-  const contentLength = Number((res.headers && res.headers.get && res.headers.get('content-length')) || 0);
-  if (contentLength > cfg.maxMediaBytes) {
-    throw helpers.createProviderError(
-      `Gemini media output exceeds max byte limit (${contentLength} > ${cfg.maxMediaBytes} bytes).`,
-      { code: 'PROVIDER_MEDIA_TOO_LARGE', provider: 'gemini', fatal: false, retryable: false, apiKey: cfg.apiKey }
-    );
-  }
-
-  if (res.body && typeof res.body.getReader === 'function') {
-    const reader = res.body.getReader();
-    const chunks = [];
-    let total = 0;
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      const chunk = Buffer.from(value);
-      total += chunk.length;
-      if (total > cfg.maxMediaBytes) {
-        await reader.cancel().catch(() => {});
-        throw helpers.createProviderError(
-          `Gemini media output exceeds max byte limit (${total} > ${cfg.maxMediaBytes} bytes).`,
-          { code: 'PROVIDER_MEDIA_TOO_LARGE', provider: 'gemini', fatal: false, retryable: false, apiKey: cfg.apiKey }
-        );
+  try {
+    const res = await helpers.fetchWithRetry(
+      validatedUrl,
+      {
+        method: 'GET',
+        headers,
+        signal: deadlineCtx.signal
+      },
+      {
+        maxRetries: cfg.maxRetries,
+        timeoutMs: cfg.timeoutMs,
+        deadline: effectiveDeadline,
+        perRequestTimeoutMs: Math.min(cfg.timeoutMs, 180000),
+        baseDelayMs: options.retryBaseDelayMs,
+        provider: 'gemini',
+        apiKey: cfg.apiKey,
+        sleepFn: options.sleepFn,
+        rng: options.rng,
+        fetchFn: (targetUrl, reqInit) => fetchWithValidatedRedirects(targetUrl, {
+          method: reqInit.method,
+          headers: reqInit.headers,
+          signal: reqInit.signal,
+          baseUrl: cfg.baseUrl,
+          sameOriginOnly: false,
+          fetchFn: options.fetchFn || globalThis.fetch
+        })
       }
-      chunks.push(chunk);
-    }
-    return Buffer.concat(chunks, total);
-  }
-
-  const arr = await res.arrayBuffer();
-  if (arr.byteLength > cfg.maxMediaBytes) {
-    throw helpers.createProviderError(
-      `Gemini media output exceeds max byte limit (${arr.byteLength} > ${cfg.maxMediaBytes} bytes).`,
-      { code: 'PROVIDER_MEDIA_TOO_LARGE', provider: 'gemini', fatal: false, retryable: false, apiKey: cfg.apiKey }
     );
+
+    if (!res.ok) {
+      const isAuthErr = res.status === 401 || res.status === 403;
+      throw helpers.createProviderError(`Failed to download Gemini media output (HTTP ${res.status}).`, {
+        code: resolveHttpErrorCode(res.status),
+        status: res.status,
+        provider: 'gemini',
+        fatal: isAuthErr,
+        retryable: helpers.isRetryableHttpStatus(res.status),
+        apiKey: cfg.apiKey
+      });
+    }
+
+    const contentLength = Number((res.headers && res.headers.get && res.headers.get('content-length')) || 0);
+    if (contentLength > cfg.maxMediaBytes) {
+      throw helpers.createProviderError(
+        `Gemini media output exceeds max byte limit (${contentLength} > ${cfg.maxMediaBytes} bytes).`,
+        { code: 'PROVIDER_MEDIA_TOO_LARGE', provider: 'gemini', fatal: false, retryable: false, apiKey: cfg.apiKey }
+      );
+    }
+
+    if (res.body && typeof res.body.getReader === 'function') {
+      const reader = res.body.getReader();
+      const chunks = [];
+      let total = 0;
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        const chunk = Buffer.from(value);
+        total += chunk.length;
+        if (total > cfg.maxMediaBytes) {
+          await reader.cancel().catch(() => {});
+          throw helpers.createProviderError(
+            `Gemini media output exceeds max byte limit (${total} > ${cfg.maxMediaBytes} bytes).`,
+            { code: 'PROVIDER_MEDIA_TOO_LARGE', provider: 'gemini', fatal: false, retryable: false, apiKey: cfg.apiKey }
+          );
+        }
+        chunks.push(chunk);
+      }
+      return Buffer.concat(chunks, total);
+    }
+
+    const arr = await res.arrayBuffer();
+    if (arr.byteLength > cfg.maxMediaBytes) {
+      throw helpers.createProviderError(
+        `Gemini media output exceeds max byte limit (${arr.byteLength} > ${cfg.maxMediaBytes} bytes).`,
+        { code: 'PROVIDER_MEDIA_TOO_LARGE', provider: 'gemini', fatal: false, retryable: false, apiKey: cfg.apiKey }
+      );
+    }
+    return Buffer.from(arr);
+  } catch (err) {
+    if (options.signal && options.signal.aborted) {
+      throw createGeminiAbortError(
+        err && err.message ? err.message : 'Gemini media download aborted by caller',
+        { cause: err, apiKey: cfg.apiKey }
+      );
+    }
+    if (deadlineCtx.isTimedOut() || (err && (err.code === 'PROVIDER_TIMEOUT' || err.name === 'AbortError'))) {
+      throw helpers.createProviderError(timeoutMsg, {
+        code: 'PROVIDER_TIMEOUT',
+        provider: 'gemini',
+        retryable: false,
+        fatal: false,
+        cause: err,
+        apiKey: cfg.apiKey
+      });
+    }
+    throw err;
+  } finally {
+    deadlineCtx.cleanup();
   }
-  return Buffer.from(arr);
 }
 
 /**
@@ -1605,13 +1826,6 @@ async function generateVideo(options = {}) {
         uri: normalizeGeminiFileUri(refStr, cfg.baseUrl),
         mime_type: kind === 'video' ? 'video/mp4' : 'image/png'
       };
-    }
-    const isWinDrive = /^[a-zA-Z]:[\\/]/.test(refStr);
-    if (!isWinDrive && /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(refStr)) {
-      throw helpers.createProviderError(
-        `Refusing untrusted remote media URL for Gemini input ("${refStr.split('?')[0]}"). Provide a local file path or trusted Gemini File URI.`,
-        { code: 'PROVIDER_SSRF_BLOCKED', provider: 'gemini', fatal: true, retryable: false }
-      );
     }
     const localInfo = resolveSafeLocalMediaFile(refStr, {
       kind,
@@ -1965,13 +2179,6 @@ function buildInlineImagePart(img, options = {}) {
       }
       return withAnnotations({ type: 'image', data: m[2].replace(/\s+/g, ''), mime_type: m[1].toLowerCase() });
     }
-    const isWinDrive = /^[a-zA-Z]:[\\/]/.test(trimmed);
-    if (!isWinDrive && /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)) {
-      throw helpers.createProviderError(
-        `Refusing untrusted remote image URL for Gemini input ("${trimmed.split('?')[0]}"). Provide a local file path, base64 data, or Gemini File URI.`,
-        { code: 'PROVIDER_SSRF_BLOCKED', provider: 'gemini', fatal: true, retryable: false }
-      );
-    }
     const localInfo = resolveSafeLocalMediaFile(trimmed, {
       kind: 'image',
       maxBytes,
@@ -2262,27 +2469,56 @@ async function generateText(options = {}) {
   let inputPayload;
 
   if (Array.isArray(messages) && messages.length > 0) {
-    const parts = [];
+    const turns = [];
     for (const msg of messages) {
       if (!msg || typeof msg !== 'object') continue;
-      if (msg.role === 'system') {
-        const sysText = typeof msg.content === 'string' ? msg.content : '';
+      const rawRole = String(msg.role || 'user').trim().toLowerCase();
+      if (rawRole === 'system' || rawRole === 'developer') {
+        let sysText = '';
+        if (typeof msg.content === 'string') {
+          sysText = msg.content;
+        } else if (Array.isArray(msg.content)) {
+          const textChunks = [];
+          for (const p of msg.content) {
+            if (typeof p === 'string') {
+              textChunks.push(p);
+            } else if (p && p.type === 'text' && typeof p.text === 'string') {
+              textChunks.push(p.text);
+            }
+          }
+          sysText = textChunks.filter(Boolean).join('\n');
+        }
         if (sysText) {
           systemInstruction = systemInstruction ? `${systemInstruction}\n${sysText}` : sysText;
         }
         continue;
       }
+
+      let turnRole;
+      if (rawRole === 'assistant' || rawRole === 'model') {
+        turnRole = 'model';
+      } else if (rawRole === 'user') {
+        turnRole = 'user';
+      } else {
+        throw helpers.createProviderError(`Unsupported Gemini message role: "${msg.role}"`, {
+          code: 'PROVIDER_INVALID_INPUT', provider: 'gemini', fatal: true, retryable: false
+        });
+      }
+
+      const turnParts = [];
       if (typeof msg.content === 'string') {
-        parts.push({ type: 'text', text: msg.content });
+        if (msg.content.length > 0) {
+          turnParts.push({ type: 'text', text: msg.content });
+        }
       } else if (Array.isArray(msg.content)) {
         for (const p of msg.content) {
           if (typeof p === 'string') {
-            parts.push({ type: 'text', text: p });
+            if (p.length > 0) turnParts.push({ type: 'text', text: p });
           } else if (p && p.type === 'text' && typeof p.text === 'string') {
-            parts.push({ type: 'text', text: p.text });
+            turnParts.push({ type: 'text', text: p.text });
           } else if (p && (p.type === 'image' || p.type === 'image_url')) {
             const imgSpec = p.type === 'image_url' ? (p.image_url && p.image_url.url) : p;
-            parts.push(buildInlineImagePart(imgSpec, {
+            turnParts.push(buildInlineImagePart(imgSpec, {
               maxVisionImageBytes: cfg.maxVisionImageBytes,
               baseUrl: cfg.baseUrl,
               sbPath: options.sbPath,
@@ -2293,13 +2529,27 @@ async function generateText(options = {}) {
           }
         }
       }
+
+      if (turnParts.length > 0) {
+        turns.push({ role: turnRole, parts: turnParts });
+      }
     }
-    if (parts.length === 0) {
+
+    if (turns.length === 0) {
       throw helpers.createProviderError('gemini.generateText requires non-empty prompt, messages, or images.', {
         code: 'PROVIDER_INVALID_INPUT', provider: 'gemini', fatal: true, retryable: false
       });
     }
-    inputPayload = parts.length === 1 && parts[0].type === 'text' ? parts[0].text : parts;
+
+    if (turns.length === 1 && turns[0].role === 'user') {
+      const onlyParts = turns[0].parts;
+      inputPayload = onlyParts.length === 1 && onlyParts[0].type === 'text' ? onlyParts[0].text : onlyParts;
+    } else {
+      inputPayload = turns.map(t => ({
+        role: t.role,
+        content: t.parts.length === 1 && t.parts[0].type === 'text' ? t.parts[0].text : t.parts
+      }));
+    }
   } else {
     const hasImages = Array.isArray(images) && images.length > 0;
     if (!prompt && !hasImages) {
