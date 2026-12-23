@@ -3,6 +3,20 @@ const path = require('path');
 const config = require('./config');
 const lifecycle = require('./lifecycle');
 
+function escapeAssText(text) {
+  return String(text === undefined || text === null ? '' : text)
+    .replace(/\r?\n/g, '\\N')
+    .replace(/[{}]/g, '')
+    .replace(/\\(?!N)/g, '');
+}
+
+function escapeFfmpegSubtitlePath(filePath) {
+  return config.toWinPath(filePath)
+    .replace(/\\/g, '/')
+    .replace(/:/g, '\\\\:')
+    .replace(/'/g, "'\\\\\\''");
+}
+
 /**
  * Generate ASS subtitle overlay for 9:16 Shorts with Option B (Cinematic Blur Overlay)
  * Uses high-impact bold typography standard for mobile screens.
@@ -11,10 +25,16 @@ function generateShortsOverlayASS({
   badge = 'ORIGINAL SERIES',
   hookMain = 'MUST WATCH MOMENT',
   hookAccent = 'EPIC SCENE ⚡',
-  ctaButton = '🔥 WATCH FULL EPISODE HERE',
-  ctaSub = '👇 LINK IN PINNED COMMENT 👇',
+  ctaButton = 'WATCH FULL EPISODE',
+  ctaSub = 'LINK IN PINNED COMMENT',
   outAssPath
 }) {
+  const safeBadge = escapeAssText(badge);
+  const safeHookMain = escapeAssText(hookMain);
+  const safeHookAccent = escapeAssText(hookAccent);
+  const safeCtaButton = escapeAssText(ctaButton);
+  const safeCtaSub = escapeAssText(ctaSub);
+
   const assContent = `[Script Info]
 Title: VideoGen Shorts Overlay
 ScriptType: v4.00+
@@ -32,11 +52,11 @@ Style: CtaSub,Segoe UI,40,&H00FFFF00,&H000000FF,&H00000000,&H00000000,-1,0,0,0,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
-Dialogue: 0,0:00:00.00,0:05:00.00,Badge,,0,0,180,,{\\b1}${badge}{\\b0}
-Dialogue: 0,0:00:00.00,0:05:00.00,HookMain,,0,0,290,,{\\b1}${hookMain}{\\b0}
-Dialogue: 0,0:00:00.00,0:05:00.00,HookAccent,,0,0,380,,{\\b1}${hookAccent}{\\b0}
-Dialogue: 0,0:00:00.00,0:05:00.00,CtaButton,,0,0,450,,{\\b1}${ctaButton}{\\b0}
-Dialogue: 0,0:00:00.00,0:05:00.00,CtaSub,,0,0,350,,{\\b1}${ctaSub}{\\b0}
+Dialogue: 0,0:00:00.00,0:05:00.00,Badge,,0,0,180,,{\\b1}${safeBadge}{\\b0}
+Dialogue: 0,0:00:00.00,0:05:00.00,HookMain,,0,0,290,,{\\b1}${safeHookMain}{\\b0}
+Dialogue: 0,0:00:00.00,0:05:00.00,HookAccent,,0,0,380,,{\\b1}${safeHookAccent}{\\b0}
+Dialogue: 0,0:00:00.00,0:05:00.00,CtaButton,,0,0,450,,{\\b1}${safeCtaButton}{\\b0}
+Dialogue: 0,0:00:00.00,0:05:00.00,CtaSub,,0,0,350,,{\\b1}${safeCtaSub}{\\b0}
 `;
 
   const dir = path.dirname(outAssPath);
@@ -85,7 +105,7 @@ async function renderShort({
     });
 
     // 2. Render 9:16 layout in a single FFmpeg pass directly from masterVideoPath
-    const winAss = config.toWinPath(tempAss).replace(/\\/g, '/').replace(/:/g, '\\\\:');
+    const winAss = escapeFfmpegSubtitlePath(tempAss);
     const filterComplex = (
       `[0:v]fps=30,split=2[bg_in][fg_in];` +
       `[bg_in]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=luma_radius=35:luma_power=3,eq=brightness=-0.18:contrast=1.15[bg];` +
@@ -160,8 +180,8 @@ async function generateAllShorts({
       badge: (storyboard.project && storyboard.project.title) || 'ORIGINAL AI SERIES',
       hook_main: 'MUST WATCH HIGHLIGHT',
       hook_accent: 'EPIC ACTION MOMENT ⚡',
-      cta_button: '🔥 XEM TRỌN BỘ TẬP 1 TẠI ĐÂY',
-      cta_sub: '👇 LINK GHIM DƯỚI BÌNH LUẬN 👇'
+      cta_button: 'WATCH FULL EPISODE',
+      cta_sub: 'LINK IN PINNED COMMENT'
     });
   }
 
@@ -194,9 +214,9 @@ async function generateAllShorts({
       duration: item.duration || 35,
       badge: item.badge || defaultBadge,
       hookMain: item.hook_main || item.title || 'EPIC MOMENT',
-      hookAccent: item.hook_accent || 'BẤM XEM NGAY ⚡',
-      ctaButton: item.cta_button || '🔥 XEM TRỌN BỘ TẬP 1 TẠI ĐÂY',
-      ctaSub: item.cta_sub || '👇 LINK GHIM DƯỚI BÌNH LUẬN 👇',
+      hookAccent: item.hook_accent || 'EPIC SCENE ⚡',
+      ctaButton: item.cta_button || 'WATCH FULL EPISODE',
+      ctaSub: item.cta_sub || 'LINK IN PINNED COMMENT',
       outputVideoPath: outPath
     });
 
@@ -225,6 +245,8 @@ async function generateAllShorts({
 }
 
 module.exports = {
+  escapeAssText,
+  escapeFfmpegSubtitlePath,
   generateShortsOverlayASS,
   renderShort,
   generateAllShorts

@@ -66,6 +66,19 @@ def normalize_pronunciation(text: str) -> str:
 
     return normalized
 
+def _parse_positive_int_env(name: str, default: int) -> int:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        val = int(raw)
+        return val if val > 0 else default
+    except ValueError:
+        return default
+
+SUBPROCESS_FFMPEG_TIMEOUT_SEC = _parse_positive_int_env("VIDEOGEN_FFMPEG_TIMEOUT_SEC", 300)
+SUBPROCESS_WSLPATH_TIMEOUT_SEC = 10
+
 def get_f5_model(device=None):
     global _MODEL
     if _MODEL is None:
@@ -107,7 +120,13 @@ def to_win_path(p: Path) -> str:
         return resolved
 
     try:
-        res = subprocess.run(["wslpath", "-w", resolved], capture_output=True, text=True, check=True)
+        res = subprocess.run(
+            ["wslpath", "-w", resolved],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=SUBPROCESS_WSLPATH_TIMEOUT_SEC
+        )
         return res.stdout.strip()
     except Exception:
         return resolved
@@ -192,8 +211,9 @@ def main():
         print(f"ERROR: Reference audio not found at: {ref_audio}", file=sys.stderr)
         sys.exit(1)
 
-    print(f"[F5-TTS] Initializing engine on CUDA with ref_audio: {Path(ref_audio).name}")
-    engine = get_f5_model()
+    resolved_device = "cuda" if torch.cuda.is_available() else "cpu"
+    print(f"[F5-TTS] Initializing engine on {resolved_device.upper()} with ref_audio: {Path(ref_audio).name}")
+    engine = get_f5_model(device=resolved_device)
 
     for idx, item in enumerate(items):
         t = item["text"]
@@ -240,7 +260,13 @@ def main():
                     )
                     cmd.extend(["-af", eq_filter])
                 cmd.extend(["-b:a", "192k", win_temp_out])
-                subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                subprocess.run(
+                    cmd,
+                    check=True,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=SUBPROCESS_FFMPEG_TIMEOUT_SEC
+                )
                 os.replace(str(temp_out), str(out_p))
             else:
                 if args.studio_eq:
@@ -254,7 +280,8 @@ def main():
                         ["ffmpeg", "-y", "-i", win_temp_wav, "-af", eq_filter, win_temp_out],
                         check=True,
                         stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL
+                        stderr=subprocess.DEVNULL,
+                        timeout=SUBPROCESS_FFMPEG_TIMEOUT_SEC
                     )
                     os.replace(str(temp_out), str(out_p))
                 else:

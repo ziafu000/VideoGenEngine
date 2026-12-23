@@ -5,7 +5,7 @@ const { spawn, spawnSync } = require('child_process');
 const config = require('./config');
 const lifecycle = require('./lifecycle');
 const forma = require('./forma');
-const flow = require('./flow');
+const providerHelpers = require('./providers/helpers');
 
 const TEMPLATE_SCRIPT = path.join(__dirname, 'blender_templates', 'universal_previz.py');
 
@@ -873,7 +873,7 @@ async function renderPrevizForShot(shot, sb = {}, options = {}) {
     const kfOk = !resolvedConfig.export_keyframes || (fs.existsSync(startKeyframe) && fs.existsSync(endKeyframe));
     const depthOk = !resolvedConfig.export_depth || fs.existsSync(depthMp4Path);
     if (storedHash === hash && kfOk && depthOk) {
-      const probe = flow.verifyVideoFileWithFfprobe(mp4Path, { minBytes: PREVIZ_MIN_MP4_BYTES });
+      const probe = providerHelpers.verifyVideoFileWithFfprobe(mp4Path, { minBytes: PREVIZ_MIN_MP4_BYTES });
       if (probe.valid) {
         console.log(`[✓] [3D Previz] ${shotId}: Cache hit (${hash.slice(0, 8)}, ${probe.width}x${probe.height}, ${probe.duration.toFixed(2)}s), bỏ qua.`);
         return {
@@ -1042,7 +1042,7 @@ async function renderPrevizForShot(shot, sb = {}, options = {}) {
         backdropColor: resolvedConfig.backdrop_color,
         grade: resolvedConfig.grade
       });
-      const probe = flow.verifyVideoFileWithFfprobe(sliceMp4Path, { minBytes: PREVIZ_MIN_MP4_BYTES });
+      const probe = providerHelpers.verifyVideoFileWithFfprobe(sliceMp4Path, { minBytes: PREVIZ_MIN_MP4_BYTES });
       if (!probe.valid) {
         throw new Error(`Video frame-slice previz không đạt kiểm định ffprobe (${probe.reason}): ${sliceMp4Path}`);
       }
@@ -1070,7 +1070,7 @@ async function renderPrevizForShot(shot, sb = {}, options = {}) {
       grade: resolvedConfig.grade
     });
 
-    const probe = flow.verifyVideoFileWithFfprobe(mp4Path, { minBytes: PREVIZ_MIN_MP4_BYTES });
+    const probe = providerHelpers.verifyVideoFileWithFfprobe(mp4Path, { minBytes: PREVIZ_MIN_MP4_BYTES });
     if (!probe.valid) {
       throw new Error(`Video 3D previz xuất ra không đạt kiểm định ffprobe (${probe.reason}): ${mp4Path}`);
     }

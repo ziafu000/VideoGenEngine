@@ -1,6 +1,3 @@
-const path = require('path');
-const config = require('./config');
-const jev = require('./jev');
 const uploader = require('./facebook_uploader');
 
 async function uploadReel({

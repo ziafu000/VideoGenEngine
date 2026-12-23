@@ -31,12 +31,24 @@ const youtube = require('./youtube');
 const facebook = require('./facebook');
 const tiktok = require('./tiktok_uploader');
 
+function sleepSyncMs(ms) {
+  if (!Number.isFinite(ms) || ms <= 0) return;
+  try {
+    const sab = new SharedArrayBuffer(4);
+    const view = new Int32Array(sab);
+    Atomics.wait(view, 0, 0, Math.floor(ms));
+  } catch {
+    const end = Date.now() + ms;
+    while (Date.now() < end) {}
+  }
+}
+
 function getPublicationManifestPath() {
   return path.join(config.OUTPUT_DIR, 'publication_manifest.json');
 }
 
-function loadPublicationManifest() {
-  const p = getPublicationManifestPath();
+function loadPublicationManifest(manifestPath = null) {
+  const p = manifestPath || getPublicationManifestPath();
   if (fs.existsSync(p)) {
     try {
       return JSON.parse(fs.readFileSync(p, 'utf8'));
@@ -45,19 +57,70 @@ function loadPublicationManifest() {
   return {};
 }
 
-function recordPublication(entry) {
-  const p = getPublicationManifestPath();
+function acquireManifestLockWithRetry(lockDir, options = {}) {
+  const maxAttempts = typeof options.maxAttempts === 'number' ? options.maxAttempts : 250;
+  const retryDelayMs = typeof options.retryDelayMs === 'number' ? options.retryDelayMs : 20;
+  let lastErr = null;
+
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    try {
+      return lifecycle.acquireStoryboardLock('__publication_manifest__', {
+        lockDir,
+        staleMs: 30000
+      });
+    } catch (err) {
+      if (err && err.code === 'STORYBOARD_LOCKED') {
+        lastErr = err;
+        sleepSyncMs(retryDelayMs);
+        continue;
+      }
+      throw err;
+    }
+  }
+  throw lastErr || new Error(`Timed out acquiring publication manifest lock in ${lockDir}`);
+}
+
+function recordPublication(entry, options = {}) {
+  const p = (options && options.manifestPath) || getPublicationManifestPath();
   const dir = path.dirname(p);
   if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
-  const manifest = loadPublicationManifest();
-  const key = `${entry.episode}:${entry.platform}:${entry.artifactHash}:${entry.channel || 'default'}`;
-  manifest[key] = {
-    ...entry,
-    recordedAt: new Date().toISOString()
-  };
+
+  const lockHandle = acquireManifestLockWithRetry(dir, options);
   try {
+    const manifest = loadPublicationManifest(p);
+    const key = `${entry.episode}:${entry.platform}:${entry.artifactHash}:${entry.channel || 'default'}`;
+    manifest[key] = {
+      ...entry,
+      recordedAt: new Date().toISOString()
+    };
     lifecycle.writeFileAtomically(p, JSON.stringify(manifest, null, 2), 'utf8');
-  } catch {}
+    return manifest[key];
+  } finally {
+    lockHandle.release();
+  }
+}
+
+function isQuotaError(errOrMessage) {
+  if (!errOrMessage) return false;
+  if (typeof errOrMessage === 'object') {
+    if (errOrMessage.status === 429 || errOrMessage.statusCode === 429) return true;
+  }
+  const msg = String(
+    (typeof errOrMessage === 'object' && errOrMessage !== null && errOrMessage.message)
+      ? errOrMessage.message
+      : errOrMessage
+  ).toLowerCase();
+  return (
+    msg.includes('credit') ||
+    msg.includes('insufficient credit') ||
+    msg.includes('quota') ||
+    msg.includes('quota exceeded') ||
+    msg.includes('hạn ngạch') ||
+    msg.includes('rate limit') ||
+    msg.includes('too many requests') ||
+    msg.includes('http 429') ||
+    /\b429\b/.test(msg)
+  );
 }
 
 function isAlreadyPublished(episode, platform, artifactHash, channel) {
@@ -245,10 +308,14 @@ async function runPipelineForStoryboard(sbPath, options = {}) {
     if (voiceNeedsBridge) {
       requiredTabs.add('elevenlabs');
     }
+    const tabsList = Array.from(requiredTabs);
     try {
-      await bridge.ensureBridge({ tabs: Array.from(requiredTabs) });
+      await bridge.ensureBridge({ tabs: tabsList });
     } catch (err) {
-      console.warn(`[!] Cảnh báo kiểm tra bridge: ${err.message}`);
+      throw new Error(
+        `CDP render bridge preflight failed for required tabs [${tabsList.join(', ')}]: ${err.message}`,
+        { cause: err }
+      );
     }
   }
 
@@ -730,14 +797,9 @@ async function runLoop(storyboardPaths = [], options = {}) {
       console.error(`\n❌ LỖI TRONG QUY TRÌNH TẠI ${sbItem}: ${err.message}`);
       failed.push({ storyboard: sbItem, error: err.message });
 
-      const isQuotaError = stopOnQuota && (
-        err.message.includes('credit') ||
-        err.message.includes('quota') ||
-        err.message.includes('hạn ngạch') ||
-        err.message.includes('rate limit')
-      );
+      const hitQuota = stopOnQuota && isQuotaError(err);
 
-      if (isQuotaError) {
+      if (hitQuota) {
         console.error(`🛑 PHÁT HIỆN HẾT HẠN NGẠCH! Dừng vòng lặp tự động để bảo vệ tài khoản.`);
         break;
       }
@@ -763,6 +825,11 @@ async function runLoop(storyboardPaths = [], options = {}) {
 }
 
 module.exports = {
+  getPublicationManifestPath,
+  loadPublicationManifest,
+  recordPublication,
+  isAlreadyPublished,
+  isQuotaError,
   resolveStoryboard,
   discoverStoryboards,
   runPipelineForStoryboard,

@@ -300,6 +300,7 @@ async function runUpload(args, deps = {}) {
   const createClient = deps.createClient || ((wsUrl) => new CDPClient(wsUrl));
   const pause = deps.sleep || sleep;
   const stageUpload = deps.stageUpload || config.stageUploadFile;
+  const removeStaged = deps.removeStagedUpload || config.removeStagedUpload;
   const videoFile = args.video;
 
   await verifyIsolation(deps.isolationOptions);
@@ -307,10 +308,14 @@ async function runUpload(args, deps = {}) {
   const title = args.title || path.basename(videoFile, path.extname(videoFile));
   const description = args.description || '';
   const schedData = parseScheduleTime(args.schedule);
+  if (args.schedule && !schedData) {
+    throw new Error(
+      `Invalid YouTube schedule format: ${JSON.stringify(args.schedule)}. Expected "DD/MM/YYYY HH:mm" or "YYYY-MM-DD HH:mm".`
+    );
+  }
   const visibility = schedData ? 'scheduled' : ((args.visibility || 'unlisted').toLowerCase());
   const thumbnail = args.thumbnail && fs.existsSync(args.thumbnail) ? args.thumbnail : null;
 
-  const winThumbPath = thumbnail ? (config.toWinUploadPath ? config.toWinUploadPath(thumbnail) : config.toWinPath(thumbnail)) : null;
   const channel = args.channel || null;
   const acquireStudioTab = () => (
     openTab === getStudioTab
@@ -328,12 +333,17 @@ async function runUpload(args, deps = {}) {
   await client.ready;
 
   let staged = null;
+  let stagedThumb = null;
   let handedToChrome = false;
+  let thumbHandedToChrome = false;
   let uploadComplete = false;
 
   try {
     staged = stageUpload(videoFile);
     console.error(`  - Đường dẫn cho Chrome: ${staged.winPath}`);
+    if (thumbnail) {
+      stagedThumb = stageUpload(thumbnail);
+    }
 
     await client.send('Page.bringToFront').catch(() => {});
     await client.enableDialogHandling();
@@ -551,7 +561,11 @@ async function runUpload(args, deps = {}) {
       })()`);
 
       const titleOk = verifyMeta.title === safeTitle.trim();
-      const descOk = !description || (verifyMeta.desc.length >= Math.min(20, description.length) && !verifyMeta.desc.includes('Original AI Video Production'));
+      const expectedDefaultFallbackDesc = description.includes('Original AI Video Production');
+      const descOk = !description || (
+        verifyMeta.desc.length >= Math.min(20, description.trim().length) &&
+        (expectedDefaultFallbackDesc || !verifyMeta.desc.includes('Original AI Video Production'))
+      );
       if (titleOk && descOk) {
         console.error(`    [✓] Đã xác nhận Tiêu đề (${verifyMeta.title.length} ký tự) & Mô tả (${verifyMeta.desc.length} ký tự) trên YouTube Studio!`);
         break;
@@ -561,7 +575,7 @@ async function runUpload(args, deps = {}) {
     }
 
     // 6. Tải thumbnail (nếu có)
-    if (winThumbPath) {
+    if (stagedThumb && stagedThumb.winPath) {
       try {
         console.error(`[-] Đang tải thumbnail tùy chỉnh...`);
         const doc = await client.send('DOM.getDocument', { depth: -1 });
@@ -571,9 +585,10 @@ async function runUpload(args, deps = {}) {
         });
         if (thumbNode && thumbNode.nodeId) {
           await client.send('DOM.setFileInputFiles', {
-            files: [winThumbPath],
+            files: [stagedThumb.winPath],
             nodeId: thumbNode.nodeId
           });
+          thumbHandedToChrome = true;
           console.error(`✓ Đã nạp thumbnail thành công.`);
         }
       } catch (thumbErr) {
@@ -873,8 +888,15 @@ async function runUpload(args, deps = {}) {
       // Chrome reads the file lazily: deleting it mid-upload would break the preserved draft.
       if (handedToChrome && !uploadComplete) {
         console.error(`[!] Upload not confirmed complete; keeping staged copy: ${staged.stagedPath}`);
-      } else if (config.removeStagedUpload(staged.stagedPath, videoFile)) {
+      } else if (removeStaged(staged.stagedPath, videoFile)) {
         console.error(`[✓] Removed temporary staged copy: ${staged.stagedPath}`);
+      }
+    }
+    if (stagedThumb && stagedThumb.stagedPath) {
+      if (thumbHandedToChrome && !uploadComplete) {
+        console.error(`[!] Upload not confirmed complete; keeping staged thumbnail copy: ${stagedThumb.stagedPath}`);
+      } else if (removeStaged(stagedThumb.stagedPath, thumbnail)) {
+        console.error(`[✓] Removed temporary staged thumbnail copy: ${stagedThumb.stagedPath}`);
       }
     }
   }
@@ -1080,7 +1102,7 @@ function buildPublishConfirmEval() {
     const shareDialog = Array.from(document.querySelectorAll('ytcp-video-share-dialog, ytcp-uploads-still-processing-dialog')).find(isVisible);
     const upDialog = document.querySelector('ytcp-uploads-dialog');
     const upDialogOpen = upDialog && (isVisible(upDialog) || upDialog.hasAttribute('opened'));
-    if (shareDialog && /đã lên lịch|đã lưu|scheduled/i.test((shareDialog.innerText || '').normalize('NFC'))) {
+    if (shareDialog && /đã lên lịch|đã lưu|đã xuất bản|scheduled|video published|saved/i.test((shareDialog.innerText || '').normalize('NFC'))) {
       const link = shareDialog.querySelector('a[href*="youtu.be"], a[href*="youtube.com/shorts/"], .share-url a');
       const shareUrl = link ? link.href : null;
       const closeBtn = shareDialog.querySelector('#close-button, ytcp-button#close-button');

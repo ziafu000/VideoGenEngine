@@ -321,8 +321,25 @@ function normalizeCdpPath(rawPath, options = {}) {
   return (platform === 'win32' || platform === 'darwin') ? resolved.toLowerCase() : resolved;
 }
 
-const WIN_USER = getWinUser();
-const WIN_HOST = getWinHost();
+let _cachedWinUser = null;
+let _hasCachedWinUser = false;
+function getCachedWinUser() {
+  if (!_hasCachedWinUser) {
+    _cachedWinUser = getWinUser();
+    _hasCachedWinUser = true;
+  }
+  return _cachedWinUser;
+}
+
+let _cachedWinHost = null;
+let _hasCachedWinHost = false;
+function getCachedWinHost() {
+  if (!_hasCachedWinHost) {
+    _cachedWinHost = getWinHost();
+    _hasCachedWinHost = true;
+  }
+  return _cachedWinHost;
+}
 
 /**
  * Resolve the isolated Render CDP context configuration (Google Flow, ElevenLabs).
@@ -330,7 +347,7 @@ const WIN_HOST = getWinHost();
  */
 function getCdpRenderConfig(options = {}) {
   const env = options.env || process.env;
-  const host = trimOrNull(env.CDP_RENDER_HOST) || trimOrNull(env.WIN_HOST) || options.defaultHost || WIN_HOST;
+  const host = trimOrNull(env.CDP_RENDER_HOST) || trimOrNull(env.WIN_HOST) || options.defaultHost || getCachedWinHost();
   const hasRenderPort = trimOrNull(env.CDP_RENDER_PORT) !== null;
   const hasLegacyPort = trimOrNull(env.CDP_PORT) !== null;
   const port = hasRenderPort
@@ -356,7 +373,7 @@ function getCdpRenderConfig(options = {}) {
  */
 function getCdpPublishConfig(options = {}) {
   const env = options.env || process.env;
-  const host = trimOrNull(env.CDP_PUBLISH_HOST) || trimOrNull(env.WIN_HOST) || options.defaultHost || WIN_HOST;
+  const host = trimOrNull(env.CDP_PUBLISH_HOST) || trimOrNull(env.WIN_HOST) || options.defaultHost || getCachedWinHost();
   const hasPublishPort = trimOrNull(env.CDP_PUBLISH_PORT) !== null;
   const port = hasPublishPort
     ? parseCdpPort(env.CDP_PUBLISH_PORT, DEFAULT_CDP_PUBLISH_PORT)
@@ -375,24 +392,37 @@ function getCdpPublishConfig(options = {}) {
   };
 }
 
-const INITIAL_RENDER_CDP = getCdpRenderConfig();
-const INITIAL_PUBLISH_CDP = getCdpPublishConfig();
+let _initialRenderCdp = null;
+function getInitialRenderCdp() {
+  if (!_initialRenderCdp) {
+    const cfg = getCdpRenderConfig();
+    const port = Number.isInteger(cfg.port) ? cfg.port : DEFAULT_CDP_RENDER_PORT;
+    _initialRenderCdp = {
+      host: cfg.host,
+      port,
+      url: `http://${cfg.host}:${port}`,
+      profile: cfg.profile,
+      userDataDir: cfg.userDataDir
+    };
+  }
+  return _initialRenderCdp;
+}
 
-const CDP_RENDER_HOST = INITIAL_RENDER_CDP.host;
-const CDP_RENDER_PORT = Number.isInteger(INITIAL_RENDER_CDP.port) ? INITIAL_RENDER_CDP.port : DEFAULT_CDP_RENDER_PORT;
-const CDP_RENDER_URL = `http://${CDP_RENDER_HOST}:${CDP_RENDER_PORT}`;
-const CDP_RENDER_PROFILE = INITIAL_RENDER_CDP.profile;
-const CDP_RENDER_USER_DATA_DIR = INITIAL_RENDER_CDP.userDataDir;
-
-// Backward-compatible render CDP aliases
-const CDP_PORT = CDP_RENDER_PORT;
-const CDP_URL = CDP_RENDER_URL;
-
-const CDP_PUBLISH_HOST = INITIAL_PUBLISH_CDP.host;
-const CDP_PUBLISH_PORT = Number.isInteger(INITIAL_PUBLISH_CDP.port) ? INITIAL_PUBLISH_CDP.port : DEFAULT_CDP_PUBLISH_PORT;
-const CDP_PUBLISH_URL = `http://${CDP_PUBLISH_HOST}:${CDP_PUBLISH_PORT}`;
-const CDP_PUBLISH_PROFILE = INITIAL_PUBLISH_CDP.profile;
-const CDP_PUBLISH_USER_DATA_DIR = INITIAL_PUBLISH_CDP.userDataDir;
+let _initialPublishCdp = null;
+function getInitialPublishCdp() {
+  if (!_initialPublishCdp) {
+    const cfg = getCdpPublishConfig();
+    const port = Number.isInteger(cfg.port) ? cfg.port : DEFAULT_CDP_PUBLISH_PORT;
+    _initialPublishCdp = {
+      host: cfg.host,
+      port,
+      url: `http://${cfg.host}:${port}`,
+      profile: cfg.profile,
+      userDataDir: cfg.userDataDir
+    };
+  }
+  return _initialPublishCdp;
+}
 
 const PROJECT_DIR = path.resolve(__dirname, '..');
 const RENDERS_DIR = path.join(PROJECT_DIR, 'renders');
@@ -413,7 +443,6 @@ function resolveDownloadDirs(options = {}) {
   const envDir = options.envDir !== undefined ? options.envDir : process.env.WIN_DOWNLOADS_DIR;
   const platform = options.platform !== undefined ? options.platform : process.platform;
   const homedir = options.homedir !== undefined ? options.homedir : os.homedir();
-  const winUser = options.winUser !== undefined ? options.winUser : WIN_USER;
   const existsFn = typeof options.existsFn === 'function' ? options.existsFn : (p) => fs.existsSync(p);
   const existingOnly = options.existingOnly !== false;
 
@@ -424,6 +453,7 @@ function resolveDownloadDirs(options = {}) {
 
   const isWslLike = platform !== 'win32' && platform !== 'darwin' && (existsFn('/mnt/c/Users') || existsFn('/mnt/d'));
   if (isWslLike) {
+    const winUser = options.winUser !== undefined ? options.winUser : getCachedWinUser();
     rawCandidates.push('/mnt/d/Downloads');
     if (winUser) {
       rawCandidates.push(`/mnt/c/Users/${winUser}/Downloads`);
@@ -449,12 +479,22 @@ function resolveDownloadDirs(options = {}) {
   return existing.length > 0 ? existing : deduped.slice(0, 1);
 }
 
-const WIN_DOWNLOAD_CANDIDATE_DIRS = resolveDownloadDirs();
-const WIN_DOWNLOADS_DIR = WIN_DOWNLOAD_CANDIDATE_DIRS[0] || (
-  (process.platform === 'win32' || process.platform === 'darwin' || !fs.existsSync('/mnt/c/Users'))
-    ? path.join(os.homedir(), 'Downloads')
-    : `/mnt/c/Users/${WIN_USER}/Downloads`
-);
+let _cachedDownloadDirs = null;
+function getCachedDownloadDirs() {
+  if (!_cachedDownloadDirs) {
+    _cachedDownloadDirs = resolveDownloadDirs();
+  }
+  return _cachedDownloadDirs;
+}
+
+function getDefaultDownloadsDir() {
+  const dirs = getCachedDownloadDirs();
+  return dirs[0] || (
+    (process.platform === 'win32' || process.platform === 'darwin' || !fs.existsSync('/mnt/c/Users'))
+      ? path.join(os.homedir(), 'Downloads')
+      : `/mnt/c/Users/${getCachedWinUser()}/Downloads`
+  );
+}
 
 /**
  * Determine whether rendered outputs should be copied to the local/Windows Downloads directory.
@@ -509,10 +549,38 @@ const VIENEU_PYTHON = process.env.VIENEU_PYTHON || (fs.existsSync(VIENEU_DEFAULT
 
 // Cache toWinPath results to reduce expensive wslpath subprocess invocations (PERF-04)
 const winPathCache = new Map();
+const createdWinTempCopies = new Set();
 const MAX_WINPATH_CACHE = 1000;
+let _winTempCleanupRegistered = false;
+let _winTempCopyCounter = 0;
 
-const IS_FFMPEG_ELF = (() => {
-  if (process.platform === 'win32' || process.platform === 'darwin') return false;
+function cleanupWinTempCopies() {
+  for (const tempFile of Array.from(createdWinTempCopies)) {
+    try {
+      if (fs.existsSync(tempFile)) {
+        fs.unlinkSync(tempFile);
+      }
+    } catch {}
+    createdWinTempCopies.delete(tempFile);
+  }
+}
+
+function registerWinTempCopy(tempFilePath) {
+  if (!tempFilePath) return;
+  createdWinTempCopies.add(tempFilePath);
+  if (!_winTempCleanupRegistered) {
+    _winTempCleanupRegistered = true;
+    process.once('exit', cleanupWinTempCopies);
+  }
+}
+
+let _cachedIsFfmpegElf = null;
+function getIsFfmpegElf() {
+  if (_cachedIsFfmpegElf !== null) return _cachedIsFfmpegElf;
+  if (process.platform === 'win32' || process.platform === 'darwin') {
+    _cachedIsFfmpegElf = false;
+    return false;
+  }
   try {
     const ffBin = execFileSync('which', ['ffmpeg'], { encoding: 'utf8', timeout: 1000 }).trim();
     if (ffBin && fs.existsSync(ffBin)) {
@@ -520,11 +588,21 @@ const IS_FFMPEG_ELF = (() => {
       const buf = Buffer.alloc(4);
       fs.readSync(fd, buf, 0, 4, 0);
       fs.closeSync(fd);
-      return buf[0] === 0x7f && buf[1] === 0x45 && buf[2] === 0x4c && buf[3] === 0x46;
+      _cachedIsFfmpegElf = buf[0] === 0x7f && buf[1] === 0x45 && buf[2] === 0x4c && buf[3] === 0x46;
+      return _cachedIsFfmpegElf;
     }
   } catch {}
+  _cachedIsFfmpegElf = false;
   return false;
-})();
+}
+
+function statFileSafe(filePath) {
+  try {
+    const st = fs.statSync(filePath);
+    return { isDirectory: st.isDirectory(), size: st.size, mtimeMs: st.mtimeMs };
+  } catch {}
+  return null;
+}
 
 // Robust cross-platform path conversion (Native Windows / macOS / Linux / WSL)
 function toWinPath(p, options = {}) {
@@ -543,26 +621,55 @@ function toWinPath(p, options = {}) {
   const isBrowserCaller = forceWin || (!/compositor\.js/.test(directCaller) && /youtube_uploader|facebook_uploader|tiktok_uploader|flow\.js/.test(stack));
   const abs = path.resolve(p);
   const cacheKey = `${isBrowserCaller ? 'W:' : 'F:'}${abs}`;
+  const currentStat = statFileSafe(abs);
+
   if (winPathCache.has(cacheKey)) {
-    return winPathCache.get(cacheKey);
+    const entry = winPathCache.get(cacheKey);
+    const sameFile = Boolean(
+      currentStat &&
+      entry.isDirectory === currentStat.isDirectory &&
+      entry.size === currentStat.size &&
+      entry.mtimeMs === currentStat.mtimeMs &&
+      (!entry.tempCopyPath || fs.existsSync(entry.tempCopyPath))
+    );
+    if (sameFile) {
+      return entry.result;
+    }
+    if (entry.tempCopyPath) {
+      try { if (fs.existsSync(entry.tempCopyPath)) fs.unlinkSync(entry.tempCopyPath); } catch {}
+      createdWinTempCopies.delete(entry.tempCopyPath);
+    }
+    winPathCache.delete(cacheKey);
   }
+
+  const setCache = (result, tempCopyPath = null) => {
+    if (!currentStat) return;
+    if (winPathCache.size >= MAX_WINPATH_CACHE) {
+      const firstKey = winPathCache.keys().next().value;
+      const evicted = winPathCache.get(firstKey);
+      if (evicted && evicted.tempCopyPath) {
+        try { if (fs.existsSync(evicted.tempCopyPath)) fs.unlinkSync(evicted.tempCopyPath); } catch {}
+        createdWinTempCopies.delete(evicted.tempCopyPath);
+      }
+      winPathCache.delete(firstKey);
+    }
+    winPathCache.set(cacheKey, {
+      result,
+      tempCopyPath,
+      isDirectory: currentStat.isDirectory,
+      size: currentStat.size,
+      mtimeMs: currentStat.mtimeMs
+    });
+  };
 
   if (process.platform === 'win32') {
     const winNorm = path.win32.normalize(abs);
-    if (winPathCache.size >= MAX_WINPATH_CACHE) {
-      const firstKey = winPathCache.keys().next().value;
-      winPathCache.delete(firstKey);
-    }
-    winPathCache.set(cacheKey, winNorm);
+    setCache(winNorm);
     return winNorm;
   }
 
   if (process.platform === 'darwin') {
-    if (winPathCache.size >= MAX_WINPATH_CACHE) {
-      const firstKey = winPathCache.keys().next().value;
-      winPathCache.delete(firstKey);
-    }
-    winPathCache.set(cacheKey, abs);
+    setCache(abs);
     return abs;
   }
 
@@ -580,17 +687,18 @@ function toWinPath(p, options = {}) {
   } catch {}
 
   let result = resolvedAbs;
+  let tempCopyPath = null;
+  const isFfmpegElf = getIsFfmpegElf();
   const match = resolvedAbs.match(/^\/mnt\/([a-zA-Z])\/(.*)/);
-  if (match && (!IS_FFMPEG_ELF || isBrowserCaller || !fs.existsSync(resolvedAbs))) {
+  if (match && (!isFfmpegElf || isBrowserCaller || !fs.existsSync(resolvedAbs))) {
     const drive = match[1].toUpperCase();
     const rest = match[2].replace(/\//g, '\\');
     result = `${drive}:\\${rest}`;
-  } else if (!match && (!IS_FFMPEG_ELF || isBrowserCaller) && (fs.existsSync('/mnt/c/Windows') || process.env.WSL_DISTRO_NAME)) {
+  } else if (!match && (!isFfmpegElf || isBrowserCaller) && (fs.existsSync('/mnt/c/Windows') || process.env.WSL_DISTRO_NAME)) {
     // Linux internal path fallback (e.g. WSL home dir):
     // Prefer direct WSL UNC path accessible by Windows apps (//wsl.localhost/...)
     let uncSuccess = false;
     try {
-      const { execFileSync } = require('child_process');
       const unc = execFileSync('wslpath', ['-m', resolvedAbs], { encoding: 'utf8', timeout: 5000 }).trim();
       if (unc) {
         result = unc;
@@ -599,24 +707,26 @@ function toWinPath(p, options = {}) {
     } catch {}
 
     if (!uncSuccess) {
-      const winTempDir = `/mnt/c/Users/${WIN_USER}/AppData/Local/Temp`;
+      const winUser = getCachedWinUser();
+      const winTempDir = (options && options.winTempDir) || `/mnt/c/Users/${winUser}/AppData/Local/Temp`;
       if (fs.existsSync(winTempDir) && fs.existsSync(resolvedAbs)) {
         try {
           if (!fs.statSync(resolvedAbs).isDirectory()) {
-            const dest = path.join(winTempDir, `vg_${Date.now()}_${path.basename(resolvedAbs)}`);
+            const destName = `vg_${process.pid}_${Date.now()}_${++_winTempCopyCounter}_${path.basename(resolvedAbs)}`;
+            const dest = path.join(winTempDir, destName);
             fs.copyFileSync(resolvedAbs, dest);
-            result = `C:\\Users\\${WIN_USER}\\AppData\\Local\\Temp\\${path.basename(dest)}`;
+            tempCopyPath = dest;
+            registerWinTempCopy(dest);
+            result = (options && options.winTempDir)
+              ? dest
+              : `C:\\Users\\${winUser}\\AppData\\Local\\Temp\\${destName}`;
           }
         } catch {}
       }
     }
   }
 
-  if (winPathCache.size >= MAX_WINPATH_CACHE) {
-    const firstKey = winPathCache.keys().next().value;
-    winPathCache.delete(firstKey);
-  }
-  winPathCache.set(cacheKey, result);
+  setCache(result, tempCopyPath);
   return result;
 }
 
@@ -660,7 +770,7 @@ function mntToWinDrivePath(p) {
 // Resolve where a Linux-internal file must be staged so Windows Chrome can read it.
 // The staging directory is the configured downloads dir (WIN_DOWNLOADS_DIR by default);
 // returns null when that directory is not on a Windows drive mount.
-function resolveUploadStaging(absPath, downloadsDir = WIN_DOWNLOADS_DIR) {
+function resolveUploadStaging(absPath, downloadsDir = configExports.WIN_DOWNLOADS_DIR) {
   if (!absPath || !downloadsDir) return null;
   const winDir = mntToWinDrivePath(path.posix.resolve(String(downloadsDir).replace(/\\/g, '/')));
   if (!winDir) return null;
@@ -684,7 +794,7 @@ function toWinUploadPath(p, options = {}) {
     ? Boolean(options.isWsl)
     : (fs.existsSync('/mnt/c/Windows') || Boolean(process.env.WSL_DISTRO_NAME));
   if (isWsl) {
-    const staging = resolveUploadStaging(abs, options.downloadsDir || WIN_DOWNLOADS_DIR);
+    const staging = resolveUploadStaging(abs, options.downloadsDir || configExports.WIN_DOWNLOADS_DIR);
     if (staging) {
       try {
         if (!fs.existsSync(staging.copyTo) || fs.statSync(staging.copyTo).size !== fs.statSync(abs).size) {
@@ -722,7 +832,7 @@ function stageUploadFile(p, options = {}) {
   if (!isWsl) return { winPath: abs, stagedPath: null };
 
   const resolveStaging = options.resolveStaging || resolveUploadStaging;
-  const downloadsDir = options.downloadsDir || WIN_DOWNLOADS_DIR;
+  const downloadsDir = options.downloadsDir || configExports.WIN_DOWNLOADS_DIR;
   if (resolveStaging(abs, downloadsDir)) {
     let dir = null;
     let copyTo = null;
@@ -783,11 +893,30 @@ const FLOW_JITTER_MIN_MS = INITIAL_FLOW_JITTER.minMs;
 const FLOW_JITTER_MAX_MS = INITIAL_FLOW_JITTER.maxMs;
 const FLOW_CIRCUIT_BREAKER_THRESHOLD = getFlowCircuitBreakerThreshold();
 
-module.exports = {
+function defineLazyProperty(obj, key, compute) {
+  let computed = false;
+  let value;
+  Object.defineProperty(obj, key, {
+    enumerable: true,
+    configurable: true,
+    get() {
+      if (!computed) {
+        value = compute();
+        computed = true;
+      }
+      return value;
+    },
+    set(nextVal) {
+      value = nextVal;
+      computed = true;
+    }
+  });
+}
+
+const configExports = {
   stageUploadFile,
   removeStagedUpload,
-  WIN_USER,
-  WIN_HOST,
+  cleanupWinTempCopies,
   DEFAULT_CDP_RENDER_PORT,
   DEFAULT_CDP_PUBLISH_PORT,
   DEFAULT_FLOW_JITTER_MIN_MS,
@@ -800,21 +929,6 @@ module.exports = {
   computeFlowJitterMs,
   sleepWithFlowJitter,
   getFlowCircuitBreakerThreshold,
-  CDP_PORT,
-  CDP_URL,
-  CDP_RENDER_HOST,
-  CDP_RENDER_PORT,
-  CDP_RENDER_URL,
-  CDP_RENDER_PROFILE,
-  CDP_RENDER_USER_DATA_DIR,
-  CDP_PUBLISH_HOST,
-  CDP_PUBLISH_PORT,
-  CDP_PUBLISH_URL,
-  CDP_PUBLISH_PROFILE,
-  CDP_PUBLISH_USER_DATA_DIR,
-  _INITIAL_CDP_URL: CDP_URL,
-  _INITIAL_CDP_RENDER_URL: CDP_RENDER_URL,
-  _INITIAL_CDP_PUBLISH_URL: CDP_PUBLISH_URL,
   parseCdpPort,
   normalizeCdpPath,
   normalizeCdpProfile,
@@ -830,8 +944,6 @@ module.exports = {
   OUTPUT_DIR,
   STORYBOARDS_DIR,
   ASSETS_DIR,
-  WIN_DOWNLOADS_DIR,
-  WIN_DOWNLOAD_CANDIDATE_DIRS,
   resolveDownloadDirs,
   shouldSyncDownloads,
   DEST_ORIGINAL,
@@ -852,3 +964,27 @@ module.exports = {
   sanitizeIdentifier,
   isPathContained
 };
+
+// Lazy-evaluated host/OS/CDP/Downloads properties so offline CLI commands (--help, validate, tests)
+// never spawn synchronous powershell.exe / ip route / which ffmpeg subprocesses at module import time.
+defineLazyProperty(configExports, 'WIN_USER', () => getCachedWinUser());
+defineLazyProperty(configExports, 'WIN_HOST', () => getCachedWinHost());
+defineLazyProperty(configExports, 'CDP_RENDER_HOST', () => getInitialRenderCdp().host);
+defineLazyProperty(configExports, 'CDP_RENDER_PORT', () => getInitialRenderCdp().port);
+defineLazyProperty(configExports, 'CDP_RENDER_URL', () => getInitialRenderCdp().url);
+defineLazyProperty(configExports, 'CDP_RENDER_PROFILE', () => getInitialRenderCdp().profile);
+defineLazyProperty(configExports, 'CDP_RENDER_USER_DATA_DIR', () => getInitialRenderCdp().userDataDir);
+defineLazyProperty(configExports, 'CDP_PORT', () => getInitialRenderCdp().port);
+defineLazyProperty(configExports, 'CDP_URL', () => getInitialRenderCdp().url);
+defineLazyProperty(configExports, 'CDP_PUBLISH_HOST', () => getInitialPublishCdp().host);
+defineLazyProperty(configExports, 'CDP_PUBLISH_PORT', () => getInitialPublishCdp().port);
+defineLazyProperty(configExports, 'CDP_PUBLISH_URL', () => getInitialPublishCdp().url);
+defineLazyProperty(configExports, 'CDP_PUBLISH_PROFILE', () => getInitialPublishCdp().profile);
+defineLazyProperty(configExports, 'CDP_PUBLISH_USER_DATA_DIR', () => getInitialPublishCdp().userDataDir);
+defineLazyProperty(configExports, '_INITIAL_CDP_URL', () => getInitialRenderCdp().url);
+defineLazyProperty(configExports, '_INITIAL_CDP_RENDER_URL', () => getInitialRenderCdp().url);
+defineLazyProperty(configExports, '_INITIAL_CDP_PUBLISH_URL', () => getInitialPublishCdp().url);
+defineLazyProperty(configExports, 'WIN_DOWNLOAD_CANDIDATE_DIRS', () => getCachedDownloadDirs());
+defineLazyProperty(configExports, 'WIN_DOWNLOADS_DIR', () => getDefaultDownloadsDir());
+
+module.exports = configExports;

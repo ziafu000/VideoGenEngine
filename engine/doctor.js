@@ -45,14 +45,15 @@ async function runDoctor() {
       ? 'macOS (darwin)'
       : (fs.existsSync('/mnt/c/Windows') || process.env.WSL_DISTRO_NAME ? 'Linux WSL2' : 'Linux Native');
   console.log(`  [✓] Platform: ${platformLabel}`);
-  console.log(`  [✓] OS / Windows User: ${config.WIN_USER} (Auto-detected)`);
-  console.log(`  [✓] Host IP (CDP Target): ${config.WIN_HOST}`);
+  console.log(`  [✓] OS / Windows User: ${config.WIN_USER ? '<configured> (Auto-detected)' : 'Unset'}`);
+  console.log(`  [✓] Host IP (CDP Target): ${maskHostValue(config.WIN_HOST)}`);
   if (config.shouldSyncDownloads()) {
-    console.log(`  [✓] Downloads Sync: Enabled (${config.WIN_DOWNLOADS_DIR})`);
+    const maskedDlDir = maskPathValue(config.WIN_DOWNLOADS_DIR);
+    console.log(`  [✓] Downloads Sync: Enabled (${maskedDlDir})`);
     if (fs.existsSync(config.WIN_DOWNLOADS_DIR)) {
       console.log(`      └─ Status: Exists and accessible`);
     } else {
-      console.log(`      └─ [!] Warning: Downloads directory does not exist (${config.WIN_DOWNLOADS_DIR})`);
+      console.log(`      └─ [!] Warning: Downloads directory does not exist (${maskedDlDir})`);
     }
   } else {
     console.log(`  [i] Downloads Sync: Disabled (default; set VIDEOGEN_SYNC_DOWNLOADS=1 to enable)`);
@@ -60,7 +61,7 @@ async function runDoctor() {
 
   // 4. PowerShell / OS Shell Check
   if (process.platform === 'darwin') {
-    console.log(`  [✓] System Shell: ${process.env.SHELL || '/bin/zsh'}`);
+    console.log(`  [✓] System Shell: ${maskPathValue(process.env.SHELL || '/bin/zsh')}`);
   } else {
     const psCmd = config.getPowerShellCmd();
     console.log(`  [✓] Shell / PowerShell Executable: ${psCmd}`);
@@ -79,7 +80,7 @@ async function runDoctor() {
     const res = await fetch(`${activeRenderUrl}/json/version`, { signal: AbortSignal.timeout(2000) });
     if (res.ok) {
       const data = await res.json();
-      console.log(`  [✓] CDP Render Bridge (${activeRenderUrl}): ONLINE (${data.Browser || 'Chrome'})`);
+      console.log(`  [✓] CDP Render Bridge (${maskUrlValue(activeRenderUrl)}): ONLINE (${data.Browser || 'Chrome'})`);
 
       // 6. Check Active Tabs on Render Endpoint
       renderPages = await listPages({ context: 'render', cdpUrl: activeRenderUrl });
@@ -92,12 +93,12 @@ async function runDoctor() {
       console.log(`  [${hasFlow ? '✓' : '!'}] Google Flow Tab: ${hasFlow ? 'Open' : 'Not open (auto-opened when needed)'}`);
       console.log(`  [${hasEleven ? '✓' : '!'}] ElevenLabs Tab: ${hasEleven ? 'Open' : 'Not open (auto-opened when needed)'}`);
     } else {
-      console.log(`  [!] CDP Render Bridge (${activeRenderUrl}): HTTP status ${res.status}`);
+      console.log(`  [!] CDP Render Bridge (${maskUrlValue(activeRenderUrl)}): HTTP status ${res.status}`);
     }
   } catch {
     renderOnline = false;
     renderPages = [];
-    console.log(`  [!] CDP Render Bridge (${renderUrl}): OFFLINE (bridge not running or Chrome closed; optional for headless workflows)`);
+    console.log(`  [!] CDP Render Bridge (${maskUrlValue(renderUrl)}): OFFLINE (bridge not running or Chrome closed; optional for headless workflows)`);
     console.log(`      └─ Hint: Run './videogen bridge' when using optional CDP adapters`);
   }
 
@@ -105,12 +106,12 @@ async function runDoctor() {
     const pubRes = await fetch(`${publishUrl}/json/version`, { signal: AbortSignal.timeout(1500) });
     if (pubRes.ok) {
       const pubData = await pubRes.json();
-      console.log(`  [✓] CDP Publish Bridge (${publishUrl}): ONLINE (${pubData.Browser || 'Chrome'})`);
+      console.log(`  [✓] CDP Publish Bridge (${maskUrlValue(publishUrl)}): ONLINE (${pubData.Browser || 'Chrome'})`);
     } else {
-      console.log(`  [!] CDP Publish Bridge (${publishUrl}): HTTP status ${pubRes.status}`);
+      console.log(`  [!] CDP Publish Bridge (${maskUrlValue(publishUrl)}): HTTP status ${pubRes.status}`);
     }
   } catch {
-    console.log(`  [i] CDP Publish Bridge (${publishUrl}): OFFLINE (optional; start a separate Chrome instance for CDP uploads)`);
+    console.log(`  [i] CDP Publish Bridge (${maskUrlValue(publishUrl)}): OFFLINE (optional; start a separate Chrome instance for CDP uploads)`);
   }
 
   // 5b. Fail-Closed CDP Render vs. Publish Context Isolation Preflight
@@ -128,7 +129,7 @@ async function runDoctor() {
   // 7. TypeSafe Jev AI Key Check
   const tsKey = process.env.TYPESAFE_API_KEY;
   if (tsKey && tsKey.trim().length > 0) {
-    const masked = tsKey.slice(0, 4) + '...' + tsKey.slice(-4);
+    const masked = maskSecretValue(tsKey);
     console.log(`  [✓] TypeSafe AI Key (Jev Decider): Configured (${masked})`);
   } else {
     console.log(`  [i] TypeSafe AI Key: Not configured (using heuristic DOM fallback)`);
@@ -202,6 +203,121 @@ function escapeRegex(str) {
   return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+function maskSecretValue(raw) {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return '';
+  if (trimmed.length <= 8) return '****';
+  return `${trimmed.slice(0, 4)}...${trimmed.slice(-4)}`;
+}
+
+function isLoopbackHostName(rawHost) {
+  const host = String(rawHost || '').trim().toLowerCase();
+  return host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]';
+}
+
+function maskHostBare(rawHost) {
+  const host = String(rawHost || '').trim();
+  if (!host) return 'Unset';
+  if (isLoopbackHostName(host)) return host;
+  const ipv4Match = host.match(/^(\d{1,3})\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/);
+  if (ipv4Match) {
+    return `${ipv4Match[1]}.${ipv4Match[2]}.*.*`;
+  }
+  return '<redacted-host>';
+}
+
+function maskHostValue(rawHost) {
+  const host = String(rawHost || '').trim();
+  if (!host) return 'Unset';
+  if (isLoopbackHostName(host)) {
+    return `${host} (loopback)`;
+  }
+  const ipv4Match = host.match(/^(\d{1,3})\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/);
+  if (ipv4Match) {
+    return `${ipv4Match[1]}.${ipv4Match[2]}.*.* (redacted)`;
+  }
+  return '<configured>';
+}
+
+function maskUrlValue(rawUrl) {
+  const str = String(rawUrl || '').trim();
+  if (!str) return str;
+  try {
+    const parsed = new URL(str);
+    if (isLoopbackHostName(parsed.hostname)) {
+      return str;
+    }
+    const maskedHost = maskHostBare(parsed.hostname);
+    const portPart = parsed.port ? `:${parsed.port}` : '';
+    const suffix = (parsed.pathname === '/' && !str.endsWith('/') && !parsed.search && !parsed.hash)
+      ? ''
+      : `${parsed.pathname}${parsed.search}${parsed.hash}`;
+    return `${parsed.protocol}//${maskedHost}${portPart}${suffix}`;
+  } catch {
+    return str.replace(/(https?:\/\/)([^/\s:]+)/i, (_, proto, host) => `${proto}${maskHostBare(host)}`);
+  }
+}
+
+function maskPathValue(rawPath) {
+  const str = String(rawPath || '');
+  if (!str) return str;
+  return str.replace(
+    /((?:\/(?:home|Users)\/|\/mnt\/[a-zA-Z]\/Users\/|[a-zA-Z]:(?:\\{1,2}|\/)Users(?:\\{1,2}|\/)))([^\\/\s"'`]+)/gi,
+    '$1<user>'
+  );
+}
+
+function redactDoctorText(rawText) {
+  const str = String(rawText || '');
+  if (!str) return str;
+  const maskedUrls = str.replace(/https?:\/\/[^\s),"'`]+/gi, (match) => {
+    try {
+      const parsed = new URL(match);
+      const isHttp = parsed.protocol === 'http:';
+      const isIpHost = /^\d{1,3}(?:\.\d{1,3}){3}$/.test(parsed.hostname) || parsed.hostname.includes(':');
+      if (isHttp || isIpHost) {
+        return maskUrlValue(match);
+      }
+      return match;
+    } catch {
+      return maskUrlValue(match);
+    }
+  });
+  return maskPathValue(maskedUrls);
+}
+
+function ciWord(word) {
+  return String(word).replace(/[a-zA-Z]/g, (ch) => `[${ch.toLowerCase()}${ch.toUpperCase()}]`);
+}
+
+function buildProviderApiAssignRegex() {
+  const placeholder = [
+    '\\$\\{[^}]+\\}',
+    '<[^>]+>',
+    `${ciWord('your')}[-_a-zA-Z0-9]*`,
+    `${ciWord('example')}[-_a-zA-Z0-9]*`,
+    `${ciWord('sample')}[-_a-zA-Z0-9]*`,
+    `${ciWord('placeholder')}[-_a-zA-Z0-9]*`,
+    ciWord('changeme'),
+    `${ciWord('replace')}[-_]?${ciWord('me')}`,
+    ciWord('redacted'),
+    ciWord('none'),
+    ciWord('null'),
+    ciWord('undefined'),
+    ciWord('false'),
+    ciWord('true'),
+    `${ciWord('process')}\\.${ciWord('env')}\\.[a-zA-Z0-9_]+`,
+    `${ciWord('env')}\\.[a-zA-Z0-9_]+`,
+    `${ciWord('os')}\\.${ciWord('environ')}[^\\s"'#,;]*`
+  ].join('|');
+
+  const keyExpr = '(?:^|[^A-Z0-9_])(?:GEMINI_API_KEY|GOOGLE_API_KEY|ELEVENLABS_API_KEY|OPENAI_API_KEY|ANTHROPIC_API_KEY)["\']?[ \\t]*[:=][ \\t]*';
+  const dqVal = `"(?!(?:${placeholder})(?:"|$))[A-Za-z0-9._\\/+=-]{6,}(?:"|$)`;
+  const sqVal = `'(?!(?:${placeholder})(?:'|$))[A-Za-z0-9._\\/+=-]{6,}(?:'|$)`;
+  const unqVal = `(?![ \\t"'#,;])(?!(?:${placeholder})(?:$|[\\s"'#,;]))[A-Za-z0-9._\\/+=-]{6,}(?:$|[\\s"'#,;])`;
+  return new RegExp(`${keyExpr}(?:${dqVal}|${sqVal}|${unqVal})`, 'm');
+}
+
 const BINARY_EXTENSIONS = new Set([
   '.mp4', '.mov', '.mkv', '.avi', '.webm', '.gif', '.webp',
   '.png', '.jpg', '.jpeg', '.ico', '.bmp', '.tif', '.tiff',
@@ -240,7 +356,19 @@ function isBlockedEnvFile(filePath) {
 function isBlockedPrivateDirPath(filePath) {
   const norm = String(filePath || '').replace(/\\/g, '/').replace(/^\.\//, '');
   if (path.posix.basename(norm) === '.gitkeep') return false;
-  return /^(?:assets|audio|output|renders|storyboards)\//.test(norm);
+  return /^(?:assets|audio|output|renders|storyboards|scripts|backup)\//.test(norm);
+}
+
+function isBlockedPrivateCreatorFile(filePath) {
+  const norm = String(filePath || '').replace(/\\/g, '/').replace(/^\.\//, '');
+  const base = path.posix.basename(norm);
+  if (base === 'voice_profiles.json' || base === 'voice_profiles.local.json') {
+    return true;
+  }
+  if (/^local_.*\.(?:js|py)$/i.test(base)) {
+    return true;
+  }
+  return false;
 }
 
 /**
@@ -258,6 +386,18 @@ function buildLeakPatterns(projectDir = config.PROJECT_DIR) {
       regex: /(?:^|[^a-zA-Z0-9_-])(?:sk-ant-[a-zA-Z0-9_-]{16,}|sk-proj-[a-zA-Z0-9_-]{20,}|sk-or-v1-[a-f0-9]{32,}|sk-[a-zA-Z0-9]{20,}|vck_[a-zA-Z0-9]{20,}|AIza[0-9A-Za-z_-]{20,}|ghp_[a-zA-Z0-9]{20,}|github_pat_[a-zA-Z0-9_]{20,}|AKIA[0-9A-Z]{16})(?:$|[^a-zA-Z0-9_-])/
     },
     {
+      name: 'Google OAuth Token',
+      regex: /(?:^|[^a-zA-Z0-9_-])(?:ya29\.[0-9A-Za-z._-]+|1\/\/[0-9A-Za-z._-]{10,})(?:$|[^a-zA-Z0-9_-])/
+    },
+    {
+      name: 'Browser Session Cookie',
+      regex: /(?:^|[^A-Za-z0-9_])(?:[S]APISID=|__[S]ecure-3PSID=)|(?:^|[^A-Za-z0-9_-])[Cc]ookie:[ \t]*[^\r\n]*SID=/
+    },
+    {
+      name: 'Provider API Key Assignment',
+      regex: buildProviderApiAssignRegex()
+    },
+    {
       name: 'Private Key Block (PEM)',
       regex: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/
     },
@@ -268,7 +408,7 @@ function buildLeakPatterns(projectDir = config.PROJECT_DIR) {
   ];
 
   const customTokens = new Set();
-  const isPlaceholderToken = (tok) => /^YOUR_[A-Z0-9_]+$/i.test(tok) || /^your[-_]/i.test(tok) || /^(?:example|sample|placeholder)$/i.test(tok);
+  const isPlaceholderToken = (tok) => /^YOUR_[A-Z0-9_]+$/i.test(tok) || /^your[-_]/i.test(tok) || /^(?:example|sample|placeholder)$/i.test(tok) || /^\$\{[^}]+\}$/.test(tok) || /^<[^>]+>$/.test(tok);
   const isGenericCdpProfileToken = (tok) => (
     /^(?:default|guest|system|profile(?:\s+\d+)?|person(?:\s+\d+)?|render|publish|render[-_ ]?profile|publish[-_ ]?profile|automation(?:[-_ ]?profile)?|your[_a-z0-9-]*|example.*|sample.*|placeholder.*|test.*|demo.*)$/i.test(tok)
   );
@@ -285,10 +425,10 @@ function buildLeakPatterns(projectDir = config.PROJECT_DIR) {
     }
     return t;
   };
-  const addSingleToken = (raw) => {
+  const addSingleToken = (raw, minLen = 3) => {
     if (!raw || typeof raw !== 'string') return;
     const tok = stripOuterQuotes(raw);
-    if (tok && tok.length >= 3 && !isPlaceholderToken(tok)) {
+    if (tok && tok.length >= minLen && !isPlaceholderToken(tok)) {
       customTokens.add(tok);
     }
   };
@@ -322,28 +462,41 @@ function buildLeakPatterns(projectDir = config.PROJECT_DIR) {
       const parsed = JSON.parse(stripOuterQuotes(raw));
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
         for (const [alias, chId] of Object.entries(parsed)) {
-          addSingleToken(alias);
-          if (typeof chId === 'string') addSingleToken(chId);
+          addSingleToken(alias, 4);
+          if (typeof chId === 'string') addSingleToken(chId, 4);
         }
       }
     } catch {}
   };
 
+  const singleSecretEnvKeys = [
+    'YOUTUBE_CHANNEL_ID',
+    'VIDEOGEN_GATEWAY_API_KEY',
+    'TYPESAFE_API_KEY',
+    'GEMINI_API_KEY',
+    'GOOGLE_API_KEY',
+    'ELEVENLABS_API_KEY',
+    'OPENAI_API_KEY',
+    'ANTHROPIC_API_KEY',
+    'FACEBOOK_ASSET_ID',
+    'FACEBOOK_BUSINESS_ID'
+  ];
+
   addTokensFromList(process.env.ZERO_LEAK_BLOCKLIST);
   addTokensFromList(process.env.PRIVATE_BLOCKLIST);
   addTokensFromList(process.env.LEAK_BLOCKLIST);
-  addSingleToken(process.env.YOUTUBE_CHANNEL_ID);
   addTokensFromChannelsJson(process.env.YOUTUBE_CHANNELS_JSON);
-  addSingleToken(process.env.VIDEOGEN_GATEWAY_API_KEY);
-  addSingleToken(process.env.TYPESAFE_API_KEY);
-  addSingleToken(process.env.FACEBOOK_ASSET_ID);
-  addSingleToken(process.env.FACEBOOK_BUSINESS_ID);
+  for (const key of singleSecretEnvKeys) {
+    addSingleToken(process.env[key]);
+  }
   addCdpProfileToken(process.env.CDP_RENDER_PROFILE);
   addCdpProfileToken(process.env.CDP_PUBLISH_PROFILE);
   addCdpProfileToken(process.env.CHROME_PROFILE_DIR);
   addCdpPathToken(process.env.CDP_RENDER_USER_DATA_DIR);
   addCdpPathToken(process.env.CDP_PUBLISH_USER_DATA_DIR);
   addCdpPathToken(process.env.CHROME_USER_DATA_DIR);
+
+  const singleSecretKeySet = new Set(singleSecretEnvKeys);
 
   // Also parse local .env directly if present in projectDir
   const envFile = path.join(projectDir, '.env');
@@ -358,13 +511,7 @@ function buildLeakPatterns(projectDir = config.PROJECT_DIR) {
           addTokensFromChannelsJson(val);
         } else if (key === 'ZERO_LEAK_BLOCKLIST' || key === 'PRIVATE_BLOCKLIST' || key === 'LEAK_BLOCKLIST') {
           addTokensFromList(val);
-        } else if (
-          key === 'YOUTUBE_CHANNEL_ID' ||
-          key === 'VIDEOGEN_GATEWAY_API_KEY' ||
-          key === 'TYPESAFE_API_KEY' ||
-          key === 'FACEBOOK_ASSET_ID' ||
-          key === 'FACEBOOK_BUSINESS_ID'
-        ) {
+        } else if (singleSecretKeySet.has(key)) {
           addSingleToken(val);
         } else if (
           key === 'CDP_RENDER_PROFILE' ||
@@ -387,7 +534,7 @@ function buildLeakPatterns(projectDir = config.PROJECT_DIR) {
     const joined = Array.from(customTokens).map(escapeRegex).join('|');
     patterns.push({
       name: 'Custom Private Token (.env Blocklist)',
-      regex: new RegExp(`(${joined})`, 'i')
+      regex: new RegExp(`(?:^|[^a-zA-Z0-9_])(?:${joined})(?:$|[^a-zA-Z0-9_])`, 'i')
     });
   }
 
@@ -469,12 +616,13 @@ async function runSecurityChecks(projectDir = config.PROJECT_DIR) {
     }
 
     const privateAssetsTracked = trackedFiles.filter(f =>
-      isBlockedPrivateDirPath(f) && !f.replace(/\\/g, '/').startsWith('storyboards/')
+      (isBlockedPrivateDirPath(f) && !f.replace(/\\/g, '/').startsWith('storyboards/')) ||
+      isBlockedPrivateCreatorFile(f)
     );
     if (privateAssetsTracked.length === 0) {
-      console.log(`  [✓] Private Workspaces (assets/*, audio/*, output/*, renders/*): Clean`);
+      console.log(`  [✓] Private Workspaces & Creator Files (assets/*, audio/*, output/*, renders/*, scripts/*, backup/*, voice_profiles*.json, local_*.{js,py}): Clean`);
     } else {
-      console.log(`  [✗] SECURITY ERROR: Private workspace/media files are tracked by Git: ${privateAssetsTracked.slice(0, 5).join(', ')}${privateAssetsTracked.length > 5 ? '...' : ''}`);
+      console.log(`  [✗] SECURITY ERROR: Private workspace/creator files are tracked by Git: ${privateAssetsTracked.slice(0, 5).join(', ')}${privateAssetsTracked.length > 5 ? '...' : ''}`);
       secOk = false;
     }
 
@@ -524,7 +672,7 @@ function checkOptional3DCapabilities(options = {}) {
   } catch {}
 
   if (blender) {
-    log(`  [✓] Blender 3D Previz: ${blender.version} (${blender.bin})`);
+    log(`  [✓] Blender 3D Previz: ${blender.version} (${maskPathValue(blender.bin)})`);
   } else {
     log(`  [i] Blender 3D Previz: Not installed (optional — install Blender 4.2+ LTS for ./videogen previz)`);
   }
@@ -555,14 +703,14 @@ async function checkOptionalProviders(options = {}) {
     const flowH = health['google-flow'];
     if (flowH) {
       const icon = flowH.ready ? '✓' : '!';
-      log(`  [${icon}] Provider google-flow (CDP): ${flowH.detail}`);
+      log(`  [${icon}] Provider google-flow (CDP): ${redactDoctorText(flowH.detail)}`);
     }
     const gwH = health.gateway;
     if (gwH) {
       if (gwH.configured && gwH.ready) {
-        log(`  [✓] Provider gateway (HTTP): ${gwH.detail}`);
+        log(`  [✓] Provider gateway (HTTP): ${redactDoctorText(gwH.detail)}`);
       } else if (gwH.configured && !gwH.ready) {
-        log(`  [!] Provider gateway (HTTP): Invalid configuration (${gwH.detail})`);
+        log(`  [!] Provider gateway (HTTP): Invalid configuration (${redactDoctorText(gwH.detail)})`);
       } else {
         log(`  [i] Provider gateway (HTTP): Not configured (optional — set VIDEOGEN_GATEWAY_URL in .env for LiteLLM / Vercel AI Gateway / OpenRouter)`);
       }
@@ -578,11 +726,11 @@ async function checkCdpIsolation(options = {}) {
   const log = silent ? () => {} : (msg) => console.log(msg);
   const result = await verifyCdpIsolation(options);
   if (result.ok) {
-    log(`  [✓] CDP Context Isolation: Isolated (render=${result.render.url}, publish=${result.publish.url})`);
+    log(`  [✓] CDP Context Isolation: Isolated (render=${maskUrlValue(result.render.url)}, publish=${maskUrlValue(result.publish.url)})`);
   } else {
     log(`  [✗] CDP Context Isolation: FAILED`);
     for (const v of result.violations) {
-      log(`      └─ [${v.code}] ${v.message}`);
+      log(`      └─ [${v.code}] ${redactDoctorText(v.message)}`);
     }
     log(`      └─ Hint: Configure distinct CDP_RENDER_* and CDP_PUBLISH_* ports, profiles, and user-data-dirs in .env`);
   }
@@ -647,9 +795,15 @@ module.exports = {
   checkFlowGuardrails,
   buildLeakPatterns,
   escapeRegex,
+  maskSecretValue,
+  maskHostValue,
+  maskUrlValue,
+  maskPathValue,
+  redactDoctorText,
   isBinaryFile,
   isBlockedEnvFile,
   isBlockedPrivateDirPath,
+  isBlockedPrivateCreatorFile,
   BINARY_EXTENSIONS,
   checkOptional3DCapabilities,
   checkOptionalProviders
