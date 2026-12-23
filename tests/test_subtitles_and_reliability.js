@@ -745,16 +745,20 @@ def load_mod(name, path_str):
     return mod
 
 orig_which = shutil.which
+orig_platform = sys.platform
 shutil.which = lambda bin_name: fake_mz_ffmpeg if bin_name == "ffmpeg" else ("/usr/bin/wslpath" if bin_name == "wslpath" else orig_which(bin_name))
 
 v_mod = load_mod("vieneu_engine_test", vieneu_path)
-v_mod._FFMPEG_ELF = False
-v_mod.to_win_path(Path(ref_wav))
 f_mod = load_mod("f5_engine_test", f5_path)
-f_mod._FFMPEG_ELF = False
-f_mod.to_win_path(Path(ref_wav))
-
-shutil.which = orig_which
+try:
+    sys.platform = "linux"
+    v_mod._FFMPEG_ELF = False
+    v_mod.to_win_path(Path(ref_wav))
+    f_mod._FFMPEG_ELF = False
+    f_mod.to_win_path(Path(ref_wav))
+finally:
+    sys.platform = orig_platform
+    shutil.which = orig_which
 v_mod._FFMPEG_ELF = True
 f_mod._FFMPEG_ELF = True
 
@@ -857,12 +861,12 @@ print(json.dumps({
     assert.deepStrictEqual(lazyData.spawned, [], `config.js import must not spawn subprocesses, spawned: ${lazyData.spawned.join(', ')}`);
 
     // config.toWinPath must not cache non-existent files and must invalidate temp copies on create/overwrite/delete
-    const winTempDir = path.join(tmpRoot, 'win_temp_fallback');
+    const realTmpRoot = fs.realpathSync(tmpRoot);
+    const winTempDir = path.join(realTmpRoot, 'win_temp_fallback');
     fs.mkdirSync(winTempDir, { recursive: true });
-    const stagedTarget = path.join(tmpRoot, 'deferred_output.mp4');
+    const stagedTarget = path.join(realTmpRoot, 'deferred_output.mp4');
     const winPathCacheProbe = execFileSync(process.execPath, ['-e', `
       const fs = require('fs');
-      const path = require('path');
       const cfg = require(${JSON.stringify(path.join(config.PROJECT_DIR, 'engine', 'config.js'))});
       const target = ${JSON.stringify(stagedTarget)};
       const winTemp = ${JSON.stringify(winTempDir)};
@@ -896,14 +900,22 @@ print(json.dumps({
       env: { ...process.env, WSL_DISTRO_NAME: 'TestWSL', PATH: '' }
     }).trim();
     const wpRes = JSON.parse(winPathCacheProbe.split(/\r?\n/).pop());
-    assert.strictEqual(wpRes.beforeCreate, stagedTarget, 'Non-existent path should resolve directly before file exists');
-    assert.ok(wpRes.afterCreate.startsWith(winTempDir), `Created file must bypass stale non-existent cache and stage to winTempDir, got: ${wpRes.afterCreate}`);
+    const expectedDirectTarget = process.platform === 'win32'
+      ? path.win32.normalize(stagedTarget)
+      : stagedTarget;
+    assert.strictEqual(wpRes.beforeCreate, expectedDirectTarget, 'Non-existent path should resolve directly before file exists');
     assert.strictEqual(wpRes.firstContent, 'first-version');
-    assert.ok(wpRes.afterOverwrite.startsWith(winTempDir) && wpRes.afterOverwrite !== wpRes.afterCreate, 'Overwritten file must invalidate winPathCache');
     assert.strictEqual(wpRes.secondContent, 'second-version-updated');
-    assert.strictEqual(wpRes.firstRemovedAfterOverwrite, true, 'Old temp copy must be unlinked on overwrite invalidation');
-    assert.strictEqual(wpRes.afterDelete, stagedTarget, 'Deleted file must invalidate winPathCache');
-    assert.strictEqual(wpRes.secondRemovedAfterDelete, true, 'Temp copy must be unlinked when source file is deleted');
+    assert.strictEqual(wpRes.afterDelete, expectedDirectTarget, 'Deleted file must resolve cleanly');
+    if (process.platform === 'linux') {
+      assert.ok(wpRes.afterCreate.startsWith(winTempDir), `Created file must bypass stale non-existent cache and stage to winTempDir, got: ${wpRes.afterCreate}`);
+      assert.ok(wpRes.afterOverwrite.startsWith(winTempDir) && wpRes.afterOverwrite !== wpRes.afterCreate, 'Overwritten file must invalidate winPathCache');
+      assert.strictEqual(wpRes.firstRemovedAfterOverwrite, true, 'Old temp copy must be unlinked on overwrite invalidation');
+      assert.strictEqual(wpRes.secondRemovedAfterDelete, true, 'Temp copy must be unlinked when source file is deleted');
+    } else {
+      assert.strictEqual(wpRes.afterCreate, expectedDirectTarget, 'Non-Linux platform should resolve created file directly');
+      assert.strictEqual(wpRes.afterOverwrite, expectedDirectTarget, 'Non-Linux platform should resolve overwritten file directly');
+    }
 
     // youtube.uploadVideo() must work with its default jev import when deps.jev is omitted
     const ytWrapperRes = await youtube.uploadVideo(
