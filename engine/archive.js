@@ -8,6 +8,23 @@ const AUDIO_ARCHIVE_EXTENSIONS = new Set(['.mp3', '.wav', '.hash']);
 const AUDIO_ARCHIVE_EXTRA_FILES = new Set(['clause_timings.json']);
 const SUBTITLE_FILENAMES = ['subtitles.ass', 'subtitles.srt'];
 
+function entryExists(targetPath) {
+  try {
+    fs.lstatSync(targetPath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isRealDirectory(dirPath) {
+  try {
+    return fs.lstatSync(dirPath).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
 function isSafeContainedFile(rootDir, filePath) {
   if (!rootDir || !filePath) return false;
   const resolvedRoot = path.resolve(rootDir);
@@ -15,16 +32,40 @@ function isSafeContainedFile(rootDir, filePath) {
   if (resolvedFile === resolvedRoot) return false;
   if (!config.isPathContained(resolvedRoot, resolvedFile)) return false;
   try {
-    const lst = fs.lstatSync(resolvedFile);
-    if (lst.isSymbolicLink()) {
-      const realRoot = fs.realpathSync(resolvedRoot);
-      const realTarget = fs.realpathSync(resolvedFile);
-      if (!config.isPathContained(realRoot, realTarget)) return false;
-    }
+    fs.lstatSync(resolvedFile);
+    const realRoot = fs.realpathSync(resolvedRoot);
+    const realTarget = fs.realpathSync(resolvedFile);
+    if (realTarget === realRoot) return false;
+    if (!config.isPathContained(realRoot, realTarget)) return false;
   } catch {
     return false;
   }
   return true;
+}
+
+function resolveContainedEpisodeDir(rootDir, candidateDir, label) {
+  const resolvedRoot = path.resolve(rootDir);
+  const resolvedCandidate = path.resolve(candidateDir);
+  if (!config.isPathContained(resolvedRoot, resolvedCandidate) || resolvedCandidate === resolvedRoot) {
+    throw new Error(`Unsafe ${label} source directory outside allowed root: ${resolvedCandidate}`);
+  }
+  let lst;
+  try {
+    lst = fs.lstatSync(resolvedCandidate);
+  } catch (err) {
+    if (err && err.code === 'ENOENT') return null;
+    throw err;
+  }
+  if (lst.isSymbolicLink()) {
+    throw new Error(`Unsafe symlinked ${label} source directory: ${resolvedCandidate}`);
+  }
+  if (!lst.isDirectory()) return null;
+  const realRoot = fs.realpathSync(resolvedRoot);
+  const realCandidate = fs.realpathSync(resolvedCandidate);
+  if (realCandidate === realRoot || !config.isPathContained(realRoot, realCandidate)) {
+    throw new Error(`Unsafe ${label} source directory outside allowed root: ${resolvedCandidate}`);
+  }
+  return resolvedCandidate;
 }
 
 function copyAndVerifyFile(srcPath, destPath, allowedSrcRoot, allowedDestRoot) {
@@ -127,9 +168,9 @@ function resolveEpisodeScope({
       epAudioDir = primaryAudio;
     }
   }
-  if ((!epAudioDir || !fs.existsSync(epAudioDir)) && safeBaseName && !PROTECTED_WORKSPACE_ENTRIES.has(safeBaseName)) {
+  if ((!epAudioDir || !entryExists(epAudioDir)) && safeBaseName && !PROTECTED_WORKSPACE_ENTRIES.has(safeBaseName)) {
     const fallbackAudio = path.resolve(resolvedAudioRoot, safeBaseName);
-    if (config.isPathContained(resolvedAudioRoot, fallbackAudio) && fallbackAudio !== resolvedAudioRoot && fs.existsSync(fallbackAudio)) {
+    if (config.isPathContained(resolvedAudioRoot, fallbackAudio) && fallbackAudio !== resolvedAudioRoot && entryExists(fallbackAudio)) {
       epAudioDir = fallbackAudio;
     }
   }
@@ -153,9 +194,9 @@ function resolveEpisodeScope({
 }
 
 function matchesLegacyRenderFile(fileName, shotIds) {
+  if (!shotIds || shotIds.size === 0) return false;
   const ext = path.extname(fileName).toLowerCase();
   if (!RENDER_ARCHIVE_EXTENSIONS.has(ext)) return false;
-  if (!shotIds || shotIds.size === 0) return true;
   const stem = fileName.startsWith('.') && ext === '.hash'
     ? fileName.slice(1, -ext.length)
     : fileName.slice(0, -ext.length);
@@ -163,10 +204,9 @@ function matchesLegacyRenderFile(fileName, shotIds) {
 }
 
 function matchesLegacyAudioFile(fileName, shotIds) {
+  if (!shotIds || shotIds.size === 0) return false;
   const ext = path.extname(fileName).toLowerCase();
-  if (!AUDIO_ARCHIVE_EXTENSIONS.has(ext) && !AUDIO_ARCHIVE_EXTRA_FILES.has(fileName)) return false;
-  if (!shotIds || shotIds.size === 0) return true;
-  if (AUDIO_ARCHIVE_EXTRA_FILES.has(fileName)) return true;
+  if (!AUDIO_ARCHIVE_EXTENSIONS.has(ext)) return false;
   const rawStem = fileName.startsWith('.') && ext === '.hash'
     ? fileName.slice(1, -ext.length)
     : fileName.slice(0, -ext.length);
@@ -244,40 +284,44 @@ async function archiveProject({
   let renderSrcDir = null;
   let renderScopeMode = 'none';
   if (videoClipsDir && path.resolve(videoClipsDir) !== resolvedRendersRoot) {
-    const resolvedExplicit = path.resolve(videoClipsDir);
-    if (!config.isPathContained(resolvedRendersRoot, resolvedExplicit)) {
-      throw new Error(`Unsafe render source directory outside RENDERS_DIR: ${resolvedExplicit}`);
-    }
-    if (fs.existsSync(resolvedExplicit) && fs.statSync(resolvedExplicit).isDirectory()) {
+    const resolvedExplicit = resolveContainedEpisodeDir(resolvedRendersRoot, videoClipsDir, 'render');
+    if (resolvedExplicit) {
       renderSrcDir = resolvedExplicit;
       renderScopeMode = 'episode_dir';
     }
-  } else if (scope.epRenderDir && fs.existsSync(scope.epRenderDir) && fs.statSync(scope.epRenderDir).isDirectory()) {
-    renderSrcDir = scope.epRenderDir;
-    renderScopeMode = 'episode_dir';
-  } else if (fs.existsSync(resolvedRendersRoot) && fs.statSync(resolvedRendersRoot).isDirectory()) {
-    renderSrcDir = resolvedRendersRoot;
-    renderScopeMode = 'legacy_top_level';
+  } else {
+    const resolvedEpRender = scope.epRenderDir
+      ? resolveContainedEpisodeDir(resolvedRendersRoot, scope.epRenderDir, 'render')
+      : null;
+    if (resolvedEpRender) {
+      renderSrcDir = resolvedEpRender;
+      renderScopeMode = 'episode_dir';
+    } else if (isRealDirectory(resolvedRendersRoot)) {
+      renderSrcDir = resolvedRendersRoot;
+      renderScopeMode = 'legacy_top_level';
+    }
   }
 
   // Determine episode-scoped audio source directory (prefer audio/<episode>/ over legacy top-level)
   let audioSrcDir = null;
   let audioScopeMode = 'none';
   if (audioDir && path.resolve(audioDir) !== resolvedAudioRoot) {
-    const resolvedExplicit = path.resolve(audioDir);
-    if (!config.isPathContained(resolvedAudioRoot, resolvedExplicit)) {
-      throw new Error(`Unsafe audio source directory outside AUDIO_DIR: ${resolvedExplicit}`);
-    }
-    if (fs.existsSync(resolvedExplicit) && fs.statSync(resolvedExplicit).isDirectory()) {
+    const resolvedExplicit = resolveContainedEpisodeDir(resolvedAudioRoot, audioDir, 'audio');
+    if (resolvedExplicit) {
       audioSrcDir = resolvedExplicit;
       audioScopeMode = 'episode_dir';
     }
-  } else if (scope.epAudioDir && fs.existsSync(scope.epAudioDir) && fs.statSync(scope.epAudioDir).isDirectory()) {
-    audioSrcDir = scope.epAudioDir;
-    audioScopeMode = 'episode_dir';
-  } else if (fs.existsSync(resolvedAudioRoot) && fs.statSync(resolvedAudioRoot).isDirectory()) {
-    audioSrcDir = resolvedAudioRoot;
-    audioScopeMode = 'legacy_top_level';
+  } else {
+    const resolvedEpAudio = scope.epAudioDir
+      ? resolveContainedEpisodeDir(resolvedAudioRoot, scope.epAudioDir, 'audio')
+      : null;
+    if (resolvedEpAudio) {
+      audioSrcDir = resolvedEpAudio;
+      audioScopeMode = 'episode_dir';
+    } else if (isRealDirectory(resolvedAudioRoot)) {
+      audioSrcDir = resolvedAudioRoot;
+      audioScopeMode = 'legacy_top_level';
+    }
   }
 
   const archivedLegacyRenderFiles = [];
@@ -287,6 +331,7 @@ async function archiveProject({
   // 1. Copy episode render materials (.mp4, .png, .jpg, .jpeg, .webp, .hash)
   if (renderSrcDir) {
     const entries = fs.readdirSync(renderSrcDir);
+    const legacySharedSubtitles = [];
     let renderCount = 0;
     for (const f of entries) {
       if (PROTECTED_WORKSPACE_ENTRIES.has(f)) continue;
@@ -302,9 +347,12 @@ async function archiveProject({
       const ext = path.extname(f).toLowerCase();
       const isSubtitle = SUBTITLE_FILENAMES.includes(f);
       if (isSubtitle) {
-        copyAndVerifyFile(fullSrc, path.resolve(archiveMatDir, f), renderSrcDir, archiveMatDir);
-        archivedSubtitles.add(f);
-        if (renderScopeMode === 'legacy_top_level') archivedLegacyRenderFiles.push(fullSrc);
+        if (renderScopeMode === 'episode_dir') {
+          copyAndVerifyFile(fullSrc, path.resolve(archiveMatDir, f), resolvedRendersRoot, archiveMatDir);
+          archivedSubtitles.add(f);
+        } else {
+          legacySharedSubtitles.push({ name: f, fullSrc });
+        }
         continue;
       }
 
@@ -314,9 +362,15 @@ async function archiveProject({
         if (!matchesLegacyRenderFile(f, scope.shotIds)) continue;
       }
 
-      copyAndVerifyFile(fullSrc, path.resolve(archiveMatDir, f), renderSrcDir, archiveMatDir);
+      copyAndVerifyFile(fullSrc, path.resolve(archiveMatDir, f), resolvedRendersRoot, archiveMatDir);
       renderCount++;
       if (renderScopeMode === 'legacy_top_level') archivedLegacyRenderFiles.push(fullSrc);
+    }
+    if (renderScopeMode === 'legacy_top_level' && renderCount > 0) {
+      for (const { name, fullSrc } of legacySharedSubtitles) {
+        copyAndVerifyFile(fullSrc, path.resolve(archiveMatDir, name), resolvedRendersRoot, archiveMatDir);
+        archivedSubtitles.add(name);
+      }
     }
     console.log(`  [✓] Archived ${renderCount} render material file(s) from ${renderSrcDir}`);
   }
@@ -325,6 +379,7 @@ async function archiveProject({
   if (audioSrcDir) {
     const destAudio = path.resolve(archiveMatDir, 'audio');
     const entries = fs.readdirSync(audioSrcDir);
+    const legacySharedAudioExtras = [];
     let audioCount = 0;
     for (const f of entries) {
       if (PROTECTED_WORKSPACE_ENTRIES.has(f)) continue;
@@ -341,12 +396,21 @@ async function archiveProject({
       if (audioScopeMode === 'episode_dir') {
         if (!AUDIO_ARCHIVE_EXTENSIONS.has(ext) && !AUDIO_ARCHIVE_EXTRA_FILES.has(f)) continue;
       } else {
+        if (AUDIO_ARCHIVE_EXTRA_FILES.has(f)) {
+          legacySharedAudioExtras.push({ name: f, fullSrc });
+          continue;
+        }
         if (!matchesLegacyAudioFile(f, scope.shotIds)) continue;
       }
 
-      copyAndVerifyFile(fullSrc, path.resolve(destAudio, f), audioSrcDir, archiveMatDir);
+      copyAndVerifyFile(fullSrc, path.resolve(destAudio, f), resolvedAudioRoot, archiveMatDir);
       audioCount++;
       if (audioScopeMode === 'legacy_top_level') archivedLegacyAudioFiles.push(fullSrc);
+    }
+    if (audioScopeMode === 'legacy_top_level' && audioCount > 0) {
+      for (const { name, fullSrc } of legacySharedAudioExtras) {
+        copyAndVerifyFile(fullSrc, path.resolve(destAudio, name), resolvedAudioRoot, archiveMatDir);
+      }
     }
     console.log(`  [✓] Archived ${audioCount} audio file(s) from ${audioSrcDir}`);
   }

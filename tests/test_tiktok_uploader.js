@@ -404,7 +404,7 @@ async function testUploadFlow() {
 // 6. Post-Submit Modal Fail-Closed Policy / Copyright Protection (F-05)
 console.log('Test 6: Post-submit copyright/policy/community modals fail closed...');
 async function testPostSubmitModalFailClosed() {
-  // Unit classifier checks (EN + VI warnings, still-checking, unrecognized vs benign)
+  // Unit classifier checks (EN + VI warnings, precheck/commercial-sound/confirm modals, unrecognized)
   for (const [label, text, buttons] of [
     ['EN copyright warning', 'Copyright infringement detected. Your audio may be muted.', ['Cancel', 'Post now']],
     ['VI copyright warning', 'Cảnh báo bản quyền: âm thanh có thể bị tắt tiếng.', ['Hủy', 'Vẫn đăng']],
@@ -412,20 +412,83 @@ async function testPostSubmitModalFailClosed() {
     ['VI policy violation', 'Video có dấu hiệu vi phạm tiêu chuẩn cộng đồng và chính sách.', ['Quay lại', 'Tiếp tục']],
     ['EN still checking', 'We are still checking your video for restrictions. Continue to post?', ['Cancel', 'Post now']],
     ['VI still checking', 'Hệ thống đang kiểm tra video của bạn. Vẫn đăng?', ['Hủy', 'Vẫn đăng']],
+    ['EN continue-to-post potential issues', "Continue to post? We're checking your video for potential issues. You can wait until the check finishes, or post now.", ['Cancel', 'Post now']],
+    ['EN commercial sound license prompt', "Continue to post? This sound isn't licensed for commercial use.", ['Cancel', 'Post now']],
+    ['EN post-submit confirmation', 'Continue to post? Your video is ready to post.', ['Cancel', 'Post now']],
+    ['VI post-anyway confirmation', 'Tiếp tục đăng video này ngay bây giờ?', ['Hủy', 'Vẫn đăng']],
     ['Unrecognized modal', 'Unexpected confirmation popup without known text', ['Cancel', 'Post now']]
   ]) {
     const decision = tiktokUploader.classifyPostSubmitModal(text, buttons);
     assert.strictEqual(decision.action, 'fail_closed', `${label} MUST fail closed`);
   }
 
-  // Benign non-violation prompts
+  // Non-blocking opt-out prompt (never clicks Post/Continue)
   const notNowDecision = tiktokUploader.classifyPostSubmitModal('Enable desktop notifications for upload status?', ['Not now', 'Turn on']);
   assert.strictEqual(notNowDecision.action, 'dismiss_non_blocking');
   assert.strictEqual(notNowDecision.buttonLabel, 'Not now');
 
-  const benignConfirm = tiktokUploader.classifyPostSubmitModal('Continue to post? Your video is ready to post.', ['Cancel', 'Post now']);
-  assert.strictEqual(benignConfirm.action, 'confirm_benign');
-  assert.strictEqual(benignConfirm.buttonLabel, 'Post now');
+  // DOM-level handlePostSubmitModal checks across multiple concurrent .TUXModal / [role=dialog] nodes
+  function makeDomModal({ text = '', buttons = [], hidden = false, style = {} } = {}) {
+    const btnNodes = buttons.map(label => ({
+      innerText: label,
+      textContent: label,
+      disabled: false,
+      clicks: 0,
+      click() { this.clicks++; }
+    }));
+    return {
+      hidden,
+      style: { display: 'block', visibility: 'visible', opacity: '1', ...style },
+      innerText: text,
+      textContent: text,
+      querySelectorAll: (sel) => (sel === 'button' ? btnNodes : []),
+      btnNodes
+    };
+  }
+  function makeDomModalCdp(modalNodes) {
+    return {
+      evaluate: async (expr) => vm.runInNewContext(expr, {
+        getComputedStyle: (el) => el.style,
+        document: {
+          querySelectorAll: (sel) => (sel === '.TUXModal, [role=dialog]' ? modalNodes : [])
+        }
+      })
+    };
+  }
+
+  // Concurrent empty dialog before a "Continue to post?" check modal must NOT mask the warning modal
+  const emptyModal = makeDomModal({ text: '', buttons: [] });
+  const checkModal = makeDomModal({
+    text: "Continue to post? We're checking your video for potential issues. You can wait until the check finishes, or post now.",
+    buttons: ['Cancel', 'Post now']
+  });
+  await assert.rejects(
+    () => tiktokUploader.handlePostSubmitModal(makeDomModalCdp([emptyModal, checkModal])),
+    /fail-closed/i
+  );
+  assert.strictEqual(checkModal.btnNodes[1].clicks, 0, 'Must NEVER click Post now on masked check modal');
+
+  // Concurrent benign "Not now" dialog before a copyright modal must fail closed without clicking either modal
+  const notifModal = makeDomModal({ text: 'Enable desktop notifications?', buttons: ['Not now', 'Turn on'] });
+  const copyrightModal = makeDomModal({ text: 'Copyright infringement detected.', buttons: ['Cancel', 'Post now'] });
+  await assert.rejects(
+    () => tiktokUploader.handlePostSubmitModal(makeDomModalCdp([notifModal, copyrightModal])),
+    /fail-closed on copyright_or_policy_modal/i
+  );
+  assert.strictEqual(notifModal.btnNodes[0].clicks, 0, 'Must not click Not now when a concurrent copyright modal is present');
+  assert.strictEqual(copyrightModal.btnNodes[1].clicks, 0, 'Must not click Post now on concurrent copyright modal');
+
+  // Hidden warning modal + visible "Not now" dialog dismisses only the visible "Not now" dialog
+  const hiddenWarning = makeDomModal({
+    text: 'Copyright infringement detected.',
+    buttons: ['Cancel', 'Post now'],
+    style: { display: 'none' }
+  });
+  const visibleNotNow = makeDomModal({ text: 'Enable desktop notifications?', buttons: ['Not now', 'Turn on'] });
+  const dismissed = await tiktokUploader.handlePostSubmitModal(makeDomModalCdp([hiddenWarning, visibleNotNow]));
+  assert.strictEqual(dismissed.action, 'dismiss_non_blocking');
+  assert.strictEqual(dismissed.clicked, 'Not now');
+  assert.strictEqual(visibleNotNow.btnNodes[0].clicks, 1);
 
   // End-to-end through uploadSingleShortToTikTok: copyright modal triggers diagnostic screenshot,
   // NEVER clicks Post now / Continue, cleans up staged files, and closes CDP.
@@ -457,13 +520,14 @@ async function testPostSubmitModalFailClosed() {
       if (expr.includes('local-draft-card')) return false;
       if (expr.includes("text.includes('Uploaded')")) return true;
       if (expr.includes('4000')) return '20/4000';
-      if (expr.includes('return { text, buttons }')) {
-        return {
+      if (expr.includes('findVisibleModals().map')) {
+        return [{
+          index: 0,
           text: 'Cảnh báo bản quyền: âm thanh trong video này có thể bị tắt tiếng.',
           buttons: ['Hủy', 'Vẫn đăng']
-        };
+        }];
       }
-      if (expr.includes('((targetLabel) =>')) {
+      if (expr.includes('((targetLabel, targetIndex) =>')) {
         clickedModalButtons.push(expr);
         return true;
       }

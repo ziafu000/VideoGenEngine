@@ -172,18 +172,16 @@ async function dismissAllModals(cdp) {
 
 const TIKTOK_WARNING_MODAL_PATTERN = /\b(copyright|violation|violat(?:e|es|ed|ing)|community guidelines|policy|policies|restricted|restriction|muted|mute|infringement|strike|warning|audio removed|sound removed|music removed|removed due to|under review|flagged|inappropriate|still checking|checks are still running|cannot be posted|can't be posted)\b|(?:bản quyền|vi phạm|tiêu chuẩn cộng đồng|nguyên tắc cộng đồng|chính sách|hạn chế|tắt tiếng|cảnh báo|âm thanh bị xóa|bị tắt tiếng|đang kiểm tra|đang xem xét|không thể đăng)/i;
 
-const TIKTOK_BENIGN_CONFIRM_PATTERN = /\b(continue to post|ready to post|confirm (?:post|posting|schedule|scheduling)|post this video|schedule this video)\b|(?:tiếp tục đăng|xác nhận (?:đăng|lên lịch)|sẵn sàng đăng)/i;
-
-const FIND_VISIBLE_TIKTOK_MODAL_SNIPPET = `const findVisibleModal = () => {
+const FIND_VISIBLE_TIKTOK_MODALS_SNIPPET = `const findVisibleModals = () => {
     const modals = Array.from(document.querySelectorAll(".TUXModal, [role=dialog]"));
-    return modals.find(m => {
+    return modals.filter(m => {
       if (!m || m.hidden) return false;
       if (typeof getComputedStyle === 'function') {
         const cs = getComputedStyle(m);
         if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0')) return false;
       }
       return true;
-    }) || null;
+    });
   };`;
 
 function classifyPostSubmitModal(modalText, buttonLabels = []) {
@@ -209,17 +207,6 @@ function classifyPostSubmitModal(modalText, buttonLabels = []) {
     };
   }
 
-  if (TIKTOK_BENIGN_CONFIRM_PATTERN.test(normalizedText)) {
-    const confirmBtn = normalizedButtons.find(b => ['Post now', 'Vẫn đăng', 'Continue', 'Tiếp tục', 'Post', 'Schedule'].includes(b));
-    if (confirmBtn) {
-      return {
-        action: 'confirm_benign',
-        buttonLabel: confirmBtn,
-        detail: normalizedText.slice(0, 240)
-      };
-    }
-  }
-
   return {
     action: 'fail_closed',
     reason: 'unrecognized_modal',
@@ -228,42 +215,60 @@ function classifyPostSubmitModal(modalText, buttonLabels = []) {
 }
 
 async function handlePostSubmitModal(cdp) {
-  const modalInfo = await cdp.evaluate(`(() => {
-    ${FIND_VISIBLE_TIKTOK_MODAL_SNIPPET}
-    const visible = findVisibleModal();
-    if (!visible) return null;
-    const text = (visible.innerText || visible.textContent || '').replace(/\\s+/g, ' ').trim();
-    const buttons = Array.from(visible.querySelectorAll("button"))
-      .map(b => (b.innerText || b.textContent || '').replace(/\\s+/g, ' ').trim())
-      .filter(Boolean);
-    return { text, buttons };
+  const rawModals = await cdp.evaluate(`(() => {
+    ${FIND_VISIBLE_TIKTOK_MODALS_SNIPPET}
+    return findVisibleModals().map((visible, index) => {
+      const text = (visible.innerText || visible.textContent || '').replace(/\\s+/g, ' ').trim();
+      const buttons = Array.from(visible.querySelectorAll("button"))
+        .map(b => (b.innerText || b.textContent || '').replace(/\\s+/g, ' ').trim())
+        .filter(Boolean);
+      return { index, text, buttons };
+    });
   })()`);
 
-  if (!modalInfo || (!modalInfo.text && (!modalInfo.buttons || modalInfo.buttons.length === 0))) {
+  const modals = (Array.isArray(rawModals) ? rawModals : [])
+    .filter(m => m && (m.text || (Array.isArray(m.buttons) && m.buttons.length > 0)));
+
+  if (modals.length === 0) {
     return { found: false, action: 'none' };
   }
 
-  const decision = classifyPostSubmitModal(modalInfo.text, modalInfo.buttons);
-  if (decision.action === 'fail_closed') {
+  const evaluated = modals.map(modal => ({
+    modal,
+    decision: classifyPostSubmitModal(modal.text, modal.buttons)
+  }));
+
+  const blocking =
+    evaluated.find(item => item.decision.action === 'fail_closed' && item.decision.reason === 'copyright_or_policy_modal') ||
+    evaluated.find(item => item.decision.action === 'fail_closed');
+
+  if (blocking) {
     throw new Error(
-      `TikTok Studio upload aborted (fail-closed on ${decision.reason}): "${decision.detail}"`
+      `TikTok Studio upload aborted (fail-closed on ${blocking.decision.reason}): "${blocking.decision.detail}"`
     );
   }
 
-  await cdp.evaluate(`((targetLabel) => {
-    ${FIND_VISIBLE_TIKTOK_MODAL_SNIPPET}
-    const visible = findVisibleModal();
-    if (!visible) return false;
-    const btn = Array.from(visible.querySelectorAll("button"))
-      .find(b => (b.innerText || b.textContent || '').replace(/\\s+/g, ' ').trim() === targetLabel);
-    if (btn && !btn.disabled) {
-      btn.click();
-      return true;
+  const target = evaluated[0];
+  const targetIndex = Number.isInteger(target.modal.index) ? target.modal.index : -1;
+
+  await cdp.evaluate(`((targetLabel, targetIndex) => {
+    ${FIND_VISIBLE_TIKTOK_MODALS_SNIPPET}
+    const visibleModals = findVisibleModals();
+    const candidates = targetIndex >= 0 && visibleModals[targetIndex]
+      ? [visibleModals[targetIndex], ...visibleModals.filter((_, idx) => idx !== targetIndex)]
+      : visibleModals;
+    for (const visible of candidates) {
+      const btn = Array.from(visible.querySelectorAll("button"))
+        .find(b => (b.innerText || b.textContent || '').replace(/\\s+/g, ' ').trim() === targetLabel);
+      if (btn && !btn.disabled) {
+        btn.click();
+        return true;
+      }
     }
     return false;
-  })(${JSON.stringify(decision.buttonLabel)})`);
+  })(${JSON.stringify(target.decision.buttonLabel)}, ${JSON.stringify(targetIndex)})`);
 
-  return { found: true, action: decision.action, clicked: decision.buttonLabel };
+  return { found: true, action: target.decision.action, clicked: target.decision.buttonLabel };
 }
 
 /**

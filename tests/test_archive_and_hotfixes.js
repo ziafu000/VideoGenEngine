@@ -161,14 +161,124 @@ async function testArchiveEpisodeScopedAndCleanAll() {
   assert.ok(fs.existsSync(activeLock), 'Failed archive must NOT touch .locks/');
   fs.rmSync(failRenderDir, { recursive: true, force: true });
 
-  // 1c. Legacy top-level fallback (when no renders/<ep>/ exists) only touches matching shots, never sibling dirs or .locks/
+  // 1b-2. Symlinked episode render/audio directories pointing outside workspace MUST fail closed
+  const outsideRenderDir = path.join(ws, 'outside_renders_dir');
+  const outsideAudioDir = path.join(ws, 'outside_audio_dir');
+  fs.mkdirSync(outsideRenderDir, { recursive: true });
+  fs.mkdirSync(outsideAudioDir, { recursive: true });
+  fs.writeFileSync(path.join(outsideRenderDir, 'shot_01.mp4'), 'secret-outside-render');
+  fs.writeFileSync(path.join(outsideAudioDir, 'voice_shot_01.wav'), 'secret-outside-audio');
+
+  const symlinkRenderEp = path.join(rendersRoot, 'ep_symlink_render');
+  fs.symlinkSync(outsideRenderDir, symlinkRenderEp);
+  try {
+    await assert.rejects(
+      () => archive.archiveProject({
+        storyboard: { project: { id: 'ep_symlink_render', title: 'Symlink Render Ep' }, shots: [{ id: 'shot_01' }] },
+        rendersRoot,
+        audioRoot,
+        outputRoot,
+        destOriginal: destOrig,
+        destFinal
+      }),
+      /Unsafe symlinked render source directory/i
+    );
+    await assert.rejects(
+      () => archive.archiveProject({
+        storyboard: { project: { id: 'ep_symlink_render', title: 'Symlink Render Ep' }, shots: [{ id: 'shot_01' }] },
+        videoClipsDir: symlinkRenderEp,
+        rendersRoot,
+        audioRoot,
+        outputRoot,
+        destOriginal: destOrig,
+        destFinal
+      }),
+      /Unsafe symlinked render source directory/i
+    );
+  } finally {
+    fs.unlinkSync(symlinkRenderEp);
+  }
+
+  const symlinkAudioEp = path.join(audioRoot, 'ep_symlink_audio');
+  fs.symlinkSync(outsideAudioDir, symlinkAudioEp);
+  try {
+    await assert.rejects(
+      () => archive.archiveProject({
+        storyboard: { project: { id: 'ep_symlink_audio', title: 'Symlink Audio Ep' }, shots: [{ id: 'shot_01' }] },
+        rendersRoot,
+        audioRoot,
+        outputRoot,
+        destOriginal: destOrig,
+        destFinal
+      }),
+      /Unsafe symlinked audio source directory/i
+    );
+    await assert.rejects(
+      () => archive.archiveProject({
+        storyboard: { project: { id: 'ep_symlink_audio', title: 'Symlink Audio Ep' }, shots: [{ id: 'shot_01' }] },
+        audioDir: symlinkAudioEp,
+        rendersRoot,
+        audioRoot,
+        outputRoot,
+        destOriginal: destOrig,
+        destFinal
+      }),
+      /Unsafe symlinked audio source directory/i
+    );
+  } finally {
+    fs.unlinkSync(symlinkAudioEp);
+  }
+
+  // 1c. Legacy top-level fallback: empty shots fails closed, silent episode never deletes shared top-level files,
+  // and owned legacy shots clean only matching shot files while preserving shared top-level subtitles/timings
   const legacyClip = path.join(rendersRoot, 'legacy_01.mp4');
   const otherTopClip = path.join(rendersRoot, 'unrelated_99.mp4');
+  const sharedTopAss = path.join(rendersRoot, 'subtitles.ass');
+  const sharedTopSrt = path.join(rendersRoot, 'subtitles.srt');
   const legacyAudio = path.join(audioRoot, 'voice_legacy_01.wav');
+  const otherTopAudio = path.join(audioRoot, 'voice_unrelated_99.wav');
+  const sharedTopTimings = path.join(audioRoot, 'clause_timings.json');
   fs.writeFileSync(legacyClip, 'legacy-mp4');
   fs.writeFileSync(otherTopClip, 'unrelated-mp4');
+  fs.writeFileSync(sharedTopAss, '[Script Info]\nTitle: Shared\n');
+  fs.writeFileSync(sharedTopSrt, '1\n00:00:00,000 --> 00:00:01,000\nShared\n');
   fs.writeFileSync(legacyAudio, 'legacy-wav');
+  fs.writeFileSync(otherTopAudio, 'unrelated-wav');
+  fs.writeFileSync(sharedTopTimings, JSON.stringify({ owner: 'other_ep' }));
 
+  // Empty shotIds in legacy fallback must not archive or delete any top-level files
+  await archive.archiveProject({
+    storyboard: { project: { id: 'empty_shots_ep', title: 'Empty Shots Ep' }, shots: [] },
+    rendersRoot,
+    audioRoot,
+    outputRoot,
+    destOriginal: destOrig,
+    destFinal
+  });
+  assert.strictEqual(fs.readFileSync(legacyClip, 'utf8'), 'legacy-mp4', 'Empty shotIds must preserve top-level render clips');
+  assert.strictEqual(fs.readFileSync(otherTopClip, 'utf8'), 'unrelated-mp4', 'Empty shotIds must preserve unrelated render clips');
+  assert.strictEqual(fs.readFileSync(sharedTopAss, 'utf8'), '[Script Info]\nTitle: Shared\n', 'Empty shotIds must preserve shared top-level subtitles.ass');
+  assert.strictEqual(fs.readFileSync(sharedTopSrt, 'utf8'), '1\n00:00:00,000 --> 00:00:01,000\nShared\n', 'Empty shotIds must preserve shared top-level subtitles.srt');
+  assert.strictEqual(fs.readFileSync(legacyAudio, 'utf8'), 'legacy-wav', 'Empty shotIds must preserve top-level audio files');
+  assert.strictEqual(fs.readFileSync(sharedTopTimings, 'utf8'), JSON.stringify({ owner: 'other_ep' }), 'Empty shotIds must preserve shared top-level clause_timings.json');
+
+  // Silent-cinema episode with its own renders/<ep>/ and no audio/<ep>/ must not delete shared top-level audio/clause_timings.json
+  const silentRenderDir = path.join(rendersRoot, 'ep_silent');
+  fs.mkdirSync(silentRenderDir, { recursive: true });
+  fs.writeFileSync(path.join(silentRenderDir, 'silent_01.mp4'), 'silent-mp4');
+  await archive.archiveProject({
+    storyboard: { project: { id: 'ep_silent', title: 'Silent Ep' }, tts: false, shots: [{ id: 'silent_01' }] },
+    rendersRoot,
+    audioRoot,
+    outputRoot,
+    destOriginal: destOrig,
+    destFinal
+  });
+  assert.strictEqual(fs.existsSync(silentRenderDir), false, 'Silent episode render dir should be cleaned');
+  assert.strictEqual(fs.readFileSync(sharedTopTimings, 'utf8'), JSON.stringify({ owner: 'other_ep' }), 'Silent episode fallback must preserve shared top-level clause_timings.json');
+  assert.strictEqual(fs.readFileSync(sharedTopAss, 'utf8'), '[Script Info]\nTitle: Shared\n', 'Silent episode must preserve shared top-level subtitles.ass');
+
+  // Legacy top-level episode with matching shots cleans only owned shot files and preserves shared top-level files
   await archive.archiveProject({
     storyboard: { project: { id: 'legacy_ep', title: 'Legacy Ep' }, shots: [{ id: 'legacy_01' }] },
     rendersRoot,
@@ -180,6 +290,10 @@ async function testArchiveEpisodeScopedAndCleanAll() {
   assert.strictEqual(fs.existsSync(legacyClip), false, 'Archived legacy top-level shot clip should be cleaned');
   assert.strictEqual(fs.existsSync(legacyAudio), false, 'Archived legacy top-level audio should be cleaned');
   assert.strictEqual(fs.readFileSync(otherTopClip, 'utf8'), 'unrelated-mp4', 'Unrelated top-level clip must be preserved');
+  assert.strictEqual(fs.readFileSync(otherTopAudio, 'utf8'), 'unrelated-wav', 'Unrelated top-level audio must be preserved');
+  assert.strictEqual(fs.readFileSync(sharedTopAss, 'utf8'), '[Script Info]\nTitle: Shared\n', 'Legacy fallback must not unlink shared top-level subtitles.ass');
+  assert.strictEqual(fs.readFileSync(sharedTopSrt, 'utf8'), '1\n00:00:00,000 --> 00:00:01,000\nShared\n', 'Legacy fallback must not unlink shared top-level subtitles.srt');
+  assert.strictEqual(fs.readFileSync(sharedTopTimings, 'utf8'), JSON.stringify({ owner: 'other_ep' }), 'Legacy fallback must not unlink shared top-level clause_timings.json');
   assert.ok(fs.existsSync(siblingClip), 'Sibling episode dir must be preserved during legacy fallback');
   assert.ok(fs.existsSync(activeLock), 'renders/.locks/ must be preserved during legacy fallback');
 

@@ -4,6 +4,53 @@ const config = require('./config');
 const jev = require('./jev');
 const lifecycle = require('./lifecycle');
 
+function parseBalancedJsonObjectAt(str, start) {
+  let firstInner = start + 1;
+  while (
+    firstInner < str.length &&
+    (str[firstInner] === ' ' || str[firstInner] === '\t' || str[firstInner] === '\r' || str[firstInner] === '\n')
+  ) {
+    firstInner++;
+  }
+  if (firstInner >= str.length || (str[firstInner] !== '"' && str[firstInner] !== '}')) {
+    return null;
+  }
+
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let pos = start; pos < str.length; pos++) {
+    const ch = str[pos];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === '{') {
+      depth++;
+    } else if (ch === '}') {
+      depth--;
+      if (depth === 0) {
+        try {
+          const parsed = JSON.parse(str.slice(start, pos + 1));
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            return { parsed, end: pos };
+          }
+        } catch {}
+        return null;
+      }
+    }
+  }
+  return null;
+}
+
 /**
  * Extract the uploader's trailing JSON result object from noisy stdout safely.
  * Immune to earlier diagnostic log lines containing unmatched braces `{`, `}`, or quotes `"`.
@@ -11,69 +58,31 @@ const lifecycle = require('./lifecycle');
 function extractUploaderJsonResult(stdoutData) {
   if (typeof stdoutData !== 'string' || !stdoutData) return null;
 
-  // Fast path: check trimmed lines from the end for a single-line JSON object
-  const lines = stdoutData.split(/\r?\n/);
-  let fallbackCandidate = null;
-  for (let i = lines.length - 1; i >= 0; i--) {
-    const trimmed = lines[i].trim();
-    if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) continue;
-    try {
-      const parsed = JSON.parse(trimmed);
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        if ('success' in parsed || 'video_id' in parsed) {
-          return parsed;
-        }
-        if (!fallbackCandidate) fallbackCandidate = parsed;
-      }
-    } catch {}
-  }
+  let bestBoth = null;
+  let bestEither = null;
+  let bestFallback = null;
 
-  // General path: scan balanced JSON `{...}` spans starting from each `{` from end to start
-  const openIndices = [];
   for (let i = 0; i < stdoutData.length; i++) {
-    if (stdoutData[i] === '{') openIndices.push(i);
-  }
-  for (let k = openIndices.length - 1; k >= 0; k--) {
-    const start = openIndices[k];
-    let depth = 0;
-    let inString = false;
-    let escaped = false;
-    for (let pos = start; pos < stdoutData.length; pos++) {
-      const ch = stdoutData[pos];
-      if (inString) {
-        if (escaped) {
-          escaped = false;
-        } else if (ch === '\\') {
-          escaped = true;
-        } else if (ch === '"') {
-          inString = false;
-        }
-        continue;
-      }
-      if (ch === '"') {
-        inString = true;
-      } else if (ch === '{') {
-        depth++;
-      } else if (ch === '}') {
-        depth--;
-        if (depth === 0) {
-          const candidate = stdoutData.slice(start, pos + 1);
-          try {
-            const parsed = JSON.parse(candidate);
-            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-              if ('success' in parsed || 'video_id' in parsed) {
-                return parsed;
-              }
-              if (!fallbackCandidate) fallbackCandidate = parsed;
-            }
-          } catch {}
-          break;
-        }
-      }
+    if (stdoutData[i] !== '{') continue;
+    const match = parseBalancedJsonObjectAt(stdoutData, i);
+    if (!match) continue;
+
+    const { parsed, end } = match;
+    const hasSuccess = Object.prototype.hasOwnProperty.call(parsed, 'success');
+    const hasVideoId = Object.prototype.hasOwnProperty.call(parsed, 'video_id');
+
+    if (hasSuccess && hasVideoId) {
+      bestBoth = parsed;
+    } else if (hasSuccess || hasVideoId) {
+      bestEither = parsed;
+    } else {
+      bestFallback = parsed;
     }
+
+    i = end;
   }
 
-  return fallbackCandidate;
+  return bestBoth || bestEither || bestFallback;
 }
 
 async function uploadVideo({
