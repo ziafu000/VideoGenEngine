@@ -637,7 +637,7 @@ async function uploadSingleShortToTikTok({
     await pause(2000);
 
     // Inspect any post-submit modal fail-closed: abort on copyright/policy/community warnings
-    // or unrecognized dialogs; only click recognized non-violation prompts.
+    // or unrecognized/confirmation dialogs; only dismiss non-blocking prompts ("Not now" / "Lúc khác" / "Để sau").
     await handlePostSubmitModal(cdp);
 
     // 8. Chờ xác nhận điều hướng về trang quản lý nội dung (/content)

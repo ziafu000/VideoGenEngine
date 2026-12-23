@@ -393,11 +393,11 @@ npm test
 *Test Suites Included:*
 - `tests/test_axi_helpers.js` — CDP diagnostic screenshot helper and `quota-axi` preflight.
 - `tests/test_facebook_uploader.js` — Caption building, storyboard metadata extraction, and Meta Business Suite CDP helpers.
-- `tests/test_tiktok_uploader.js` — TikTok Studio exports, option validation, and modal clearance.
+- `tests/test_tiktok_uploader.js` — TikTok Studio exports, option validation, modal clearance, and fail-closed post-submit modal handling.
 - `tests/test_pipeline_loop.js` — Storyboard discovery/resolution, end-to-end FFmpeg assembly, fail-closed & TikTok `--platform=all` accounting, and Anti-Video-Doubling MD5 assertions.
 - `tests/test_headless_orchestration.js` — Provider-neutral helpers extraction & registry decoupling, selective CDP bridge tabs, headless `gateway` + local TTS orchestration, fail-closed defaults & `--allow-partial` CLI behavior, identifier sanitization, and unified `assembleStoryboard()` image/motion/silent-cinema routing.
 - `tests/test_security_and_pacing_fixes.js` — CDP proxy ACLs, Zero-Leak hook/doctor checks, command injection hygiene, multi-image clause pacing, single-pass FFmpeg composition, CDP connection pooling, VieNeu watermark defaults, and YouTube prechecks handling.
-- `tests/test_youtube_uploader_fixes.js` — YouTube upload-completion detection, checks gate before Save/Schedule, fixed-position confirmation dialogs, and staged-copy cleanup.
+- `tests/test_youtube_uploader_fixes.js` — YouTube upload-completion detection, checks gate before Save/Schedule, fixed-position confirmation dialogs, balanced noisy-stdout JSON extraction, and staged-copy cleanup.
 - `tests/test_clip_motion_and_flow_helpers.js` — Generic HyperFrames overlay components, 9:16 framing/subtitles, Flow error/credit helpers, and upload path staging.
 - `tests/test_ingredients_and_cinema_mode.js` — Exact `@Character` ingredient matching, Flow `/character` route config, `ffprobe` validation, and silent-cinema assembly.
 - `tests/test_title_card_logo.js` — RGBA PNG logo probing, translucent scrim overlays, and fallback handling in silent-cinema title cards.
@@ -412,6 +412,7 @@ npm test
 - `tests/test_lifecycle_and_cache.js` — Centralized signal/timeout lifecycle (`engine/lifecycle.js`), expanded render & TTS content-hash caching with required sidecar `.hash` validation, atomic writes, non-mutating `clause_timings.json` timings, streaming master SHA-256, and opt-in `VIDEOGEN_SYNC_DOWNLOADS`.
 - `tests/test_anti_ban_and_lockfile.js` — Isolated render/publish CDP context config, fail-closed `doctor` and uploader isolation preflight, native/WSL2 bridge port resolution, per-storyboard atomic lockfiles & stale reclaim, `.env.example` parsing validation, and CDP profile/path Zero-Leak checks.
 - `tests/test_pacing_circuit_breaker_and_staging.js` — Bounded Flow pacing jitter, fail-closed circuit breaker (CAPTCHA, human verification, rate-limit/429, visible `flow-credit-banner`, consecutive policy refusals & success reset), `--stage-only` ready-to-publish export & path-traversal/secret-scrubbing guards, and `.env.example` / `doctor` / pre-commit coverage.
+- `tests/test_archive_and_hotfixes.js` — Episode-scoped archival & safe default cleanup vs `--clean-all`, PowerShell bridge host/IP validation & quoting, MD5 deduplication on `--force` / cache-invalidated re-renders, and ElevenLabs history text normalization.
 
 ---
 
