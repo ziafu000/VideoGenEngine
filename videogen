@@ -176,7 +176,7 @@ Commands:
       providers, optional 3D runtimes, and Chrome CDP bridge status.
 
   ./videogen providers
-      List registered AI providers (google-flow, gateway, custom), capabilities
+      List registered AI providers (google-flow, gateway, gemini, custom), capabilities
       (image/video/llm/ingredients/character_sheet), default models (Nano Banana 3
       / Omni 1.2 Flash), and readiness (never prints API keys).
 

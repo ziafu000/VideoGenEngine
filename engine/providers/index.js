@@ -19,6 +19,7 @@ const helpers = require('./helpers');
 const catalog = require('./catalog');
 const googleFlowProvider = require('./google_flow');
 const gatewayProvider = require('./gateway');
+const geminiProvider = require('./gemini');
 
 const registry = new Map();
 
@@ -112,7 +113,7 @@ function validateCapabilities(provider, requirements = {}, contextLabel = 'reque
     throw new Error(`[Provider Capability Error] Provider "${pid}" không hỗ trợ tạo video (video) cho ${contextLabel}.`);
   }
   if (requirements.llm && !caps.llm) {
-    throw new Error(`[Provider Capability Error] Provider "${pid}" không hỗ trợ LLM text/vision (llm) cho ${contextLabel}. Hãy dùng --provider=gateway.`);
+    throw new Error(`[Provider Capability Error] Provider "${pid}" không hỗ trợ LLM text/vision (llm) cho ${contextLabel}. Hãy dùng --provider=gateway hoặc --provider=gemini.`);
   }
   if (requirements.video_ingredients && !caps.video_ingredients) {
     throw new Error(
@@ -132,6 +133,7 @@ function validateCapabilities(provider, requirements = {}, contextLabel = 'reque
 // Register built-in providers
 registerProvider(googleFlowProvider);
 registerProvider(gatewayProvider);
+registerProvider(geminiProvider);
 
 /**
  * Single image generation entry point via Unified Provider Registry.
@@ -452,10 +454,25 @@ async function renderStoryboard(sb, options = {}) {
       `shot "${shotId}"`
     );
 
+    const effectiveRatio = s.aspect_ratio || s.ratio || ratio;
+    const explicitFlowMode = (typeof s.flow_mode === 'string' && s.flow_mode.trim())
+      ? s.flow_mode.trim()
+      : ((typeof flowMode === 'string' && flowMode.trim()) ? flowMode.trim() : null);
+    const effectiveFlowMode = isShotImage ? null : (explicitFlowMode || (hasIngredients ? 'ingredients' : 'frames'));
+    const shotDuration = isShotImage ? null : (Number(s.duration_sec || s.duration_seconds || s.duration || clipDuration) || clipDuration);
+
     if (typeof provider.validateRequest === 'function') {
       provider.validateRequest({
         modality: target.modality,
         model: target.model,
+        shot: s,
+        ingredients: resolvedIngredients,
+        ratio: effectiveRatio,
+        resolution: s.resolution || resolution,
+        clipDuration: shotDuration,
+        sbPath,
+        baseUrl: options.baseUrl,
+        apiKey: options.apiKey,
         env
       });
     }
@@ -464,13 +481,7 @@ async function renderStoryboard(sb, options = {}) {
     const outFile = path.join(epRenderDir, `${shotId}${ext}`);
     const promptText = s.image_prompt || s.flow_prompt || s.prompt || '';
     const hasLocalMediaIngredients = resolvedIngredients.some(ing => Boolean(ing.path))
-      || Boolean(s.first_frame || s.last_frame || s.extend_from);
-    const effectiveRatio = s.aspect_ratio || s.ratio || ratio;
-    const explicitFlowMode = (typeof s.flow_mode === 'string' && s.flow_mode.trim())
-      ? s.flow_mode.trim()
-      : ((typeof flowMode === 'string' && flowMode.trim()) ? flowMode.trim() : null);
-    const effectiveFlowMode = isShotImage ? null : (explicitFlowMode || (hasIngredients ? 'ingredients' : 'frames'));
-    const shotDuration = isShotImage ? null : (Number(s.duration_sec || s.duration_seconds || s.duration || clipDuration) || clipDuration);
+      || Boolean(s.first_frame || s.last_frame || s.extend_from || s.source_video || s.video);
     const contentHash = helpers.computeShotContentHash(s, {
       isShotImage,
       resolution,
@@ -625,14 +636,22 @@ async function renderStoryboard(sb, options = {}) {
             prompt: promptText,
             outputPath: outFile,
             ratio: shot.aspect_ratio || shot.ratio || ratio,
-            resolution,
+            resolution: shot.resolution || resolution,
             model: target.model,
             modelId: target.modelId,
             modelSpec: target.spec,
+            shot,
+            sbPath,
             flowProjectUrl,
             seenHashes,
             session,
             env,
+            baseUrl: options.baseUrl,
+            apiKey: options.apiKey,
+            timeoutMs: options.timeoutMs,
+            pollIntervalMs: options.pollIntervalMs,
+            retryBaseDelayMs: options.retryBaseDelayMs,
+            fetchFn: options.fetchFn,
             circuitBreaker,
             jitterMinMs,
             jitterMaxMs,
@@ -657,7 +676,7 @@ async function renderStoryboard(sb, options = {}) {
             prompt: promptText,
             outputPath: outFile,
             ratio: shot.aspect_ratio || shot.ratio || ratio,
-            resolution,
+            resolution: shot.resolution || resolution,
             clipDuration: shotDuration,
             durationLabel: `${shotDuration} giây`,
             flowMode: effectiveFlowMode,
@@ -665,10 +684,25 @@ async function renderStoryboard(sb, options = {}) {
             model: target.model,
             modelId: target.modelId,
             modelSpec: target.spec,
+            shot,
+            sbPath,
+            firstFrame: shot.first_frame,
+            lastFrame: shot.last_frame,
+            stripAudio: Boolean(shot.strip_audio),
+            extendFrom: shot.extend_from,
+            previousInteractionId: shot.previous_interaction_id,
+            sourceVideo: shot.source_video || shot.video,
             ingredients: resolvedIngredients,
             seenVideoHashes,
             session,
             env,
+            baseUrl: options.baseUrl,
+            apiKey: options.apiKey,
+            timeoutMs: options.timeoutMs,
+            pollIntervalMs: options.pollIntervalMs,
+            retryBaseDelayMs: options.retryBaseDelayMs,
+            keepRemoteFiles: options.keepRemoteFiles,
+            fetchFn: options.fetchFn,
             circuitBreaker,
             jitterMinMs,
             jitterMaxMs,

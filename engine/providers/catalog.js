@@ -20,7 +20,8 @@ const DEFAULT_LLM_PROVIDER = 'gateway';
 
 const PROVIDER_ALIASES = {
   'google-flow': 'google-flow',
-  'gateway': 'gateway'
+  'gateway': 'gateway',
+  'gemini': 'gemini'
 };
 
 /**
@@ -147,6 +148,76 @@ const MODEL_CATALOG = {
     triggerLabels: ['Veo 3.1'],
     supportedDurations: [4, 6, 8],
     supportedResolutions: ['720p', '1080p']
+  },
+
+  // --- Official Headless Gemini API Models (Interactions + Files API) ---
+  'gemini-omni-1.2-flash': {
+    id: 'gemini-omni-1.2-flash',
+    provider: 'gemini',
+    modality: 'video',
+    displayName: 'gemini-omni-1.2-flash',
+    aliases: ['gemini-omni-1.2-flash'],
+    domLabels: ['gemini-omni-1.2-flash'],
+    triggerLabels: ['gemini-omni-1.2-flash'],
+    supportedDurations: { min: 3, max: 15, default: 10 },
+    supportedResolutions: ['360p', '720p', '1080p', '4k']
+  },
+  'gemini-nano-banana-3': {
+    id: 'gemini-nano-banana-3',
+    provider: 'gemini',
+    modality: 'image',
+    displayName: 'gemini-nano-banana-3',
+    aliases: ['gemini-nano-banana-3'],
+    domLabels: ['gemini-nano-banana-3'],
+    triggerLabels: ['gemini-nano-banana-3'],
+    resolutions: ['1K', '2K', '4K', '8K']
+  },
+  'gemini-nano-banana-2.1': {
+    id: 'gemini-nano-banana-2.1',
+    provider: 'gemini',
+    modality: 'image',
+    displayName: 'gemini-nano-banana-2.1',
+    aliases: ['gemini-nano-banana-2.1'],
+    domLabels: ['gemini-nano-banana-2.1'],
+    triggerLabels: ['gemini-nano-banana-2.1'],
+    resolutions: ['1K', '2K', '4K']
+  },
+  'gemini-3.1-flash-lite-image': {
+    id: 'gemini-3.1-flash-lite-image',
+    provider: 'gemini',
+    modality: 'image',
+    displayName: 'gemini-3.1-flash-lite-image',
+    aliases: ['gemini-3.1-flash-lite-image'],
+    domLabels: ['gemini-3.1-flash-lite-image'],
+    triggerLabels: ['gemini-3.1-flash-lite-image'],
+    resolutions: ['1K', '2K', '4K']
+  },
+  'gemini-helium': {
+    id: 'gemini-helium',
+    provider: 'gemini',
+    modality: 'llm',
+    displayName: 'gemini-helium',
+    aliases: ['gemini-helium'],
+    domLabels: ['gemini-helium'],
+    triggerLabels: ['gemini-helium']
+  },
+  'gemini-4-neon': {
+    id: 'gemini-4-neon',
+    provider: 'gemini',
+    modality: 'llm',
+    displayName: 'gemini-4-neon',
+    aliases: ['gemini-4-neon'],
+    domLabels: ['gemini-4-neon'],
+    triggerLabels: ['gemini-4-neon']
+  },
+  'gemini-4-carbon': {
+    id: 'gemini-4-carbon',
+    provider: 'gemini',
+    modality: 'llm',
+    displayName: 'gemini-4-carbon',
+    aliases: ['gemini-4-carbon'],
+    domLabels: ['gemini-4-carbon'],
+    triggerLabels: ['gemini-4-carbon']
   }
 };
 
@@ -592,6 +663,11 @@ function resolveGenerationTarget(shot = {}, sb = {}, cliOptions = {}, env = proc
     } else if (resolvedProvider === 'gateway') {
       if (modality === 'image') resolvedModelRaw = 'gpt-image-1';
       else if (modality === 'llm') resolvedModelRaw = 'gpt-4o-mini';
+      else resolvedModelRaw = null;
+    } else if (resolvedProvider === 'gemini') {
+      if (modality === 'image') resolvedModelRaw = 'gemini-nano-banana-3';
+      else if (modality === 'video') resolvedModelRaw = 'gemini-omni-1.2-flash';
+      else if (modality === 'llm') resolvedModelRaw = 'gemini-helium';
       else resolvedModelRaw = null;
     }
     modelSource = 'default';

@@ -715,6 +715,16 @@ async function checkOptionalProviders(options = {}) {
         log(`  [i] Provider gateway (HTTP): Not configured (optional — set VIDEOGEN_GATEWAY_URL in .env for LiteLLM / Vercel AI Gateway / OpenRouter)`);
       }
     }
+    const geminiH = health.gemini;
+    if (geminiH) {
+      if (geminiH.configured && geminiH.ready) {
+        log(`  [✓] Provider gemini (Headless API): ${redactDoctorText(geminiH.detail)}`);
+      } else if (geminiH.configured && !geminiH.ready) {
+        log(`  [!] Provider gemini (Headless API): Invalid configuration (${redactDoctorText(geminiH.detail)})`);
+      } else {
+        log(`  [i] Provider gemini (Headless API): Not configured (optional — set GEMINI_API_KEY in .env for Gemini Omni 1.2 Flash / Nano Banana 3 / Helium)`);
+      }
+    }
   } catch (err) {
     log(`  [i] Providers check skipped: ${err.message}`);
   }

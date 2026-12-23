@@ -11,7 +11,7 @@
  */
 
 const ALLOWED_ASPECT_RATIOS = Object.freeze(['16:9', '9:16', '1:1', '4:5']);
-const ALLOWED_RESOLUTIONS = Object.freeze(['720p', '1080p', '4k']);
+const ALLOWED_RESOLUTIONS = Object.freeze(['360p', '720p', '1080p', '4k']);
 const ALLOWED_TTS_PROVIDERS = Object.freeze(['vieneu', 'f5-tts', 'f5', 'f5tts', 'kokoro', 'elevenlabs']);
 const ALLOWED_VISIBILITIES = Object.freeze(['public', 'unlisted', 'private', 'scheduled']);
 const ALLOWED_RENDER_MODES = Object.freeze(['video', 'image']);
@@ -496,6 +496,16 @@ function validateStoryboard(sb, options = {}) {
 
       checkFilePath(shot.image, `${sPath}.image`);
       checkFilePath(shot.reference_video, `${sPath}.reference_video`);
+      checkFilePath(shot.first_frame, `${sPath}.first_frame`);
+      checkFilePath(shot.last_frame, `${sPath}.last_frame`);
+      checkFilePath(shot.extend_from, `${sPath}.extend_from`);
+      checkFilePath(shot.source_video, `${sPath}.source_video`);
+      checkFilePath(shot.video, `${sPath}.video`);
+      checkBoolean(shot.strip_audio, `${sPath}.strip_audio`);
+      checkString(shot.previous_interaction_id, `${sPath}.previous_interaction_id`);
+      checkEnum(shot.aspect_ratio, ALLOWED_ASPECT_RATIOS, `${sPath}.aspect_ratio`);
+      checkEnum(shot.ratio, ALLOWED_ASPECT_RATIOS, `${sPath}.ratio`);
+      checkEnum(shot.resolution, ALLOWED_RESOLUTIONS, `${sPath}.resolution`, true);
 
       if (shot.voice !== undefined && shot.voice !== null) {
         if (!isPlainObject(shot.voice)) {

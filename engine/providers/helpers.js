@@ -390,6 +390,8 @@ function redactProviderSecrets(text, secrets = null) {
   out = out.replace(/((?<![A-Za-z0-9_-])(?:x-goog-api-key|x-api-key|authorization)\s*[:=]\s*)([^\s,;'"`]+)/gi, '$1[REDACTED]');
   out = out.replace(/([?&](?:key|api_key|apikey|token)=)([^&\s'"`]+)/gi, '$1[REDACTED]');
   out = out.replace(/\bAIza[0-9A-Za-z_-]{20,}\b/g, '[REDACTED]');
+  out = out.replace(/\bAQ\.[0-9A-Za-z_-]{20,}\b/g, '[REDACTED]');
+  out = out.replace(/\bya29\.[0-9A-Za-z._-]{10,}\b/g, '[REDACTED]');
   out = out.replace(/(?<![A-Za-z0-9_-])((?:sk|pk|vg|vck|litellm|api)[_-][A-Za-z0-9._-]{8,})/gi, '[REDACTED]');
   return out;
 }

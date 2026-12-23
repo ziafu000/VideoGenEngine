@@ -49,7 +49,7 @@ Building automated video production pipelines often devolves into brittle glue s
 | Systems Dimension | Ad-Hoc Scripts & Manual NLE Workflows | VideoGenEngine Core Backend |
 | :--- | :--- | :--- |
 | **Architecture & Declarative Schema** | Imperative glue scripts, hardcoded media paths, and format-specific pipelines | **Structured JSON Storyboard Schema** (6 orthogonal parameter dimensions: geometry, timeline, voice, visuals, subtitles, audio mix) with strict workspace isolation |
-| **Provider Abstraction & Pluggable Adapters** | Tightly coupled to a single vendor SDK or manual browser exports | **Unified Provider Registry & Adapter Gateway**: remote & local OpenAI-compatible **HTTP API Gateways** (`gateway`: LiteLLM / Vercel AI Gateway / OpenRouter / local loopback endpoints), custom **`registerProvider()` adapters**, and a pluggable **Chrome CDP browser adapter** (`google-flow`: Omni 1.2 Flash / Nano Banana 3 / Veo 3.1, with 1080p upscale & 70ms Jev fallback) |
+| **Provider Abstraction & Pluggable Adapters** | Tightly coupled to a single vendor SDK or manual browser exports | **Unified Provider Registry & Adapter Gateway**: official headless **Gemini API** (`gemini`: `gemini-omni-1.2-flash`, `gemini-nano-banana-3`, `gemini-helium`/`4-neon`/`4-carbon` via zero-dep Node `fetch`), remote & local OpenAI-compatible **HTTP API Gateways** (`gateway`: LiteLLM / Vercel AI Gateway / OpenRouter / local loopback endpoints), custom **`registerProvider()` adapters**, and a pluggable **Chrome CDP browser adapter** (`google-flow`: Omni 1.2 Flash / Nano Banana 3 / Veo 3.1, with 1080p upscale & 70ms Jev fallback) |
 | **3D Previz & Asset Consistency** | Prompt guesswork, inconsistent geometry, and character drift across shots | **Headless Blender 3D Previz & Lookdev** (`./videogen previz`) + **Forma Parametric `.glb` Assets** (`./videogen asset3d`) + `@Character` ingredient references |
 | **Voice & Deterministic Compositing** | Unsynced dialogue, container timebase freezes (`-c copy`), and manual captioning | **Local & Cloud Neural TTS** (VieNeu-TTS / F5-TTS / ElevenLabs), single-pass **FFmpeg Concat Filter**, **HyperFrames** overlays, **`libass` ASS subtitles**, and MD5 deduplication guards |
 | **Reproducible CLI Orchestration & Scheduling** | Hours of manual NLE stitching and repetitive dashboard uploads | **Deterministic Headless CLI** (`./videogen run`, `./videogen loop`) with content-hash caching, preflight diagnostics (`doctor`), and automated multi-platform scheduling (YouTube, Facebook Reels, TikTok) |
@@ -76,7 +76,7 @@ VideoGenEngine is architected with a **100% hard boundary** between the open-sou
 
 **VideoGenEngine v2.0** operates as a modular, parameter-driven backend orchestrating pluggable media providers, local neural/3D runtimes, and deterministic FFmpeg compositing from declarative JSON storyboards:
 
-1. 🔌 **Unified Provider Registry & Pluggable Adapters:** Routes image, video, character-sheet, and LLM calls through `engine/providers/` with a 5-level override chain (`CLI > Shot > Storyboard > .env > Default`), supporting official OpenAI-compatible HTTP API gateways (`gateway`), custom `registerProvider()` adapters, and the optional `google-flow` browser adapter — alongside separate local offline neural TTS (`vieneu`, `f5-tts`) and optional `elevenlabs` CDP TTS (`engine/tts.js`), plus headless Blender/Forma 3D runtimes (`engine/previz.js`, `engine/forma.js`).
+1. 🔌 **Unified Provider Registry & Pluggable Adapters:** Routes image, video, character-sheet, and LLM calls through `engine/providers/` with a 5-level override chain (`CLI > Shot > Storyboard > .env > Default`), supporting the official pure-headless Gemini API adapter (`gemini`), OpenAI-compatible HTTP API gateways (`gateway`), custom `registerProvider()` adapters, and the optional `google-flow` browser adapter — alongside separate local offline neural TTS (`vieneu`, `f5-tts`) and optional `elevenlabs` CDP TTS (`engine/tts.js`), plus headless Blender/Forma 3D runtimes (`engine/previz.js`, `engine/forma.js`).
 2. 🧠 **TypeSafe Jev System One AI Decider:** Sub-second semantic decision engine (`jev-latest`) evaluating pre-flight prompt safety, detecting Google Flow policy refusals in 5–10s (instead of hanging for 240s), monitoring cloud 1080p upscale errors (~70ms fallback), and verifying upload metadata.
 3. 🎛️ **Universal Declarative Architecture (The 6-Dimensional Parameter Matrix):**
    Zero format lock-in. Any production format is declared through 6 orthogonal parameter dimensions in storyboard JSON (`geometry`, `timeline`, `voice`, `visuals`, `subtitles`, `audio_mix`):
@@ -118,8 +118,9 @@ VideoGenEngine is architected with a **100% hard boundary** between the open-sou
 │                                                                        │
 │  2. UNIFIED PROVIDER REGISTRY (`engine/providers/`, `engine/flow.js`)  │
 │     ├── 5-level override: CLI > Shot > Storyboard > .env > Default     │
-│     ├── `google-flow` (CDP: Omni 1.2 Flash / Nano Banana 3 / Veo 3.1)  │
+│     ├── `gemini` (Headless Interactions+Files API: Omni 1.2 / NB3 / LLM)│
 │     ├── `gateway` (Zero-dep Node 20 fetch: Image / Video / LLM Vision) │
+│     ├── `google-flow` (CDP: Omni 1.2 Flash / Nano Banana 3 / Veo 3.1)  │
 │     └── Pre-render capability checks, provider/model cache hash, Jev   │
 │                                                                        │
 │  3. VOICEOVER SYNTHESIS (`engine/tts.js`, `vieneu_engine.py`, `f5_engine.py`)
@@ -216,8 +217,8 @@ Or launch Chrome manually for the **render** context (`--remote-debugging-port=9
 
 | Command | Action | Description |
 | :--- | :--- | :--- |
-| `./videogen doctor` | **Health & Security Audit** | Checks Node.js, FFmpeg/FFprobe, OS paths, Render/Publish CDP bridges & fail-closed isolation preflight, Flow anti-ban pacing & circuit-breaker guardrails (`FLOW_JITTER_*`, `FLOW_CIRCUIT_BREAKER_THRESHOLD`), Providers (`google-flow` / `gateway`), `quota-axi` preflight, optional Blender/Forma 3D capabilities, pre-commit hook, and runs the Zero-Leak audit. |
-| `./videogen providers` | **Provider Registry** | Lists all registered AI providers (`google-flow`, `gateway`), capabilities (`image`, `video`, `video_ingredients`, `character_sheet`, `llm`), default models, and live readiness (never prints API keys). |
+| `./videogen doctor` | **Health & Security Audit** | Checks Node.js, FFmpeg/FFprobe, OS paths, Render/Publish CDP bridges & fail-closed isolation preflight, Flow anti-ban pacing & circuit-breaker guardrails (`FLOW_JITTER_*`, `FLOW_CIRCUIT_BREAKER_THRESHOLD`), Providers (`google-flow` / `gateway` / `gemini`), `quota-axi` preflight, optional Blender/Forma 3D capabilities, pre-commit hook, and runs the Zero-Leak audit. |
+| `./videogen providers` | **Provider Registry** | Lists all registered AI providers (`google-flow`, `gateway`, `gemini`), capabilities (`image`, `video`, `video_ingredients`, `character_sheet`, `llm`), default models, and live readiness (never prints API keys). |
 | `./videogen bridge [status]` | **Bridge Health** | Reports Render/Publish CDP bridges & isolation status (`status`), or auto-spawns the Render Chrome bridge (and WSL2 TCP proxy if applicable). |
 | `./videogen explainer <transcript.txt \| "text"> [--scenes=scenes.json] [--out=storyboard.json]` | **Clause Storyboard Builder** | Segments a transcript into timed visual clauses, assigns visual strategies (`LITERAL`, `METAPHOR`, `TITLE_CARD`, `SPLIT_SCREEN`, `POSE_CHURN`), optionally loads JSON-only scene overrides (`--scenes`), and builds a static-cut storyboard JSON. |
 | `./videogen character <sb> [--force] [--provider=<name>] [--image-model=<id>]` | **Character Assets** | Automates character creation on Google Flow's `/character` route from `storyboard.characters` (default `Nano Banana 3`; backward-compatible with `Nano Banana Pro`). Skips exact-name matches unless `--force` is set. |
@@ -332,7 +333,7 @@ VideoGen/
 │   ├── cdp.js                # WebSocket & HTTP Chrome DevTools client, render/publish isolation preflight & screenshot helpers
 │   ├── bridge.js             # Render/publish Chrome CDP & WSL2 proxy health verification
 │   ├── cdp_proxy.js          # Loopback/WSL-restricted TCP forwarder (9223 -> 9222)
-│   ├── providers/            # Zero-dep Unified Provider Registry (`catalog`, `helpers`, `index`, `google_flow`, `gateway`)
+│   ├── providers/            # Zero-dep Unified Provider Registry (`catalog`, `helpers`, `index`, `google_flow`, `gateway`, `gemini`)
 │   ├── flow.js               # Google Flow automation (generic model selector, chips, media upload, downloads)
 │   ├── previz.js             # Headless Blender 3D Base Reference & Lookdev orchestrator & MD5 cache
 │   ├── blender_templates/    # Headless Blender 4.x Python previz scene/camera renderer
@@ -414,6 +415,7 @@ npm test
 - `tests/test_pacing_circuit_breaker_and_staging.js` — Bounded Flow pacing jitter, fail-closed circuit breaker (CAPTCHA, human verification, rate-limit/429, visible `flow-credit-banner`, consecutive policy refusals & success reset), `--stage-only` ready-to-publish export & path-traversal/secret-scrubbing guards, and `.env.example` / `doctor` / pre-commit coverage.
 - `tests/test_archive_and_hotfixes.js` — Episode-scoped archival & safe default cleanup vs `--clean-all`, PowerShell bridge host/IP validation & quoting, MD5 deduplication on `--force` / cache-invalidated re-renders, and ElevenLabs history text normalization.
 - `tests/test_subtitles_and_reliability.js` — Subtitle window clamping & ASS/SRT parity, configurable `bgm_start_sec` & ASS path escaping, episode-scoped `verifyRenderedShots`, atomic `publication_manifest.json` locking & case-insensitive quota/429 detection, fail-closed upload schedules, YouTube thumbnail staging, bounded CDP connect/retention, lazy `config.js` detection, `winPathCache` invalidation, Python TTS timeouts/device logging, and Shorts/HyperFrames escaping.
+- `tests/test_gemini_provider.js` — Offline loopback HTTP mock E2E suite for headless `engine/providers/gemini.js`: Interactions + resumable Files API (`gemini-omni-1.2-flash` T2V/first-frame/first+last-frame/R2V/prompt-based extension/edit, `strip_audio` FFmpeg pre-process, `PROCESSING -> ACTIVE` polling & `DELETE` cleanup, natural-language media binding without deprecated tags, regional empty-output fail-closed `GEMINI_REGIONAL_OR_EMPTY_OUTPUT`), `gemini-nano-banana-3` `v1`/`v1beta` opt-in & `max_output_tokens` omission, `gemini-helium`/`gemini-4-neon`/`gemini-4-carbon` text & vision, `429`/`503` retry/backoff, `x-goog-api-key` header-only & redaction, SSRF guards, and zero Chrome CDP calls.
 
 ---
 
@@ -421,8 +423,8 @@ npm test
 
 VideoGenEngine is designed around a **provider-agnostic architecture** that prioritizes official APIs and local open-weight runtimes for production workloads:
 
-- **Recommended Primary Adapters:** Use the official OpenAI-compatible HTTP API adapter (`gateway` via LiteLLM, Vercel AI Gateway, OpenRouter, or self-hosted/local endpoints), custom `registerProvider()` integrations, and 100% local open-weight tools (**VieNeu-TTS**, **F5-TTS**, **Blender**, **Forma**, and **FFmpeg**) for reliable, reproducible, and compliant production pipelines.
-- **Optional Browser-Automation Adapters:** Optional Chrome DevTools Protocol (CDP) adapters (such as `google-flow`, `elevenlabs`, and studio uploaders) are provided strictly for user-owned local workflows. Users who enable them are responsible for ensuring their usage complies with each third-party service's Terms of Service, rate limits, and platform policies.
+- **Recommended Primary Adapters:** Use the official pure-headless Gemini API adapter (`gemini` via `GEMINI_API_KEY` — supporting `gemini-omni-1.2-flash`, `gemini-nano-banana-3` / `2.1` / `3.1-flash-lite-image`, and `gemini-helium` / `gemini-4-neon` / `gemini-4-carbon`; note that uploading videos for Gemini Omni edits, extensions, or references is regionally restricted in the EEA, Switzerland, the UK, and some US states and fails closed with `GEMINI_REGIONAL_OR_EMPTY_OUTPUT`), the official OpenAI-compatible HTTP API adapter (`gateway` via LiteLLM, Vercel AI Gateway, OpenRouter, or self-hosted/local endpoints), custom `registerProvider()` integrations, and 100% local open-weight tools (**VieNeu-TTS**, **F5-TTS**, **Blender**, **Forma**, and **FFmpeg**) for reliable, reproducible, and compliant production pipelines.
+- **Optional Browser-Automation Adapters (No Private-API Reverse Engineering in Core Runtime):** Optional Chrome DevTools Protocol (CDP) adapters (such as `google-flow`, `elevenlabs`, and studio uploaders) are provided strictly for user-owned local workflows. VideoGenEngine deliberately keeps private-API reverse-engineering tools (such as `reverse-api-engineer`) out of the core runtime and never harvests cookies or HAR archives. Users who enable CDP adapters are responsible for ensuring their usage complies with each third-party service's Terms of Service, rate limits, and platform policies.
 - **Synthetic Media Disclosure:** Creators publishing generated outputs are recommended to enable platform AI and synthetic-media disclosures (e.g., YouTube altered or synthetic content labels) in accordance with each platform's policies.
 
 ---

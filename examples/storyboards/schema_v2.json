@@ -442,7 +442,7 @@
     },
     "resolution": {
       "type": "string",
-      "enum": ["720p", "1080p", "4k", "4K"]
+      "enum": ["360p", "720p", "1080p", "4k", "4K"]
     },
     "ttsProvider": {
       "type": "string",
@@ -519,6 +519,16 @@
         "model": { "type": "string", "minLength": 1 },
         "image_model": { "type": "string", "minLength": 1 },
         "video_model": { "type": "string", "minLength": 1 },
+        "aspect_ratio": { "$ref": "#/$defs/aspectRatio" },
+        "ratio": { "$ref": "#/$defs/aspectRatio" },
+        "resolution": { "$ref": "#/$defs/resolution" },
+        "first_frame": { "type": ["string", "null"] },
+        "last_frame": { "type": ["string", "null"] },
+        "strip_audio": { "type": "boolean" },
+        "extend_from": { "type": ["string", "null"] },
+        "previous_interaction_id": { "type": ["string", "null"] },
+        "source_video": { "type": ["string", "null"] },
+        "video": { "type": ["string", "null"] },
         "characters": {
           "type": "array",
           "items": { "type": "string", "minLength": 1 }
