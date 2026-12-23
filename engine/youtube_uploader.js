@@ -308,6 +308,11 @@ async function runUpload(args, deps = {}) {
   const title = args.title || path.basename(videoFile, path.extname(videoFile));
   const description = args.description || '';
   const schedData = parseScheduleTime(args.schedule);
+  if (args.schedule && !schedData) {
+    throw new Error(
+      `Invalid YouTube schedule format: ${JSON.stringify(args.schedule)}. Expected "DD/MM/YYYY HH:mm" or "YYYY-MM-DD HH:mm".`
+    );
+  }
   const visibility = schedData ? 'scheduled' : ((args.visibility || 'unlisted').toLowerCase());
   const thumbnail = args.thumbnail && fs.existsSync(args.thumbnail) ? args.thumbnail : null;
 
@@ -579,11 +584,11 @@ async function runUpload(args, deps = {}) {
           selector: 'input#file-loader[type="file"], input[type="file"][accept*="image"]'
         });
         if (thumbNode && thumbNode.nodeId) {
-          thumbHandedToChrome = true;
           await client.send('DOM.setFileInputFiles', {
             files: [stagedThumb.winPath],
             nodeId: thumbNode.nodeId
           });
+          thumbHandedToChrome = true;
           console.error(`✓ Đã nạp thumbnail thành công.`);
         }
       } catch (thumbErr) {

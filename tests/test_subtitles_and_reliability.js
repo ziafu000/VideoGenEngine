@@ -460,6 +460,85 @@ async function runAllTests() {
     assert.ok(ytFilesPassed.includes('C:\\Staged\\yt_thumb.png'), 'YouTube uploader must pass staged thumbnail path to Chrome');
     assert.ok(removedCalls.some(c => c.sourcePath === dummyThumb), 'YouTube uploader must clean up staged thumbnail in finally');
 
+    // YouTube uploader must fail closed on invalid explicit schedule before opening Chrome
+    let ytInvalidSchedOpenedTab = false;
+    await assert.rejects(
+      () => ytUploader.runUpload(
+        { video: dummyVid, title: 'Bad Schedule', schedule: 'not-a-valid-schedule', visibility: 'public' },
+        {
+          verifyIsolation: async () => ({ ok: true }),
+          openTab: async () => {
+            ytInvalidSchedOpenedTab = true;
+            return { webSocketDebuggerUrl: 'ws://127.0.0.1:9224/fake' };
+          }
+        }
+      ),
+      /Invalid YouTube schedule format/i,
+      'YouTube uploader must fail closed on invalid explicit schedule'
+    );
+    assert.strictEqual(ytInvalidSchedOpenedTab, false, 'YouTube uploader must reject invalid schedule before opening Chrome');
+
+    // If thumbnail DOM.setFileInputFiles fails and the upload fails before completion, staged thumbnail must still be cleaned up
+    const thumbFailRemoved = [];
+    const ytThumbFailClient = {
+      ready: Promise.resolve(),
+      enableDialogHandling: async () => {},
+      dismissModals: async () => [],
+      captureDiagnosticScreenshot: async () => null,
+      close: () => {},
+      send: async (method, params) => {
+        if (method === 'Runtime.evaluate') return { result: { objectId: '1' } };
+        if (method === 'DOM.requestNode') return { nodeId: 11 };
+        if (method === 'DOM.getDocument') return { root: { nodeId: 1 } };
+        if (method === 'DOM.querySelector') return { nodeId: 22 };
+        if (method === 'DOM.setFileInputFiles' && params.nodeId === 22) {
+          throw new Error('Simulated thumbnail setFileInputFiles failure');
+        }
+        return {};
+      },
+      eval: async (expr) => {
+        if (expr.includes('accounts.google.com')) return true;
+        if (expr === 'window.location.href') return 'https://studio.youtube.com/channel/test';
+        if (expr.includes('#create-icon') || expr.includes('text-item-0')) return 'clicked';
+        if (expr.includes('fillPolymerBox')) return { actualTitle: 'Thumb Fail', actualDesc: '' };
+        if (expr.includes('ytcp-video-title') && expr.includes('ytcp-video-description')) {
+          return { title: 'Thumb Fail', desc: '' };
+        }
+        if (expr.includes('readUploadStateInDom')) {
+          return { footer: 'Daily upload limit reached', panels: [], quotaExceeded: true };
+        }
+        if (expr.includes('next-button')) return 'next';
+        if (expr.includes('tp-yt-paper-radio-button[name=')) return true;
+        return null;
+      }
+    };
+    await assert.rejects(
+      () => ytUploader.runUpload(
+        { video: dummyVid, thumbnail: dummyThumb, title: 'Thumb Fail', visibility: 'unlisted' },
+        {
+          verifyIsolation: async () => ({ ok: true }),
+          openTab: async () => ({ webSocketDebuggerUrl: 'ws://127.0.0.1:9224/fake' }),
+          createClient: () => ytThumbFailClient,
+          sleep: async () => {},
+          stageUpload: (p) => ({ winPath: `C:\\Staged\\${path.basename(p)}`, stagedPath: `${p}.staged` }),
+          removeStagedUpload: (stagedPath, sourcePath) => {
+            thumbFailRemoved.push({ stagedPath, sourcePath });
+            return true;
+          }
+        }
+      ),
+      /Daily upload limit reached/i
+    );
+    assert.ok(
+      thumbFailRemoved.some(c => c.sourcePath === dummyThumb),
+      'Staged thumbnail must be cleaned up when DOM.setFileInputFiles fails before upload completion'
+    );
+    assert.strictEqual(
+      thumbFailRemoved.some(c => c.sourcePath === dummyVid),
+      false,
+      'Staged video handed to Chrome must be preserved when upload did not complete'
+    );
+
     // 6b. Facebook object parseScheduleTime + short captions + dead code removal
     const fbSchedDmy = fbUploader.parseScheduleTime({ date: '25/12/2026', time: '09:30' });
     assert.deepStrictEqual(fbSchedDmy, {
@@ -524,6 +603,25 @@ async function runAllTests() {
       }
     );
     assert.strictEqual(fbShortRes.confirmed, true, 'Short 3-char Facebook Reel caption must succeed');
+
+    // Invalid explicit Facebook schedule must fail closed before touching Chrome (never fall back to Publish)
+    let fbInvalidSchedOpenedTab = false;
+    await assert.rejects(
+      () => fbUploader.uploadReel(
+        { videoPath: dummyVid, caption: 'Scheduled Reel', schedule: { date: '2026-02-30', time: '09:30' } },
+        {
+          verifyIsolation: async () => ({ ok: true }),
+          openTab: async () => {
+            fbInvalidSchedOpenedTab = true;
+            return { webSocketDebuggerUrl: 'ws://127.0.0.1:9224/fb' };
+          },
+          jev: { screenPrompt: () => ({ safe: true }) }
+        }
+      ),
+      /Invalid Facebook schedule format/i,
+      'Facebook uploader must fail closed on invalid calendar object schedule'
+    );
+    assert.strictEqual(fbInvalidSchedOpenedTab, false, 'Facebook uploader must reject invalid schedule before opening Chrome');
 
     // 6c. TikTok ISO & DMY schedule parsing + fail-closed invalid schedule
     assert.deepStrictEqual(

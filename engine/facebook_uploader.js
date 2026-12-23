@@ -380,6 +380,11 @@ async function uploadReel({
 
   const schedTarget = schedule || (storyboard?.facebook?.schedule) || (storyboard?.schedule) || null;
   const schedData = parseScheduleTime(schedTarget);
+  if (!draft && schedTarget && !schedData) {
+    throw new Error(
+      `Invalid Facebook schedule format: ${JSON.stringify(schedTarget)}. Expected "DD/MM/YYYY HH:mm", "YYYY-MM-DD HH:mm", or { date, time }.`
+    );
+  }
   const postureLabel = draft ? 'LƯU BẢN NHÁP (DRAFT)' : (schedData ? `LÊN LỊCH (${schedData.date} lúc ${schedData.time})` : 'XUẤT BẢN NGAY (PUBLISH)');
 
   let staged = null;
