@@ -455,6 +455,7 @@ async function renderStoryboard(sb, options = {}) {
     );
 
     const effectiveRatio = s.aspect_ratio || s.ratio || ratio;
+    const effectiveResolution = s.resolution || resolution;
     const explicitFlowMode = (typeof s.flow_mode === 'string' && s.flow_mode.trim())
       ? s.flow_mode.trim()
       : ((typeof flowMode === 'string' && flowMode.trim()) ? flowMode.trim() : null);
@@ -468,7 +469,7 @@ async function renderStoryboard(sb, options = {}) {
         shot: s,
         ingredients: resolvedIngredients,
         ratio: effectiveRatio,
-        resolution: s.resolution || resolution,
+        resolution: effectiveResolution,
         clipDuration: shotDuration,
         sbPath,
         baseUrl: options.baseUrl,
@@ -484,7 +485,7 @@ async function renderStoryboard(sb, options = {}) {
       || Boolean(s.first_frame || s.last_frame || s.extend_from || s.source_video || s.video);
     const contentHash = helpers.computeShotContentHash(s, {
       isShotImage,
-      resolution,
+      resolution: effectiveResolution,
       ratio: effectiveRatio,
       clipDuration: shotDuration,
       flowMode: effectiveFlowMode,

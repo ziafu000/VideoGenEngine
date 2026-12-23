@@ -1,7 +1,6 @@
 'use strict';
 
 const assert = require('assert');
-const crypto = require('crypto');
 const fs = require('fs');
 const http = require('http');
 const os = require('os');
@@ -187,7 +186,7 @@ function assertNoDeprecatedTags(payload) {
     }
 
     const srcVideoWithAudio = path.join(tmpDir, 'source_2s_audio.mp4');
-    const srcVideoBufA = createSyntheticMp4(srcVideoWithAudio, { color: 'blue', duration: 2.0, withAudio: true });
+    createSyntheticMp4(srcVideoWithAudio, { color: 'blue', duration: 2.0, withAudio: true });
     assert.strictEqual(countAudioStreams(srcVideoWithAudio), 1, 'Synthetic source video must start with 1 audio stream');
 
     const srcVideoLong = path.join(tmpDir, 'source_12s.mp4');
@@ -989,6 +988,15 @@ function assertNoDeprecatedTags(payload) {
     forceBadUploadUrl = 'https://evil.example.com/steal-key';
     await assert.rejects(
       () => gemini.uploadGeminiFile(frameStart, commonOpts),
+      (err) => err.code === 'PROVIDER_SSRF_BLOCKED' && err.fatal === true
+    );
+    // Untrusted https://.../files/... URLs must NEVER be mistaken for trusted Gemini File URIs
+    await assert.rejects(
+      () => gemini.generateVideo({ ...commonOpts, prompt: 'Evil file URI', firstFrame: 'https://evil.example.com/files/pwned', outputPath: path.join(tmpDir, 'bad_uri.mp4') }),
+      (err) => err.code === 'PROVIDER_SSRF_BLOCKED' && err.fatal === true
+    );
+    await assert.rejects(
+      () => gemini.generateText({ ...commonOpts, prompt: 'Evil vision URI', images: ['https://evil.example.com/files/pwned'] }),
       (err) => err.code === 'PROVIDER_SSRF_BLOCKED' && err.fatal === true
     );
     console.log('  [PASS] Retry/backoff, redaction, missing-key & SSRF guards verified.\n');

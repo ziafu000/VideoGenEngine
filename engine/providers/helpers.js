@@ -320,6 +320,10 @@ function computeShotContentHash(shot = {}, options = {}) {
   const extendFromFp = computeMediaRefFingerprint(rawExtendFrom, fpCtx);
   if (extendFromFp) parts.push(`extend_from=${extendFromFp}`);
 
+  const rawSourceVideo = pickDefined(options.sourceVideo, options.source_video, shot.source_video, shot.video);
+  const sourceVideoFp = computeMediaRefFingerprint(rawSourceVideo, fpCtx);
+  if (sourceVideoFp) parts.push(`source_video=${sourceVideoFp}`);
+
   const rawPrevInteractionId = pickDefined(
     options.previousInteractionId,
     options.previous_interaction_id,

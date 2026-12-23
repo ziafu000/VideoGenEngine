@@ -303,15 +303,33 @@ function resolveHttpErrorCode(status) {
   return 'PROVIDER_HTTP_ERROR';
 }
 
-function isGeminiFileUri(value) {
+function pickDefined(...values) {
+  for (const v of values) {
+    if (v !== undefined) return v;
+  }
+  return undefined;
+}
+
+function isGeminiFileUri(value, baseUrl = DEFAULT_BASE_URL) {
   if (typeof value !== 'string') return false;
   const trimmed = value.trim();
   if (!trimmed) return false;
   if (/^files\/[a-zA-Z0-9_-]+$/i.test(trimmed)) return true;
   try {
     const parsed = new URL(trimmed);
-    return (parsed.protocol === 'https:' || (parsed.protocol === 'http:' && isLoopbackHost(parsed.hostname)))
-      && /\/files\/[a-zA-Z0-9_-]+/i.test(parsed.pathname);
+    if (!/\/files\/[a-zA-Z0-9_-]+/i.test(parsed.pathname)) return false;
+    const host = normalizeHost(parsed.hostname);
+    if (parsed.protocol === 'https:' && host === 'generativelanguage.googleapis.com') {
+      return true;
+    }
+    if ((parsed.protocol === 'http:' || parsed.protocol === 'https:') && isLoopbackHost(host) && baseUrl) {
+      try {
+        return parsed.origin === new URL(baseUrl).origin;
+      } catch {
+        return false;
+      }
+    }
+    return false;
   } catch {
     return false;
   }
@@ -586,12 +604,20 @@ async function geminiJsonRequest(url, {
   options = {}
 } = {}) {
   const effectiveDeadline = Number.isFinite(deadline) ? deadline : (Date.now() + cfg.timeoutMs);
+  let requestBody;
+  if (body !== undefined) {
+    if (typeof body === 'string' || Buffer.isBuffer(body) || body instanceof Uint8Array) {
+      requestBody = body;
+    } else {
+      requestBody = JSON.stringify(body);
+    }
+  }
   const res = await helpers.fetchWithRetry(
     url,
     {
       method,
       headers,
-      body: body !== undefined ? (typeof body === 'string' || Buffer.isBuffer(body) || body instanceof Uint8Array ? body : JSON.stringify(body)) : undefined,
+      body: requestBody,
       signal: options.signal
     },
     {
@@ -1057,25 +1083,15 @@ function extractRefString(entry) {
 function collectVideoInputs(options = {}) {
   const shot = (options.shot && typeof options.shot === 'object') ? options.shot : {};
 
-  const firstFrame = extractRefString(options.firstFrame !== undefined ? options.firstFrame : (options.first_frame !== undefined ? options.first_frame : shot.first_frame));
-  const lastFrame = extractRefString(options.lastFrame !== undefined ? options.lastFrame : (options.last_frame !== undefined ? options.last_frame : shot.last_frame));
-  const extendFrom = extractRefString(options.extendFrom !== undefined ? options.extendFrom : (options.extend_from !== undefined ? options.extend_from : shot.extend_from));
-  const editVideo = extractRefString(options.sourceVideo !== undefined ? options.sourceVideo : (options.video !== undefined ? options.video : (shot.source_video !== undefined ? shot.source_video : shot.video)));
-  const previousInteractionId = (() => {
-    const raw = options.previousInteractionId !== undefined
-      ? options.previousInteractionId
-      : (options.previous_interaction_id !== undefined ? options.previous_interaction_id : shot.previous_interaction_id);
-    return (typeof raw === 'string' && raw.trim()) ? raw.trim() : null;
-  })();
-  const stripAudio = Boolean(
-    options.stripAudio !== undefined
-      ? options.stripAudio
-      : (options.strip_audio !== undefined ? options.strip_audio : shot.strip_audio)
-  );
-  const explicitTask = (() => {
-    const raw = options.task !== undefined ? options.task : shot.video_task;
-    return (typeof raw === 'string' && raw.trim()) ? raw.trim().toLowerCase() : null;
-  })();
+  const firstFrame = extractRefString(pickDefined(options.firstFrame, options.first_frame, shot.first_frame));
+  const lastFrame = extractRefString(pickDefined(options.lastFrame, options.last_frame, shot.last_frame));
+  const extendFrom = extractRefString(pickDefined(options.extendFrom, options.extend_from, shot.extend_from));
+  const editVideo = extractRefString(pickDefined(options.sourceVideo, options.video, shot.source_video, shot.video));
+  const rawPrevId = pickDefined(options.previousInteractionId, options.previous_interaction_id, shot.previous_interaction_id);
+  const previousInteractionId = (typeof rawPrevId === 'string' && rawPrevId.trim()) ? rawPrevId.trim() : null;
+  const stripAudio = Boolean(pickDefined(options.stripAudio, options.strip_audio, shot.strip_audio));
+  const rawTask = pickDefined(options.task, shot.video_task);
+  const explicitTask = (typeof rawTask === 'string' && rawTask.trim()) ? rawTask.trim().toLowerCase() : null;
 
   const refImages = [];
   const refVideos = [];
@@ -1153,16 +1169,16 @@ function validateVideoContract(options = {}) {
   const shot = (options.shot && typeof options.shot === 'object') ? options.shot : {};
   const ratio = normalizeVideoAspectRatio(options.ratio || shot.aspect_ratio || shot.ratio || '16:9');
   const resolution = normalizeVideoResolution(options.resolution || shot.resolution || '720p');
-  const rawDur = options.clipDuration !== undefined
-    ? options.clipDuration
-    : (options.durationSeconds !== undefined
-      ? options.durationSeconds
-      : (options.duration !== undefined
-        ? options.duration
-        : (shot.duration_seconds !== undefined
-          ? shot.duration_seconds
-          : (shot.duration_sec !== undefined ? shot.duration_sec : shot.duration))));
+  const rawDur = pickDefined(
+    options.clipDuration,
+    options.durationSeconds,
+    options.duration,
+    shot.duration_seconds,
+    shot.duration_sec,
+    shot.duration
+  );
   const durationSeconds = parseDurationSeconds(rawDur, 10);
+  const activeBaseUrl = validateBaseUrl(options.baseUrl);
 
   const inputs = collectVideoInputs(options);
   const {
@@ -1250,7 +1266,7 @@ function validateVideoContract(options = {}) {
       );
     }
     for (const src of sourceVideos) {
-      if (isGeminiFileUri(src)) {
+      if (isGeminiFileUri(src, activeBaseUrl)) {
         throw helpers.createProviderError(
           'strip_audio cannot be applied to a remote Gemini File API URI; provide a local video file.',
           { code: 'PROVIDER_INVALID_INPUT', provider: 'gemini', fatal: true, retryable: false }
@@ -1261,7 +1277,7 @@ function validateVideoContract(options = {}) {
 
   // 6. Validate local source video duration <= 10s when extend_from or editVideo is local
   for (const src of sourceVideos) {
-    if (isGeminiFileUri(src)) continue;
+    if (isGeminiFileUri(src, activeBaseUrl)) continue;
     const localInfo = resolveSafeLocalMediaFile(src, {
       kind: 'video',
       sbPath: options.sbPath,
@@ -1306,7 +1322,10 @@ function buildNaturalLanguageVideoPrompt(prompt, contract) {
     }
   } else if (contract.firstFrame && contract.lastFrame) {
     if (!/\b(?:starting frame|first frame)\b/i.test(lower)) {
-      if (contract.firstFrame === contract.lastFrame) {
+      const sameFrame = contract.isLoopFrame !== undefined
+        ? Boolean(contract.isLoopFrame)
+        : (contract.firstFrame === contract.lastFrame);
+      if (sameFrame) {
         text = `${text} Use this image as both the starting frame and the final frame.`;
       } else {
         text = `${text} Use the first image as the starting frame and the second image as the final frame.`;
@@ -1325,11 +1344,12 @@ function getOutputTokenCount(interaction) {
   if (!interaction || typeof interaction !== 'object') return null;
   const meta = interaction.usage_metadata || interaction.usageMetadata || interaction.usage || null;
   if (!meta || typeof meta !== 'object') return null;
-  const val = meta.total_output_tokens !== undefined
-    ? meta.total_output_tokens
-    : (meta.totalOutputTokens !== undefined
-      ? meta.totalOutputTokens
-      : (meta.output_tokens !== undefined ? meta.output_tokens : meta.candidatesTokenCount));
+  const val = pickDefined(
+    meta.total_output_tokens,
+    meta.totalOutputTokens,
+    meta.output_tokens,
+    meta.candidatesTokenCount
+  );
   return (typeof val === 'number' && Number.isFinite(val)) ? val : null;
 }
 
@@ -1579,18 +1599,33 @@ async function generateVideo(options = {}) {
   const uploadCache = new Map();
 
   const resolveMediaPart = async (refStr, kind, stripAudioFlag = false) => {
-    if (isGeminiFileUri(refStr)) {
+    if (isGeminiFileUri(refStr, cfg.baseUrl)) {
       return {
         type: kind,
         uri: normalizeGeminiFileUri(refStr, cfg.baseUrl),
         mime_type: kind === 'video' ? 'video/mp4' : 'image/png'
       };
     }
-    const cacheKey = `${kind}:${path.resolve(refStr)}:${stripAudioFlag ? '1' : '0'}`;
+    const isWinDrive = /^[a-zA-Z]:[\\/]/.test(refStr);
+    if (!isWinDrive && /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(refStr)) {
+      throw helpers.createProviderError(
+        `Refusing untrusted remote media URL for Gemini input ("${refStr.split('?')[0]}"). Provide a local file path or trusted Gemini File URI.`,
+        { code: 'PROVIDER_SSRF_BLOCKED', provider: 'gemini', fatal: true, retryable: false }
+      );
+    }
+    const localInfo = resolveSafeLocalMediaFile(refStr, {
+      kind,
+      maxBytes: cfg.maxMediaBytes,
+      sbPath: options.sbPath,
+      sbDir: options.sbDir,
+      baseDir: options.baseDir,
+      allowedRoots: options.allowedRoots
+    });
+    const cacheKey = `${kind}:${localInfo.realPath}:${stripAudioFlag ? '1' : '0'}`;
     if (uploadCache.has(cacheKey)) {
       return uploadCache.get(cacheKey);
     }
-    const uploaded = await uploadGeminiFile(refStr, {
+    const uploaded = await uploadGeminiFile(localInfo.realPath, {
       ...options,
       kind,
       stripAudio: stripAudioFlag,
@@ -1608,14 +1643,18 @@ async function generateVideo(options = {}) {
 
   try {
     const inputParts = [];
+    let firstFramePart = null;
+    let lastFramePart = null;
 
     // 1. First frame
     if (contract.firstFrame) {
-      inputParts.push(await resolveMediaPart(contract.firstFrame, 'image', false));
+      firstFramePart = await resolveMediaPart(contract.firstFrame, 'image', false);
+      inputParts.push(firstFramePart);
     }
     // 2. Last frame (reuses upload if identical to first_frame)
     if (contract.lastFrame) {
-      inputParts.push(await resolveMediaPart(contract.lastFrame, 'image', false));
+      lastFramePart = await resolveMediaPart(contract.lastFrame, 'image', false);
+      inputParts.push(lastFramePart);
     }
     // 3. Reference images (max 6)
     for (const imgRef of contract.refImages) {
@@ -1633,7 +1672,8 @@ async function generateVideo(options = {}) {
       inputParts.push(await resolveMediaPart(vidRef, 'video', false));
     }
     // 6. Natural-language prompt (NEVER emitting deprecated prompt tags)
-    const nlPrompt = buildNaturalLanguageVideoPrompt(prompt, contract);
+    const isLoopFrame = Boolean(firstFramePart && lastFramePart && firstFramePart.uri === lastFramePart.uri);
+    const nlPrompt = buildNaturalLanguageVideoPrompt(prompt, { ...contract, isLoopFrame });
     inputParts.push({
       type: 'text',
       text: nlPrompt
@@ -1852,9 +1892,9 @@ async function generateVideo(options = {}) {
     };
   } finally {
     if (!keepRemoteFiles && uploadedRemoteNames.size > 0) {
-      for (const remoteName of uploadedRemoteNames) {
-        await deleteGeminiFile(remoteName, { cfg, fetchFn: options.fetchFn });
-      }
+      await Promise.all(
+        Array.from(uploadedRemoteNames).map(remoteName => deleteGeminiFile(remoteName, { cfg, fetchFn: options.fetchFn }))
+      );
     }
   }
 }
@@ -1904,10 +1944,11 @@ function buildInlineImagePart(img, options = {}) {
   const annotations = (img && typeof img === 'object' && Array.isArray(img.annotations)) ? img.annotations : undefined;
   const withAnnotations = (part) => (annotations && annotations.length > 0 ? { ...part, annotations } : part);
 
+  const activeBaseUrl = options.baseUrl || DEFAULT_BASE_URL;
   if (typeof img === 'string') {
     const trimmed = img.trim();
-    if (isGeminiFileUri(trimmed)) {
-      return withAnnotations({ type: 'image', uri: normalizeGeminiFileUri(trimmed, options.baseUrl || DEFAULT_BASE_URL), mime_type: 'image/png' });
+    if (isGeminiFileUri(trimmed, activeBaseUrl)) {
+      return withAnnotations({ type: 'image', uri: normalizeGeminiFileUri(trimmed, activeBaseUrl), mime_type: 'image/png' });
     }
     if (/^data:/i.test(trimmed)) {
       const m = trimmed.match(/^data:(image\/[a-z0-9.+-]+);base64,([\s\S]+)$/i);
@@ -1945,14 +1986,14 @@ function buildInlineImagePart(img, options = {}) {
 
   if (img && typeof img === 'object') {
     if (img.uri) {
-      if (!isGeminiFileUri(img.uri)) {
+      if (!isGeminiFileUri(img.uri, activeBaseUrl)) {
         throw helpers.createProviderError(`Refusing non-Gemini image URI: "${String(img.uri).split('?')[0]}"`, {
           code: 'PROVIDER_SSRF_BLOCKED', provider: 'gemini', fatal: true, retryable: false
         });
       }
       return withAnnotations({
         type: 'image',
-        uri: normalizeGeminiFileUri(img.uri, options.baseUrl || DEFAULT_BASE_URL),
+        uri: normalizeGeminiFileUri(img.uri, activeBaseUrl),
         mime_type: String(img.mimeType || img.mime_type || 'image/png').toLowerCase()
       });
     }
@@ -2029,13 +2070,11 @@ async function generateImage(options = {}) {
   const cfg = getGeminiConfig(options);
   assertApiKey(cfg);
 
-  const rawBg = options.background !== undefined ? options.background : shot.background;
+  const rawBg = pickDefined(options.background, shot.background);
   const background = rawBg !== undefined && rawBg !== null && String(rawBg).trim() !== ''
     ? String(rawBg).trim().toLowerCase()
     : null;
-  const rawMime = options.mimeType !== undefined
-    ? options.mimeType
-    : (options.mime_type !== undefined ? options.mime_type : shot.mime_type);
+  const rawMime = pickDefined(options.mimeType, options.mime_type, shot.mime_type);
   const mimeType = rawMime ? String(rawMime).trim().toLowerCase() : null;
 
   if (background === 'transparent' && mimeType === 'image/jpeg') {
@@ -2056,9 +2095,12 @@ async function generateImage(options = {}) {
     }
   }
 
-  const inputImages = Array.isArray(options.images)
-    ? options.images
-    : (Array.isArray(shot.images) ? shot.images : []);
+  let inputImages = [];
+  if (Array.isArray(options.images)) {
+    inputImages = options.images;
+  } else if (Array.isArray(shot.images)) {
+    inputImages = shot.images;
+  }
   const rawImageSize = options.imageSize || options.image_size || shot.image_size || options.resolution;
   const useBeta = shouldUseImageV1Beta({
     apiVersion: options.apiVersion,
@@ -2133,6 +2175,18 @@ async function generateImage(options = {}) {
     sameOriginOnly: true,
     options
   });
+
+  const imgStatus = String((data && data.status) || '').toLowerCase();
+  if (['failed', 'cancelled', 'canceled'].includes(imgStatus)) {
+    const errMsg = (data && (data.error?.message || data.error)) || imgStatus;
+    throw helpers.createProviderError(`Gemini image interaction failed (${imgStatus}): ${errMsg}`, {
+      code: 'GEMINI_INTERACTION_FAILED',
+      provider: 'gemini',
+      fatal: false,
+      retryable: false,
+      apiKey: cfg.apiKey
+    });
+  }
 
   const imgOut = extractImageOutput(data);
   let buf = null;
@@ -2307,6 +2361,18 @@ async function generateText(options = {}) {
     sameOriginOnly: true,
     options
   });
+
+  const textStatus = String((data && data.status) || '').toLowerCase();
+  if (['failed', 'cancelled', 'canceled'].includes(textStatus)) {
+    const errMsg = (data && (data.error?.message || data.error)) || textStatus;
+    throw helpers.createProviderError(`Gemini LLM interaction failed (${textStatus}): ${errMsg}`, {
+      code: 'GEMINI_INTERACTION_FAILED',
+      provider: 'gemini',
+      fatal: false,
+      retryable: false,
+      apiKey: cfg.apiKey
+    });
+  }
 
   const text = extractTextOutput(data);
   return {
