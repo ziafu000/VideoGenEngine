@@ -311,9 +311,11 @@ function normalizeOptionalImageSize(rawSize) {
 
 /**
  * Pure helper: compute shot content hash including prompt, mode/resolution,
- * aspect ratio, clip duration & flow mode (for video), normalized provider & model,
- * media ingredient fingerprints, and frame/extension/chaining parameters.
- * Backward-compatible: omits optional frame/extension fields when absent/undefined.
+ * aspect ratio, clip duration, flow mode & video_task (for video), optional image
+ * options (image_size, background, mime_type, thinking_level, image_config/task,
+ * images), normalized provider & model, media ingredient fingerprints, and
+ * frame/source/extension/chaining parameters.
+ * Backward-compatible: omits optional fields when absent/undefined/null.
  */
 function computeShotContentHash(shot = {}, options = {}) {
   const promptText = shot.image_prompt || shot.flow_prompt || shot.prompt || '';

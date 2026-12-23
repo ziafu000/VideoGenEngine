@@ -2,7 +2,7 @@
  * engine/providers/index.js: Unified Provider Registry & Multi-Provider Router.
  *
  * Central entry point for visual (`image`, `video`, `character_sheet`) and `llm`
- * generation across interchangeable providers (`google-flow`, `gateway`, or custom).
+ * generation across interchangeable providers (`google-flow`, `gateway`, `gemini`, or custom).
  *
  * Enforces:
  *   - 5-level override resolution (`CLI > Shot > Storyboard > .env > Default`)

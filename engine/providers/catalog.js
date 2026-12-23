@@ -25,8 +25,9 @@ const PROVIDER_ALIASES = {
 };
 
 /**
- * Verified model catalog (live-probed on flow.google.com 2026-12-09).
- * Adding a new Flow model requires only adding an entry here (or passing its exact label directly).
+ * Model catalog covering Google Flow (live-probed on flow.google.com 2026-12-09)
+ * and official headless Gemini API models.
+ * Adding a new model requires only adding an entry here (or passing its exact label directly).
  */
 const MODEL_CATALOG = {
   // --- Google Flow Image Models ---

@@ -197,7 +197,8 @@ Commands:
 
   ./videogen render <storyboard.json> [shot_01 shot_02...] [--provider=<name>] [--model=<id>] [--image-model=<id>] [--with-previz] [--720p] [--force] [--allow-partial]
       Render image or video shots through the Unified Provider Registry
-      (HTTP gateway, custom providers, or optional google-flow CDP adapter).
+      (official headless gemini API, HTTP gateway, custom providers, or optional
+      google-flow CDP adapter).
       Supports --with-previz to render 3D previz references first, skips valid
       cached shots unless --force is set, and fails closed by default
       (--allow-partial continues past shot errors).
