@@ -3213,19 +3213,42 @@ async function generateImage(options = {}) {
         cdp._hasSubmittedPrompt = true;
       }
 
-      // Wait up to 4.5s for reCAPTCHA + pending tile to appear
+      // Wait up to 4.5s for pending tile (or fast-completing fresh image) to appear.
+      // Check flow-pending-tile FIRST before any circuit-breaker evaluation so fast tiles
+      // never miss the pending state and trigger a duplicate Submit click.
       let hasPending = false;
+      let hasFreshTile = false;
+      let earlyErrorDetected = false;
       for (let p = 0; p < 15; p++) {
         await sleep(300);
-        await inspectFlowPageForCircuitBreaker(cdp, breaker, options);
         hasPending = await cdp.evaluate('!!document.querySelector("flow-pending-tile")');
         if (hasPending) break;
+        const earlyTopSrc = await cdp.evaluate(`(() => {
+          const topTile = document.querySelector('flow-image-tile, flow-media-tile');
+          if (!topTile || topTile.querySelector('flow-pending-tile')) return null;
+          const img = topTile.querySelector('img');
+          return (img && img.src && (img.src.includes('flow-content.google') || img.src.startsWith('http'))) ? img.src : null;
+        })()`);
+        if (typeof earlyTopSrc === 'string' && !initialSet.has(earlyTopSrc)) {
+          hasFreshTile = true;
+          break;
+        }
+        // Inspect circuit breaker only if generation still hasn't started, avoiding
+        // redundant DOM evaluations while still halting quickly on post-submit challenges.
+        if (p === 2 || p === 7) {
+          await inspectFlowPageForCircuitBreaker(cdp, breaker, options);
+        }
       }
-      if (!hasPending) {
+      if (!hasPending && !hasFreshTile) {
         await inspectFlowPageForCircuitBreaker(cdp, breaker, options);
-        btnRect = await readBtnRect();
-        if (btnRect && typeof cdp.clickMouse === 'function') {
-          await cdp.clickMouse(btnRect.x, btnRect.y);
+        const currentErrors = await cdp.evaluate(COLLECT_VISIBLE_ERROR_CARDS_EXPR).catch(() => []);
+        if (findNewErrorCardText(currentErrors, initialErrorCounts)) {
+          earlyErrorDetected = true;
+        } else {
+          btnRect = await readBtnRect();
+          if (btnRect && typeof cdp.clickMouse === 'function') {
+            await cdp.clickMouse(btnRect.x, btnRect.y);
+          }
         }
       }
 
@@ -3235,7 +3258,11 @@ async function generateImage(options = {}) {
       let seenPending = hasPending;
 
       while (Date.now() - startWait < timeoutSec * 1000) {
-        await sleep(pollIntervalMs);
+        if (!earlyErrorDetected && !hasFreshTile) {
+          await sleep(pollIntervalMs);
+        }
+        earlyErrorDetected = false;
+        hasFreshTile = false;
 
         // Fail-closed inspection on every poll tick (never wait out or bypass CAPTCHA/human verification/rate limits)
         await inspectFlowPageForCircuitBreaker(cdp, breaker, options);

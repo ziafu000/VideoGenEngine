@@ -4,6 +4,87 @@ const config = require('./config');
 const jev = require('./jev');
 const lifecycle = require('./lifecycle');
 
+function parseBalancedJsonObjectAt(str, start) {
+  let firstInner = start + 1;
+  while (
+    firstInner < str.length &&
+    (str[firstInner] === ' ' || str[firstInner] === '\t' || str[firstInner] === '\r' || str[firstInner] === '\n')
+  ) {
+    firstInner++;
+  }
+  if (firstInner >= str.length || (str[firstInner] !== '"' && str[firstInner] !== '}')) {
+    return null;
+  }
+
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let pos = start; pos < str.length; pos++) {
+    const ch = str[pos];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === '{') {
+      depth++;
+    } else if (ch === '}') {
+      depth--;
+      if (depth === 0) {
+        try {
+          const parsed = JSON.parse(str.slice(start, pos + 1));
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            return { parsed, end: pos };
+          }
+        } catch {}
+        return null;
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Extract the uploader's trailing JSON result object from noisy stdout safely.
+ * Immune to earlier diagnostic log lines containing unmatched braces `{`, `}`, or quotes `"`.
+ */
+function extractUploaderJsonResult(stdoutData) {
+  if (typeof stdoutData !== 'string' || !stdoutData) return null;
+
+  let bestBoth = null;
+  let bestEither = null;
+  let bestFallback = null;
+
+  for (let i = 0; i < stdoutData.length; i++) {
+    if (stdoutData[i] !== '{') continue;
+    const match = parseBalancedJsonObjectAt(stdoutData, i);
+    if (!match) continue;
+
+    const { parsed, end } = match;
+    const hasSuccess = Object.prototype.hasOwnProperty.call(parsed, 'success');
+    const hasVideoId = Object.prototype.hasOwnProperty.call(parsed, 'video_id');
+
+    if (hasSuccess && hasVideoId) {
+      bestBoth = parsed;
+    } else if (hasSuccess || hasVideoId) {
+      bestEither = parsed;
+    } else {
+      bestFallback = parsed;
+    }
+
+    i = end;
+  }
+
+  return bestBoth || bestEither || bestFallback;
+}
+
 async function uploadVideo({
   videoPath,
   title,
@@ -63,13 +144,7 @@ async function uploadVideo({
 
     child.on('exit', (code) => {
       if (code === 0) {
-        let parsedResult = null;
-        try {
-          const jsonMatch = stdoutData.match(/\{[\s\S]*"success":\s*true[\s\S]*\}/);
-          if (jsonMatch) {
-            parsedResult = JSON.parse(jsonMatch[0]);
-          }
-        } catch {}
+        const parsedResult = extractUploaderJsonResult(stdoutData);
 
         if (parsedResult && parsedResult.success && typeof parsedResult.video_id === 'string' && parsedResult.video_id.trim()) {
           resolve(parsedResult);
@@ -125,6 +200,7 @@ async function getStatus(deps = {}) {
 }
 
 module.exports = {
+  extractUploaderJsonResult,
   uploadVideo,
   getStatus
 };

@@ -1050,7 +1050,67 @@ async function runAgentUiTests() {
     assert.deepStrictEqual(fs.readFileSync(outHeaderMime), jpgPayload);
 
     assert.strictEqual(fs.existsSync(outBothBad), false, 'Invalid HTML error payload must never be written to outputPath');
-    console.log('  [PASS] consent guard, image URL rewrite, fetch validation/fallback & ratio tokens verified.\n');
+
+    // Fast-completing tile (0 pending ticks; fresh image immediately visible) must not double-submit
+    class InstantFinishImageCdp extends FakeImageFetchCdp {
+      async clickMouse(x, y) {
+        if (x >= 400) {
+          this.submitClicks++;
+          this.pendingTicks = 0;
+          this.hasGeneratedTile = true;
+        }
+      }
+    }
+    const instantCdp = new InstantFinishImageCdp({
+      tileImgSrc: preview,
+      fetchResponses: {
+        [origUrl]: { ok: true, headerContentType: 'image/png', body: pngPayload }
+      }
+    });
+    const outInstant = path.join(tmp, 'instant.png');
+    await flow.generateImage({
+      prompt: 'Instant tile',
+      outputPath: outInstant,
+      ratio: '16:9',
+      model: 'Nano Banana 3',
+      retries: 1,
+      timeoutSec: 10,
+      cdp: instantCdp
+    });
+    assert.strictEqual(instantCdp.submitClicks, 1, 'Instant-finishing tile must never trigger a second Submit click');
+    assert.deepStrictEqual(fs.readFileSync(outInstant), pngPayload);
+
+    // Post-submit CAPTCHA / credit banner must halt fail-closed without triggering a second Submit click
+    class PostSubmitChallengeCdp extends FakeImageFetchCdp {
+      async clickMouse(x, y) {
+        if (x >= 400) {
+          this.submitClicks++;
+          this.pendingTicks = 0;
+          this.hasGeneratedTile = false;
+          this.state.creditBannerText = 'Out of credits';
+        }
+      }
+    }
+    const postChallengeCdp = new PostSubmitChallengeCdp({
+      tileImgSrc: preview,
+      fetchResponses: {}
+    });
+    await assert.rejects(
+      () => flow.generateImage({
+        prompt: 'Post-submit challenge',
+        outputPath: path.join(tmp, 'challenge.png'),
+        ratio: '16:9',
+        model: 'Nano Banana 3',
+        retries: 2,
+        timeoutSec: 10,
+        useJev: false,
+        cdp: postChallengeCdp
+      }),
+      (err) => flow.isCircuitBreakerError(err) && err.reason === 'flow_credit_banner'
+    );
+    assert.strictEqual(postChallengeCdp.submitClicks, 1, 'Post-submit circuit-breaker trip must halt without a second Submit click');
+
+    console.log('  [PASS] consent guard, image URL rewrite, fetch validation/fallback, single-submit & ratio tokens verified.\n');
 
     console.log('Test 8: 1080p download ignores the 720p original and uses the more_vert menu...');
     const downloads = path.join(tmp, 'downloads');

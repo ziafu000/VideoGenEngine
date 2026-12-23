@@ -1,5 +1,6 @@
 const { spawn } = require('child_process');
 const fs = require('fs');
+const net = require('net');
 const os = require('os');
 const path = require('path');
 const config = require('./config');
@@ -131,6 +132,29 @@ function syncHardenedProxyScript(options = {}) {
   return { winUser, winProxyPath };
 }
 
+const BRIDGE_HOSTNAME_REGEX = /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$/;
+
+function validateBridgeHostValue(value, label = 'host') {
+  if (value === null || value === undefined || value === '') return '';
+  if (typeof value !== 'string') {
+    throw new Error(`Invalid ${label} for PowerShell bridge script: expected string.`);
+  }
+  if (/[\s"'`$;|&<>(){}\\\r\n\0]/.test(value)) {
+    throw new Error(`Invalid ${label} for PowerShell bridge script: contains disallowed characters.`);
+  }
+  const candidate = value.startsWith('[') && value.endsWith(']') ? value.slice(1, -1) : value;
+  const isIp = net.isIPv4(candidate) || net.isIPv6(candidate);
+  const isHostname = value.length <= 253 && BRIDGE_HOSTNAME_REGEX.test(value);
+  if (!isIp && !isHostname) {
+    throw new Error(`Invalid ${label} for PowerShell bridge script: expected IPv4, IPv6, or hostname.`);
+  }
+  return value;
+}
+
+function toPowerShellSingleQuoted(value) {
+  return `'${String(value || '').replace(/'/g, "''")}'`;
+}
+
 function buildWindowsBridgePowerShell(options = {}) {
   const renderCfg = config.getCdpRenderConfig(options);
   const { isWsl, launchPort, proxyListenPort } = resolveRenderBridgePorts(options);
@@ -161,16 +185,19 @@ function buildWindowsBridgePowerShell(options = {}) {
       }`;
 
   if (isWsl) {
-    const wslHostIp = String(renderCfg.host || config.WIN_HOST || '');
-    const wslGuestIp = String(
-      (options && options.wslGuestIp !== undefined)
-        ? options.wslGuestIp
-        : (config.getWslGuestIp ? config.getWslGuestIp() : '')
+    const wslHostIp = validateBridgeHostValue(String(renderCfg.host || config.WIN_HOST || ''), 'wslHostIp');
+    const wslGuestIp = validateBridgeHostValue(
+      String(
+        (options && options.wslGuestIp !== undefined)
+          ? options.wslGuestIp
+          : (config.getWslGuestIp ? config.getWslGuestIp() : '')
+      ),
+      'wslGuestIp'
     );
     psCmd += `
       # Find WSL guest IP to explicitly authorize in CDP_ALLOWED_CLIENTS
-      $wslHostIp = ${JSON.stringify(wslHostIp)}
-      $wslGuestIp = ${JSON.stringify(wslGuestIp)}
+      $wslHostIp = ${toPowerShellSingleQuoted(wslHostIp)}
+      $wslGuestIp = ${toPowerShellSingleQuoted(wslGuestIp)}
       if ($wslHostIp) { $env:CDP_PROXY_BIND = $wslHostIp }
       if ($wslGuestIp -and $wslHostIp) {
           $env:CDP_ALLOWED_CLIENTS = "$wslHostIp,$wslGuestIp,127.0.0.1"
@@ -362,6 +389,8 @@ async function status() {
 }
 
 module.exports = {
+  validateBridgeHostValue,
+  toPowerShellSingleQuoted,
   resolveRenderBridgePorts,
   buildWindowsBridgePowerShell,
   isBridgeRunning,

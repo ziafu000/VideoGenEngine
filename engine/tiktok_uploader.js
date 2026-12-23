@@ -170,6 +170,107 @@ async function dismissAllModals(cdp) {
   })()`);
 }
 
+const TIKTOK_WARNING_MODAL_PATTERN = /\b(copyright|violation|violat(?:e|es|ed|ing)|community guidelines|policy|policies|restricted|restriction|muted|mute|infringement|strike|warning|audio removed|sound removed|music removed|removed due to|under review|flagged|inappropriate|still checking|checks are still running|cannot be posted|can't be posted)\b|(?:bản quyền|vi phạm|tiêu chuẩn cộng đồng|nguyên tắc cộng đồng|chính sách|hạn chế|tắt tiếng|cảnh báo|âm thanh bị xóa|bị tắt tiếng|đang kiểm tra|đang xem xét|không thể đăng)/i;
+
+const FIND_VISIBLE_TIKTOK_MODALS_SNIPPET = `const findVisibleModals = () => {
+    const modals = Array.from(document.querySelectorAll(".TUXModal, [role=dialog]"));
+    return modals.filter(m => {
+      if (!m || m.hidden) return false;
+      if (typeof getComputedStyle === 'function') {
+        const cs = getComputedStyle(m);
+        if (cs && (cs.display === 'none' || cs.visibility === 'hidden' || cs.opacity === '0')) return false;
+      }
+      return true;
+    });
+  };`;
+
+function classifyPostSubmitModal(modalText, buttonLabels = []) {
+  const normalizedText = String(modalText || '').normalize('NFC').replace(/\s+/g, ' ').trim();
+  const normalizedButtons = Array.isArray(buttonLabels)
+    ? buttonLabels.map(b => String(b || '').normalize('NFC').replace(/\s+/g, ' ').trim()).filter(Boolean)
+    : [];
+
+  if (TIKTOK_WARNING_MODAL_PATTERN.test(normalizedText)) {
+    return {
+      action: 'fail_closed',
+      reason: 'copyright_or_policy_modal',
+      detail: normalizedText.slice(0, 240)
+    };
+  }
+
+  const notNowBtn = normalizedButtons.find(b => b === 'Not now' || b === 'Lúc khác' || b === 'Để sau');
+  if (notNowBtn) {
+    return {
+      action: 'dismiss_non_blocking',
+      buttonLabel: notNowBtn,
+      detail: normalizedText.slice(0, 240)
+    };
+  }
+
+  return {
+    action: 'fail_closed',
+    reason: 'unrecognized_modal',
+    detail: normalizedText.slice(0, 240) || '(empty dialog)'
+  };
+}
+
+async function handlePostSubmitModal(cdp) {
+  const rawModals = await cdp.evaluate(`(() => {
+    ${FIND_VISIBLE_TIKTOK_MODALS_SNIPPET}
+    return findVisibleModals().map((visible, index) => {
+      const text = (visible.innerText || visible.textContent || '').replace(/\\s+/g, ' ').trim();
+      const buttons = Array.from(visible.querySelectorAll("button"))
+        .map(b => (b.innerText || b.textContent || '').replace(/\\s+/g, ' ').trim())
+        .filter(Boolean);
+      return { index, text, buttons };
+    });
+  })()`);
+
+  const modals = (Array.isArray(rawModals) ? rawModals : [])
+    .filter(m => m && (m.text || (Array.isArray(m.buttons) && m.buttons.length > 0)));
+
+  if (modals.length === 0) {
+    return { found: false, action: 'none' };
+  }
+
+  const evaluated = modals.map(modal => ({
+    modal,
+    decision: classifyPostSubmitModal(modal.text, modal.buttons)
+  }));
+
+  const blocking =
+    evaluated.find(item => item.decision.action === 'fail_closed' && item.decision.reason === 'copyright_or_policy_modal') ||
+    evaluated.find(item => item.decision.action === 'fail_closed');
+
+  if (blocking) {
+    throw new Error(
+      `TikTok Studio upload aborted (fail-closed on ${blocking.decision.reason}): "${blocking.decision.detail}"`
+    );
+  }
+
+  const target = evaluated[0];
+  const targetIndex = Number.isInteger(target.modal.index) ? target.modal.index : -1;
+
+  await cdp.evaluate(`((targetLabel, targetIndex) => {
+    ${FIND_VISIBLE_TIKTOK_MODALS_SNIPPET}
+    const visibleModals = findVisibleModals();
+    const candidates = targetIndex >= 0 && visibleModals[targetIndex]
+      ? [visibleModals[targetIndex], ...visibleModals.filter((_, idx) => idx !== targetIndex)]
+      : visibleModals;
+    for (const visible of candidates) {
+      const btn = Array.from(visible.querySelectorAll("button"))
+        .find(b => (b.innerText || b.textContent || '').replace(/\\s+/g, ' ').trim() === targetLabel);
+      if (btn && !btn.disabled) {
+        btn.click();
+        return true;
+      }
+    }
+    return false;
+  })(${JSON.stringify(target.decision.buttonLabel)}, ${JSON.stringify(targetIndex)})`);
+
+  return { found: true, action: target.decision.action, clicked: target.decision.buttonLabel };
+}
+
 /**
  * Upload a single vertical 9:16 Short to TikTok Studio with Jev-guided gates and scheduling support.
  *
@@ -535,17 +636,9 @@ async function uploadSingleShortToTikTok({
 
     await pause(2000);
 
-    // Xử lý modal "Continue to post? Post now" hoặc cảnh báo bản quyền / discard
-    await cdp.evaluate(`(() => {
-      const modal = document.querySelector(".TUXModal, [role=dialog]");
-      if (modal) {
-        const btns = Array.from(modal.querySelectorAll("button"));
-        const notNow = btns.find(b => (b.innerText || "").trim() === "Not now");
-        if (notNow) notNow.click();
-        const postNow = btns.find(b => ["Post now", "Vẫn đăng", "Continue", "Tiếp tục"].includes((b.innerText || "").trim()));
-        if (postNow) postNow.click();
-      }
-    })()`);
+    // Inspect any post-submit modal fail-closed: abort on copyright/policy/community warnings
+    // or unrecognized/confirmation dialogs; only dismiss non-blocking prompts ("Not now" / "Lúc khác" / "Để sau").
+    await handlePostSubmitModal(cdp);
 
     // 8. Chờ xác nhận điều hướng về trang quản lý nội dung (/content)
     let confirmed = false;
@@ -557,17 +650,8 @@ async function uploadSingleShortToTikTok({
         confirmed = true;
         break;
       }
-      // Click modal nếu xuất hiện trễ
-      await cdp.evaluate(`(() => {
-        const modal = document.querySelector(".TUXModal, [role=dialog]");
-        if (modal) {
-          const btns = Array.from(modal.querySelectorAll("button"));
-          const notNow = btns.find(b => (b.innerText || "").trim() === "Not now");
-          if (notNow) notNow.click();
-          const postNow = btns.find(b => ["Post now", "Vẫn đăng", "Continue", "Tiếp tục"].includes((b.innerText || "").trim()));
-          if (postNow) postNow.click();
-        }
-      })()`);
+      // Inspect any late-appearing modal fail-closed as well
+      await handlePostSubmitModal(cdp);
     }
 
     if (!confirmed) {
@@ -619,6 +703,8 @@ module.exports = {
   buildTikTokUploadUrl,
   matchesCalendarMonthHeader,
   navigateToCalendarMonth,
+  classifyPostSubmitModal,
+  handlePostSubmitModal,
   uploadSingleShortToTikTok,
   dismissAllModals
 };

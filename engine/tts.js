@@ -267,6 +267,23 @@ async function getLatestHistoryItem(cdp) {
   }
 }
 
+function normalizeElevenLabsHistoryText(text) {
+  return String(text || '').replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+function matchElevenLabsHistoryItem(items, targetText, previousHistoryId = null) {
+  if (!Array.isArray(items) || items.length === 0) return null;
+  const targetSnippet = normalizeElevenLabsHistoryText(targetText).slice(0, 30);
+  if (!targetSnippet) return null;
+  return items.find(it => {
+    if (!it || !it.id) return false;
+    if (previousHistoryId && it.id === previousHistoryId) return false;
+    const itText = normalizeElevenLabsHistoryText(it.text || '');
+    if (!itText || itText.length < 5) return false;
+    return itText.includes(targetSnippet) || (itText.length >= 10 && targetSnippet.includes(itText.slice(0, 20)));
+  }) || null;
+}
+
 async function generateClip(cdp, rawText, destFile, profile, previousAudioHashes = new Set(), knownPrevHistoryId = null) {
   const text = cleanDialogueText(rawText);
   if (!text || text.length === 0) {
@@ -420,7 +437,6 @@ async function generateClip(cdp, rawText, destFile, profile, previousAudioHashes
   // 8. Poll for the specific NEW history item (strict check against previousHistoryId and target text)
   let audioSaved = false;
   let matchedHistoryItem = null;
-  const targetSnippet = text.replace(/\\s+/g, ' ').trim().toLowerCase().slice(0, 30);
 
   process.stdout.write('    [-] Chờ index audio mới trong ElevenLabs history: ');
   for (let poll = 0; poll < 20; poll++) {
@@ -456,13 +472,7 @@ async function generateClip(cdp, rawText, destFile, profile, previousAudioHashes
 
     const items = histRes?.result?.value?.items || [];
     // Strict requirement: item must have different history_item_id than previous shot AND non-empty matching text
-    const match = items.find(it => {
-      if (previousHistoryId && it.id === previousHistoryId) return false;
-      if (!it.id) return false;
-      const itText = (it.text || '').replace(/\s+/g, ' ').trim().toLowerCase();
-      if (!itText || itText.length < 5) return false;
-      return itText.includes(targetSnippet) || (itText.length >= 10 && targetSnippet.includes(itText.slice(0, 20)));
-    });
+    const match = matchElevenLabsHistoryItem(items, text, previousHistoryId);
 
     if (match) {
       matchedHistoryItem = match;
@@ -1094,8 +1104,9 @@ async function generateAllVoicesF5(storyboardData, targetShotIds = null, sbPath 
   const episodeName = config.sanitizeIdentifier(String(rawEpisodeName), 'episode_01');
 
   const shots = storyboardData.shots || [];
-  const outDir = path.resolve(config.AUDIO_DIR, episodeName);
-  if (!config.isPathContained(config.AUDIO_DIR, outDir)) {
+  const audioRoot = (options && options.audioDir) ? path.resolve(options.audioDir) : config.AUDIO_DIR;
+  const outDir = path.resolve(audioRoot, episodeName);
+  if (!config.isPathContained(audioRoot, outDir)) {
     throw new Error(`Unsafe audio output directory outside AUDIO_DIR: ${outDir}`);
   }
   if (!fs.existsSync(outDir)) fs.mkdirSync(outDir, { recursive: true });
@@ -1414,8 +1425,9 @@ async function generateAllVoices(storyboardData, targetShotIds = null, sbPath = 
     'shorts';
   const episodeName = config.sanitizeIdentifier(String(rawEpisodeName), 'shorts');
 
-  const outDir = path.resolve(config.AUDIO_DIR, episodeName);
-  if (!config.isPathContained(config.AUDIO_DIR, outDir)) {
+  const audioRoot = (options && options.audioDir) ? path.resolve(options.audioDir) : config.AUDIO_DIR;
+  const outDir = path.resolve(audioRoot, episodeName);
+  if (!config.isPathContained(audioRoot, outDir)) {
     throw new Error(`Unsafe audio output directory outside AUDIO_DIR: ${outDir}`);
   }
   if (!fs.existsSync(outDir)) fs.mkdirSync(outDir, { recursive: true });
@@ -1470,14 +1482,27 @@ async function generateAllVoices(storyboardData, targetShotIds = null, sbPath = 
     return outDir;
   }
 
-  const cdp = await getElevenLabsClient();
+  const getClientFn = (options && typeof options.getClientFn === 'function')
+    ? options.getClientFn
+    : getElevenLabsClient;
+  const generateClipFn = (options && typeof options.generateClipFn === 'function')
+    ? options.generateClipFn
+    : generateClip;
+  const sleepFn = (options && typeof options.sleepFn === 'function')
+    ? options.sleepFn
+    : sleep;
+
+  const cdp = await getClientFn();
   const seenHashes = new Set();
+  const pendingShotIds = new Set(pendingShots.map(p => p.shotId));
   let lastHistoryId = null;
 
-  // Track hashes of already existing files
+  // Track hashes of already existing files, excluding shots scheduled to be regenerated/overwritten
+  // in this run so --force / cache-invalidated re-renders never self-collide against their own prior file.
   for (let i = 0; i < shots.length; i++) {
     const rawSId = shots[i].id || `shot_${String(i + 1).padStart(2, '0')}`;
     const sId = config.sanitizeIdentifier(String(rawSId), `shot_${String(i + 1).padStart(2, '0')}`);
+    if (pendingShotIds.has(sId)) continue;
     const existingFile = resolveSafeAudioFile(outDir, `voice_${sId}.mp3`);
     if (fs.existsSync(existingFile) && fs.statSync(existingFile).size > 2000) {
       const h = crypto.createHash('md5').update(fs.readFileSync(existingFile)).digest('hex');
@@ -1517,7 +1542,7 @@ async function generateAllVoices(storyboardData, targetShotIds = null, sbPath = 
       }
 
       console.log(`\n>>> [${i + 1}/${shots.length}] Tạo voice cho ${shotId} (Nhân vật: ${speaker} | Giọng: ${prof.voiceName})...`);
-      const clipRes = await generateClip(cdp, voiceoverText, destFile, prof, seenHashes, lastHistoryId);
+      const clipRes = await generateClipFn(cdp, voiceoverText, destFile, prof, seenHashes, lastHistoryId);
       if (clipRes && fs.existsSync(destFile) && fs.statSync(destFile).size > 2000) {
         try { lifecycle.writeFileAtomically(hashFile, contentHash, 'utf8'); } catch {}
       }
@@ -1527,10 +1552,12 @@ async function generateAllVoices(storyboardData, targetShotIds = null, sbPath = 
       if (clipRes && clipRes.hash) {
         seenHashes.add(clipRes.hash);
       }
-      await sleep(1000);
+      await sleepFn(1000);
     }
   } finally {
-    cdp.close();
+    if (cdp && typeof cdp.close === 'function') {
+      cdp.close();
+    }
   }
 
   buildMasterClauseAudio(storyboardData, outDir, sbPath, options);
@@ -1540,6 +1567,8 @@ async function generateAllVoices(storyboardData, targetShotIds = null, sbPath = 
 
 module.exports = {
   getElevenLabsClient,
+  normalizeElevenLabsHistoryText,
+  matchElevenLabsHistoryItem,
   generateClip,
   resolveTtsProvider,
   ttsProviderRequiresBridge,

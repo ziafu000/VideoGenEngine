@@ -500,15 +500,51 @@ async function renderStoryboard(sb, options = {}) {
     });
   }
 
+  // Determine upfront which planned shots will be skipped from cache vs. regenerated/overwritten
+  // so MD5 deduplication excludes a target shot's own previous file (preventing false self-collision
+  // on --force / cache-invalidated re-renders) while still catching true cross-shot duplicates.
+  const filesScheduledForOverwrite = new Set();
+  for (const item of renderPlan) {
+    if (force) {
+      item.cachedSkip = false;
+      item.cacheDecision = { skip: false, reason: 'forced' };
+    } else if (item.isShotImage) {
+      const hit = fs.existsSync(item.outFile)
+        && fs.statSync(item.outFile).size > 1000
+        && fs.existsSync(item.hashFile)
+        && fs.readFileSync(item.hashFile, 'utf8').trim() === item.contentHash;
+      item.cachedSkip = hit;
+      item.cacheDecision = { skip: hit, reason: hit ? 'cached' : 'miss' };
+    } else if (fs.existsSync(item.outFile)) {
+      const cacheDecision = helpers.shouldSkipCachedVideo(
+        item.outFile,
+        item.hashFile,
+        item.contentHash,
+        item.hasLocalMediaIngredients
+      );
+      item.cachedSkip = Boolean(cacheDecision.skip);
+      item.cacheDecision = cacheDecision;
+    } else {
+      item.cachedSkip = false;
+      item.cacheDecision = { skip: false, reason: 'missing' };
+    }
+
+    if (!item.cachedSkip) {
+      filesScheduledForOverwrite.add(path.resolve(item.outFile));
+    }
+  }
+
   const seenHashes = new Set();
   const seenVideoHashes = new Set();
   if (fs.existsSync(epRenderDir)) {
     for (const f of fs.readdirSync(epRenderDir)) {
+      const fullPath = path.resolve(epRenderDir, f);
+      if (filesScheduledForOverwrite.has(fullPath)) continue;
       try {
         if (f.endsWith('.png')) {
-          seenHashes.add(crypto.createHash('md5').update(fs.readFileSync(path.join(epRenderDir, f))).digest('hex'));
+          seenHashes.add(crypto.createHash('md5').update(fs.readFileSync(fullPath)).digest('hex'));
         } else if (f.endsWith('.mp4')) {
-          seenVideoHashes.add(crypto.createHash('md5').update(fs.readFileSync(path.join(epRenderDir, f))).digest('hex'));
+          seenVideoHashes.add(crypto.createHash('md5').update(fs.readFileSync(fullPath)).digest('hex'));
         }
       } catch {}
     }
@@ -532,24 +568,24 @@ async function renderStoryboard(sb, options = {}) {
         provider,
         isShotImage,
         resolvedIngredients,
-        hasLocalMediaIngredients,
         explicitFlowMode,
         outFile,
         hashFile,
         contentHash,
-        promptText
+        promptText,
+        cachedSkip,
+        cacheDecision
       } = item;
 
       if (!force) {
         if (isShotImage) {
-          if (fs.existsSync(outFile) && fs.statSync(outFile).size > 1000 && fs.existsSync(hashFile) && fs.readFileSync(hashFile, 'utf8').trim() === contentHash) {
+          if (cachedSkip) {
             console.log(`[✓] [${index + 1}/${shots.length}] ${shotId}: Đã tồn tại với nội dung & model đồng nhất (${target.qualifiedModel}), bỏ qua.`);
             results.push({ shotId, status: 'cached', file: outFile, provider: target.provider, model: target.model });
             continue;
           }
         } else if (fs.existsSync(outFile)) {
-          const cacheDecision = helpers.shouldSkipCachedVideo(outFile, hashFile, contentHash, hasLocalMediaIngredients);
-          if (cacheDecision.skip) {
+          if (cachedSkip) {
             const existingProbe = cacheDecision.probe;
             console.log(`[✓] [${index + 1}/${shots.length}] ${shotId}: Đã tồn tại & đạt kiểm định ffprobe (${existingProbe.width}x${existingProbe.height}, ${existingProbe.duration.toFixed(2)}s), bỏ qua (dùng --force để render lại).`);
             results.push({ shotId, status: 'cached', file: outFile, provider: target.provider, model: target.model });

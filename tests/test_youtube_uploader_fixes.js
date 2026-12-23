@@ -400,6 +400,58 @@ async function testYoutubeWrapperVideoIdGate() {
   });
   assert.strictEqual(okRes.video_id, 'abc123XYZ');
 
+  // Must resolve cleanly even when noisy prior stdout contains `{`, prior JSON objects, unmatched quotes, or trailing logs (F-06)
+  const noisyPayloads = [
+    [
+      'prior JSON + brace',
+      '[-] Debug payload: {"step": "upload", "pct": 100}\n[!] Unbalanced brace { and quote " here\n' +
+        JSON.stringify({ success: true, video_id: 'noisyId01', video_url: 'https://youtu.be/noisyId01' }) + '\n',
+      'noisyId01'
+    ],
+    [
+      'multiline pretty JSON with prior brace and trailing text',
+      '[-] Log with { brace\n{\n  "success": true,\n  "video_id": "prettyId02",\n  "meta": { "note": "contains } brace" }\n}\n[✓] Done\n',
+      'prettyId02'
+    ],
+    [
+      'prior log + trailing non-result JSON object',
+      '[-] Boot { init\n' +
+        JSON.stringify({ success: true, video_id: 'priorRes03' }) +
+        '\n{"debug":"cleanup_complete"}\n',
+      'priorRes03'
+    ],
+    [
+      'earlier single-line JSON with success before trailing multiline result',
+      '[-] Precheck: {"success": false, "step": "precheck"}\n' +
+        JSON.stringify({ success: true, video_id: 'multilineAfterSingle04', video_url: 'https://youtu.be/multilineAfterSingle04' }, null, 2) + '\n',
+      'multilineAfterSingle04'
+    ],
+    [
+      'multiline result containing nested object with success and video_id',
+      '[-] Start\n' +
+        JSON.stringify({
+          success: true,
+          video_id: 'outerResult05',
+          meta: { success: false, video_id: 'nestedWrong05' }
+        }, null, 2) + '\n',
+      'outerResult05'
+    ],
+    [
+      'earlier single-line result before later multiline result',
+      '{"success": false, "video_id": "staleId06"}\n' +
+        JSON.stringify({ success: true, video_id: 'finalMultiline06' }, null, 2) + '\n',
+      'finalMultiline06'
+    ]
+  ];
+  for (const [label, payload, expectedVideoId] of noisyPayloads) {
+    const res = await youtube.uploadVideo(baseOpts, {
+      fork: makeFakeFork(payload, 0),
+      jev: fakeJev
+    });
+    assert.strictEqual(res.success, true, `must parse noisy stdout (${label})`);
+    assert.strictEqual(res.video_id, expectedVideoId, `must extract expected video_id (${label})`);
+  }
+
   // Must reject when success === true but video_id is missing, empty, whitespace, or null
   for (const [label, payload] of [
     ['missing video_id', JSON.stringify({ success: true, video_url: 'https://youtu.be/' })],
