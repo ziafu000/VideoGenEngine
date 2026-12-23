@@ -650,8 +650,12 @@ async function main() {
             }
           }
           const dur = fs.existsSync(renderPath) ? compositor.getDuration(renderPath) : (s.duration_seconds || s.duration_sec || s.duration || 10.0);
-          const aFile = path.resolve(audioDir, `voice_${shotId}.mp3`);
-          const audioDur = (config.isPathContained(audioDir, aFile) && fs.existsSync(aFile)) ? compositor.getDuration(aFile) : 0;
+          const candidateAudioFiles = [
+            path.resolve(audioDir, `voice_${shotId}.wav`),
+            path.resolve(audioDir, `voice_${shotId}.mp3`)
+          ];
+          const existingAudio = candidateAudioFiles.find(candidate => config.isPathContained(audioDir, candidate) && fs.existsSync(candidate));
+          const audioDur = existingAudio ? compositor.getDuration(existingAudio) : 0;
           return { shotId: (s && s.id) || shotId, duration: dur, audioDuration: audioDur };
         });
 

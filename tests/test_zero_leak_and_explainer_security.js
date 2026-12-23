@@ -142,7 +142,41 @@ try {
     try { if (fs.existsSync(autoJsPath)) fs.unlinkSync(autoJsPath); } catch {}
   }
 
-  console.log('  [PASS] explainer.js strictly enforces JSON-only scenes and blocks RCE.\n');
+  // 1f. Plan Gate 4A: explainer.js sanitizes seriesId/episodeId, checks AUDIO_DIR containment, and emits repo-relative paths
+  const traversalSeries = '../../evil/series';
+  const traversalEp = '../ep09';
+  const safeProjId = `${config.sanitizeIdentifier(traversalSeries, 'explainer_series')}_${config.sanitizeIdentifier(traversalEp, 'ep01')}`;
+  const seededAudioDir = path.join(config.AUDIO_DIR, safeProjId);
+  fs.mkdirSync(seededAudioDir, { recursive: true });
+  const seededClauseAudio = path.join(seededAudioDir, 'voice_clause_001.mp3');
+  try {
+    fs.writeFileSync(seededClauseAudio, Buffer.alloc(64));
+    const safeSb = explainer.createExplainerStoryboard({
+      title: 'Safe Relative Paths',
+      seriesId: traversalSeries,
+      episodeId: traversalEp,
+      transcriptText: 'First clause explains path safety.'
+    });
+    assert.strictEqual(safeSb.project.id, safeProjId, 'seriesId/episodeId must be sanitized into safe project.id');
+    assert.ok(!safeSb.project.id.includes('..') && !safeSb.project.id.includes('/'), 'project.id must not contain traversal');
+    assert.strictEqual(
+      safeSb.audio_master,
+      `audio/${safeProjId}/master_voice_clauses.wav`,
+      `audio_master must be repo-relative POSIX path, got: ${safeSb.audio_master}`
+    );
+    assert.strictEqual(
+      safeSb.shots[0].audio.file,
+      `audio/${safeProjId}/voice_clause_001.mp3`,
+      `shot.audio.file must be repo-relative POSIX path, got: ${safeSb.shots[0].audio.file}`
+    );
+    assert.ok(!path.isAbsolute(safeSb.audio_master), 'audio_master must never be absolute');
+    assert.ok(!path.isAbsolute(safeSb.shots[0].audio.file), 'shot.audio.file must never be absolute');
+    assert.ok(!safeSb.audio_master.includes(os.homedir()), 'audio_master must never contain local homedir');
+  } finally {
+    try { fs.rmSync(seededAudioDir, { recursive: true, force: true }); } catch {}
+  }
+
+  console.log('  [PASS] explainer.js strictly enforces JSON-only scenes, path containment, repo-relative paths, and blocks RCE.\n');
 
   // ---------------------------------------------------------------------------
   // 2. Neutral Parameter-Driven Defaults
@@ -267,7 +301,9 @@ try {
     'output/master.mp4',
     'renders/ep01/shot_01.mp4',
     'storyboards/ep01.json',
-    'storyboards/sub/a.txt'
+    'storyboards/sub/a.txt',
+    'scripts/private_helper.sh',
+    'backup/old_dump.json'
   ]) {
     assert.strictEqual(doctor.isBlockedPrivateDirPath(p), true, `Expected private path to be blocked: ${p}`);
   }
@@ -275,11 +311,39 @@ try {
     'audio/.gitkeep',
     'output/.gitkeep',
     'renders/.gitkeep',
+    'scripts/.gitkeep',
+    'backup/.gitkeep',
     'examples/storyboards/universal_template.json',
     'promo/why_videogen/assets/bgm.mp3'
   ]) {
     assert.strictEqual(doctor.isBlockedPrivateDirPath(p), false, `Expected public/gitkeep path to be allowed: ${p}`);
   }
+
+  // 3a2. Private creator files & secret/host masking
+  for (const p of [
+    'engine/voice_profiles.json',
+    'engine/voice_profiles.local.json',
+    'voice_profiles.json',
+    'local_debug.js',
+    'local_experiment.py',
+    'subdir/local_scratch.js'
+  ]) {
+    assert.strictEqual(doctor.isBlockedPrivateCreatorFile(p), true, `Expected private creator file to be blocked: ${p}`);
+  }
+  for (const p of [
+    'engine/voice_profiles.example.json',
+    'examples/voice_profiles.example.json',
+    'engine/flow.js'
+  ]) {
+    assert.strictEqual(doctor.isBlockedPrivateCreatorFile(p), false, `Expected public file to be allowed: ${p}`);
+  }
+
+  assert.strictEqual(doctor.maskSecretValue('short'), '****', 'Short key <= 8 chars must be fully masked');
+  assert.strictEqual(doctor.maskSecretValue('12345678'), '****', '8-char key must be fully masked');
+  assert.strictEqual(doctor.maskSecretValue('1234567890ab'), '1234...90ab', 'Long key should show only first/last 4 chars');
+  assert.ok(doctor.maskHostValue('127.0.0.1').includes('127.0.0.1'), 'Loopback host remains clear');
+  assert.strictEqual(doctor.maskHostValue('192.168.50.12'), '192.168.*.* (redacted)', 'Non-loopback IPv4 must redact last two octets');
+  assert.strictEqual(doctor.maskHostValue('my-private-host.lan'), '<configured>', 'Custom hostname must be redacted');
 
   // 3b. Binary file detection (extension + null-byte probe)
   const binNullFile = path.join(tmpRoot, 'opaque.txt');
@@ -298,8 +362,8 @@ try {
   fs.writeFileSync(
     path.join(mockEnvDir, '.env'),
     [
-      'ZERO_LEAK_BLOCKLIST=chan+secret.v2?[1](alpha)',
-      'YOUTUBE_CHANNELS_JSON={"my+alias.1":"' + 'UC' + '9876543210987654321098"}'
+      'ZERO_LEAK_BLOCKLIST=chan+secret.v2?[1](alpha)|dev',
+      'YOUTUBE_CHANNELS_JSON={"pro":"' + 'UC' + '1111222233334444555566","my+alias.1":"' + 'UC' + '9876543210987654321098"}'
     ].join('\n') + '\n',
     'utf8'
   );
@@ -315,6 +379,16 @@ try {
     ['ghp', '1234567890abcdefghij1234567890'].join('_'),
     ['github', 'pat', '11ABCDEFG_1234567890abcdef'].join('_'),
     ['AK', 'IA', 'IOSFODNN7EXAMPLE'].join(''),
+    ['ya', '29.a0AfH6SMC_synthetic_oauth_token_12345'].join(''),
+    ['1', '//0gSyntheticRefreshToken987654321'].join(''),
+    ['SAPIS', 'ID=1234567890/AbCdEfGhIj'].join(''),
+    ['__Secure-', '3PSID=g.a000syntheticcookievalue'].join(''),
+    ['Cook', 'ie: foo=bar; SID=synthetic_sid_999'].join(''),
+    ['GEMINI', '_API_KEY=real_gemini_secret_987654'].join(''),
+    ['GOOGLE', '_API_KEY="real_google_secret_987654"'].join(''),
+    ['ELEVENLABS', '_API_KEY=el_real_secret_value_1234'].join(''),
+    ['OPENAI', '_API_KEY=openai_real_secret_value_1234'].join(''),
+    ['ANTHROPIC', '_API_KEY=anthropic_real_secret_1234'].join(''),
     '-----BEGIN ' + 'RSA PRIVATE KEY-----',
     '-----BEGIN ' + 'OPENSSH PRIVATE KEY-----',
     '/ho' + 'me/realdeveloper/workspace',
@@ -331,7 +405,7 @@ try {
     assert.strictEqual(matchesAny(s), true, `doctor.buildLeakPatterns must detect sensitive pattern: ${s}`);
   }
 
-  // Generic placeholders & non-matching literal strings (verify regex escaping & case sensitivity!)
+  // Generic placeholders & non-matching literal strings (verify regex escaping, boundaries, & case sensitivity!)
   const safeSamples = [
     '/home/user/clip.mp4',
     '/Users/alice/Downloads',
@@ -341,6 +415,13 @@ try {
     '/home/example/docs',
     '/path/to/your/venv/bin/python',
     'YOUR_API_KEY',
+    'provider production profile developer devtools', // short aliases pro/dev must NOT false-positive inside words
+    ['GEMINI', '_API_KEY=YOUR_GEMINI_API_KEY'].join(''),
+    ['GEMINI', '_API_KEY=${GEMINI_API_KEY}'].join(''),
+    ['GOOGLE', '_API_KEY=<your-google-key>'].join(''),
+    ['ELEVENLABS', '_API_KEY='].join(''),
+    ['OPENAI', '_API_KEY=""'].join(''),
+    ['ANTHROPIC', '_API_KEY=process.env.ANTHROPIC_API_KEY'].join(''),
     'chanXsecretYv2X1Xalpha', // must NOT match escaped chan+secret.v2?[1](alpha)
     ['ak', 'ia', 'iosfodnn7example'].join(''),
     ['SK', '1234567890abcdefghijkl'].join('-'),
@@ -405,20 +486,27 @@ try {
   );
   assert.strictEqual(cleanRes.status, 0, `Clean file should pass pre-commit, got stderr=${cleanRes.stderr} stdout=${cleanRes.stdout}`);
 
-  // Blocked paths (nested non-JSON storyboard, binary asset, .env.local) -> MUST FAIL
+  // Blocked paths (nested non-JSON storyboard, binary asset, .env.local, creator overrides, scripts/*, backup/*) -> MUST FAIL
   for (const [blockedPath, data] of [
     ['storyboards/sub/a.txt', 'private notes\n'],
     ['assets/foo.png', Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00])],
     ['audio/ep01/clip.mp3', Buffer.from([0x49, 0x44, 0x33, 0x00, 0x01])],
     ['output/final.mp4', Buffer.from([0x00, 0x00, 0x00, 0x18])],
-    ['.env.local', 'FOO=bar\n']
+    ['.env.local', 'FOO=bar\n'],
+    ['engine/voice_profiles.json', '{"default":{"mode":"preset"}}\n'],
+    ['engine/voice_profiles.local.json', '{"default":{"mode":"preset"}}\n'],
+    ['voice_profiles.json', '{"default":{"mode":"preset"}}\n'],
+    ['local_helper.js', 'console.log(1);\n'],
+    ['local_runner.py', 'print(1)\n'],
+    ['scripts/private_deploy.sh', 'echo hi\n'],
+    ['backup/snapshot.json', '{}\n']
   ]) {
     const res = runPreCommitOnStaged(blockedPath, data);
-    assert.strictEqual(res.status, 1, `Pre-commit must block private/env path: ${blockedPath}`);
+    assert.strictEqual(res.status, 1, `Pre-commit must block private/env/creator path: ${blockedPath}`);
   }
 
-  // Blocked content (escaped .env token, YOUTUBE_CHANNELS_JSON alias, secrets, PEM, real home path) -> MUST FAIL
-  for (const [label, line] of [
+  // Blocked content (escaped .env token, YOUTUBE_CHANNELS_JSON alias, secrets, OAuth, cookies, API assignments, PEM, real home path) -> MUST FAIL
+  const blockedContentCases = [
     ['escaped .env token', 'value = chan+secret.v2?[1](alpha)\n'],
     ['escaped .env token (case-insensitive)', 'value = CHAN+SECRET.V2?[1](ALPHA)\n'],
     ['YOUTUBE_CHANNELS_JSON alias', 'channel = my+alias.1\n'],
@@ -427,13 +515,35 @@ try {
     ['Google API key', 'key = ' + ['AI', 'za', 'SyA1234567890abcdefghijklmno'].join('') + '\n'],
     ['GitHub PAT', 'tok = ' + ['ghp', '1234567890abcdefghij1234567890'].join('_') + '\n'],
     ['AWS Access Key', 'aws = ' + ['AK', 'IA', 'IOSFODNN7EXAMPLE'].join('') + '\n'],
+    ['Google OAuth access token', 'tok = ' + ['ya', '29.a0AfH6SMC_synthetic_oauth_12345'].join('') + '\n'],
+    ['Google OAuth refresh token', 'ref = ' + ['1', '//0gSyntheticRefreshToken987654321'].join('') + '\n'],
+    ['Chrome SAPISID cookie', 'hdr = ' + ['SAPIS', 'ID=1234567890/AbCdEfGhIj'].join('') + '\n'],
+    ['Chrome __Secure-3PSID cookie', 'hdr = ' + ['__Secure-', '3PSID=g.a000syntheticcookievalue'].join('') + '\n'],
+    ['Cookie SID header', ['Cook', 'ie: a=1; SID=synthetic_sid_999'].join('') + '\n'],
+    ['GEMINI_API_KEY assignment', ['GEMINI', '_API_KEY=real_gemini_secret_987654'].join('') + '\n'],
+    ['GOOGLE_API_KEY assignment', ['GOOGLE', '_API_KEY="real_google_secret_987654"'].join('') + '\n'],
+    ['ELEVENLABS_API_KEY assignment', ['ELEVENLABS', '_API_KEY=el_real_secret_value_1234'].join('') + '\n'],
+    ['OPENAI_API_KEY assignment', ['OPENAI', '_API_KEY=openai_real_secret_value_1234'].join('') + '\n'],
+    ['ANTHROPIC_API_KEY assignment', ['ANTHROPIC', '_API_KEY=anthropic_real_secret_1234'].join('') + '\n'],
     ['PEM Private Key', '-----BEGIN ' + 'EC PRIVATE KEY-----\n'],
     ['Real Linux home path', 'dir = "/ho' + 'me/realdeveloper/app"\n'],
     ['Real Windows home path', 'dir = "C:\\\\Us' + 'ers\\\\realdeveloper\\\\Desktop"\n']
-  ]) {
+  ];
+  for (const [label, line] of blockedContentCases) {
     const res = runPreCommitOnStaged('leak_check.txt', line);
-    assert.strictEqual(res.status, 1, `Pre-commit must block ${label}`);
+    assert.strictEqual(res.status, 1, `Pre-commit (Node mode) must block ${label}`);
   }
+
+  // Placeholder provider API key assignments must PASS
+  const placeholderEnvDoc = [
+    ['GEMINI', '_API_KEY=YOUR_GEMINI_API_KEY'].join(''),
+    ['GOOGLE', '_API_KEY=${GOOGLE_API_KEY}'].join(''),
+    ['ELEVENLABS', '_API_KEY=<your-elevenlabs-key>'].join(''),
+    ['OPENAI', '_API_KEY='].join(''),
+    ['ANTHROPIC', '_API_KEY=""'].join('')
+  ].join('\n') + '\n';
+  const placeholderNodeRes = runPreCommitOnStaged('.env.example', placeholderEnvDoc);
+  assert.strictEqual(placeholderNodeRes.status, 0, `Placeholder API keys in .env.example must pass pre-commit (Node): ${placeholderNodeRes.stdout} ${placeholderNodeRes.stderr}`);
 
   // Staged deletions (git rm / git rm --cached) of previously leaked private/env files -> MUST PASS
   fs.writeFileSync(path.join(hookRepo, '.env.local'), 'SECRET=1\n', 'utf8');
@@ -502,6 +612,48 @@ try {
   assert.strictEqual(posixAliasRes.status, 1, 'POSIX fallback must still block YOUTUBE_CHANNELS_JSON aliases');
   const posixUrlRes = runPosixPreCommitOnStaged('url_leak.txt', 'studio = https://studio.youtube.com/channel/custom_en_handle\n');
   assert.strictEqual(posixUrlRes.status, 1, 'POSIX fallback must extract full YOUTUBE_CHANNELS_JSON channel URLs intact');
+
+  // Verify ALL new F-08 Zero-Leak patterns & creator file blocks under POSIX-only PATH as well
+  const posixPlaceholderRes = runPosixPreCommitOnStaged('.env.example', placeholderEnvDoc);
+  assert.strictEqual(posixPlaceholderRes.status, 0, `POSIX fallback must allow placeholder API keys in .env.example: ${posixPlaceholderRes.stdout} ${posixPlaceholderRes.stderr}`);
+
+  for (const [label, line] of [
+    ['POSIX Google OAuth access token', 'tok = ' + ['ya', '29.a0AfH6SMC_synthetic_oauth_12345'].join('') + '\n'],
+    ['POSIX Google OAuth refresh token', 'ref = ' + ['1', '//0gSyntheticRefreshToken987654321'].join('') + '\n'],
+    ['POSIX SAPISID cookie', 'hdr = ' + ['SAPIS', 'ID=1234567890/AbCdEfGhIj'].join('') + '\n'],
+    ['POSIX __Secure-3PSID cookie', 'hdr = ' + ['__Secure-', '3PSID=g.a000syntheticcookievalue'].join('') + '\n'],
+    ['POSIX Cookie SID header', ['Cook', 'ie: a=1; SID=synthetic_sid_999'].join('') + '\n'],
+    ['POSIX GEMINI_API_KEY', ['GEMINI', '_API_KEY=real_gemini_secret_987654'].join('') + '\n'],
+    ['POSIX GOOGLE_API_KEY', ['GOOGLE', '_API_KEY="real_google_secret_987654"'].join('') + '\n'],
+    ['POSIX ELEVENLABS_API_KEY', ['ELEVENLABS', '_API_KEY=el_real_secret_value_1234'].join('') + '\n'],
+    ['POSIX OPENAI_API_KEY', ['OPENAI', '_API_KEY=openai_real_secret_value_1234'].join('') + '\n'],
+    ['POSIX ANTHROPIC_API_KEY', ['ANTHROPIC', '_API_KEY=anthropic_real_secret_1234'].join('') + '\n']
+  ]) {
+    const res = runPosixPreCommitOnStaged('posix_leak_check.txt', line);
+    assert.strictEqual(res.status, 1, `POSIX pre-commit must block ${label}`);
+  }
+
+  for (const blockedPath of [
+    'engine/voice_profiles.json',
+    'engine/voice_profiles.local.json',
+    'voice_profiles.json',
+    'local_script.js',
+    'local_script.py',
+    'scripts/private.sh',
+    'backup/data.json'
+  ]) {
+    const res = runPosixPreCommitOnStaged(blockedPath, 'data\n');
+    assert.strictEqual(res.status, 1, `POSIX pre-commit must block private creator/workspace file: ${blockedPath}`);
+  }
+
+  // Short alias boundary parity in POSIX mode (pro/dev must not trigger inside provider/devtools)
+  fs.writeFileSync(
+    path.join(hookRepo, '.env'),
+    'ZERO_LEAK_BLOCKLIST=dev\nYOUTUBE_CHANNELS_JSON={"pro":"' + 'UC' + '1111222233334444555566"}\n',
+    'utf8'
+  );
+  const posixBoundarySafe = runPosixPreCommitOnStaged('boundary_safe.txt', 'Using provider profile in devtools production mode.\n');
+  assert.strictEqual(posixBoundarySafe.status, 0, `POSIX boundary check must not false-positive on provider/devtools: ${posixBoundarySafe.stdout}`);
 
   console.log('  [PASS] .githooks/pre-commit verified end-to-end against private paths, binaries, escaped tokens, secrets, and home paths.\n');
 

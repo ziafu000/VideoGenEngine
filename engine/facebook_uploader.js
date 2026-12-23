@@ -18,20 +18,63 @@ const { CDPClient, listPages, sleep, assertCdpPublishIsolation, resolveCdpUrl } 
 const jev = require('./jev');
 
 const DEFAULT_COMPOSER_URL = config.FACEBOOK_REELS_URL || 'https://business.facebook.com/latest/reels_composer';
-const FALLBACK_REELS_URL = 'https://www.facebook.com/reels/create';
 
 /**
- * Parse schedule date/time into standard { date, time, hour, min } format for Meta Business Suite.
+ * Parse schedule date/time into standard { date, time, hour, min, day, month, year } format for Meta Business Suite.
  */
 function parseScheduleTime(schedule) {
   if (!schedule) return null;
   if (typeof schedule === 'object' && schedule.date && schedule.time) {
-    const parts = schedule.time.split(':');
+    const timeMatch = String(schedule.time).trim().match(/^(\d{1,2}):(\d{2})$/);
+    if (!timeMatch) return null;
+    const hourNum = parseInt(timeMatch[1], 10);
+    const minNum = parseInt(timeMatch[2], 10);
+    if (hourNum < 0 || hourNum > 23 || minNum < 0 || minNum > 59) return null;
+    const hour = String(hourNum).padStart(2, '0');
+    const min = String(minNum).padStart(2, '0');
+
+    const dateStr = String(schedule.date).trim();
+    let day = null;
+    let month = null;
+    let year = null;
+
+    const dmyObjMatch = dateStr.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})$/);
+    const ymdObjMatch = dateStr.match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})$/);
+    if (dmyObjMatch) {
+      day = dmyObjMatch[1].padStart(2, '0');
+      month = dmyObjMatch[2].padStart(2, '0');
+      year = dmyObjMatch[3];
+    } else if (ymdObjMatch) {
+      year = ymdObjMatch[1];
+      month = ymdObjMatch[2].padStart(2, '0');
+      day = ymdObjMatch[3].padStart(2, '0');
+    } else if (schedule.day && schedule.month && schedule.year) {
+      day = String(schedule.day).padStart(2, '0');
+      month = String(schedule.month).padStart(2, '0');
+      year = String(schedule.year);
+    } else {
+      return null;
+    }
+
+    const dayNum = parseInt(day, 10);
+    const monthNum = parseInt(month, 10);
+    const yearNum = parseInt(year, 10);
+    if (!Number.isInteger(dayNum) || dayNum < 1 || dayNum > 31 || !Number.isInteger(monthNum) || monthNum < 1 || monthNum > 12 || !Number.isInteger(yearNum)) {
+      return null;
+    }
+    const calCheck = new Date(Date.UTC(yearNum, monthNum - 1, dayNum));
+    if (calCheck.getUTCFullYear() !== yearNum || calCheck.getUTCMonth() !== monthNum - 1 || calCheck.getUTCDate() !== dayNum) {
+      return null;
+    }
+
     return {
-      date: schedule.date,
-      time: schedule.time,
-      hour: parts[0]?.padStart(2, '0') || '08',
-      min: parts[1]?.padStart(2, '0') || '00'
+      date: `${day}/${month}/${year}`,
+      time: `${hour}:${min}`,
+      hour,
+      min,
+      day,
+      month,
+      year
     };
   }
   const str = String(schedule).trim();
@@ -258,46 +301,6 @@ async function cmdStatus(deps = {}) {
       process.exit(1);
     }
     throw err;
-  }
-}
-
-/**
- * Helper to set spinbox value via CDP mouse/keyboard + React property descriptor.
- */
-async function setSpinboxValue(client, selector, valStr) {
-  const targetVal = parseInt(valStr, 10);
-  if (isNaN(targetVal)) return;
-
-  for (let attempt = 0; attempt < 70; attempt++) {
-    const curVal = await client.evaluate(`((sel) => {
-      const el = document.querySelector(sel);
-      return el ? parseInt(el.getAttribute('aria-valuenow'), 10) : null;
-    })(${JSON.stringify(selector)})`);
-
-    if (curVal === targetVal) {
-      return true;
-    }
-
-    if (curVal === null || isNaN(curVal)) {
-      break;
-    }
-
-    const step = targetVal > curVal ? 1 : -1;
-    await client.evaluate(`((sel, st) => {
-      const el = document.querySelector(sel);
-      if (!el) return;
-      const fKey = Object.keys(el).find(k => k.startsWith('__reactFiber'));
-      let f = el[fKey];
-      while (f) {
-        if (f.memoizedProps && f.memoizedProps.onSpin) {
-          f.memoizedProps.onSpin(st);
-          break;
-        }
-        f = f.return;
-      }
-    })(${JSON.stringify(selector)}, ${step})`);
-
-    await sleep(75);
   }
 }
 
@@ -603,7 +606,7 @@ async function uploadReel({
           return editor ? (editor.innerText || '').trim() : '';
         })()`);
 
-        if (checkEditorText.length > 20) {
+        if (checkEditorText.length >= 1) {
           captionInserted = true;
           console.log(`    [✓] Đã điền và commit caption/hashtags thành công (${checkEditorText.length} ký tự)!`);
           break;

@@ -1,7 +1,5 @@
 const path = require('path');
 const { fork } = require('child_process');
-const config = require('./config');
-const jev = require('./jev');
 const lifecycle = require('./lifecycle');
 
 function parseBalancedJsonObjectAt(str, start) {

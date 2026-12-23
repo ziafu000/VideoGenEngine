@@ -7,8 +7,8 @@ printf '%s\n' "[Pre-Commit Guard] Scanning staged files for sensitive data leaks
 
 REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
 
-# Structural patterns for YouTube Channel IDs, standard API keys / tokens, and PEM private keys
-CASE_SENSITIVE_PATTERN="(^|[^a-zA-Z0-9_-])(sk-ant-[a-zA-Z0-9_-]{16,}|sk-proj-[a-zA-Z0-9_-]{20,}|sk-or-v1-[a-f0-9]{32,}|sk-[a-zA-Z0-9]{20,}|vck_[a-zA-Z0-9]{20,}|AIza[0-9A-Za-z_-]{20,}|ghp_[a-zA-Z0-9]{20,}|github_pat_[a-zA-Z0-9_]{20,}|AKIA[0-9A-Z]{16})($|[^a-zA-Z0-9_-])|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"
+# Structural patterns for YouTube Channel IDs, standard API keys / OAuth / cookies, and PEM private keys
+CASE_SENSITIVE_PATTERN="(^|[^a-zA-Z0-9_-])(sk-ant-[a-zA-Z0-9_-]{16,}|sk-proj-[a-zA-Z0-9_-]{20,}|sk-or-v1-[a-f0-9]{32,}|sk-[a-zA-Z0-9]{20,}|vck_[a-zA-Z0-9]{20,}|AIza[0-9A-Za-z_-]{20,}|ghp_[a-zA-Z0-9]{20,}|github_pat_[a-zA-Z0-9_]{20,}|AKIA[0-9A-Z]{16}|ya29\\.[0-9A-Za-z._-]+|1//[0-9A-Za-z._-]{10,})($|[^a-zA-Z0-9_-])|(^|[^A-Za-z0-9_])(SAPISID=|__Secure-3PSID=)|(^|[^A-Za-z0-9_-])[Cc]ookie:[[:space:]]*[^[:cntrl:]]*SID=|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"
 CASE_INSENSITIVE_PATTERN="(^|[^a-zA-Z0-9_-])UC[a-zA-Z0-9_-]{22}($|[^a-zA-Z0-9_-])"
 
 # Load & regex-escape custom private tokens (including YOUTUBE_CHANNELS_JSON) from local gitignored .env
@@ -19,7 +19,7 @@ if [ -f "$REPO_ROOT/.env" ]; then
       const fs = require("fs");
       const envPath = process.argv[1];
       const tokens = new Set();
-      const isPlaceholder = (t) => /^YOUR_[A-Z0-9_]+$/i.test(t) || /^your[-_]/i.test(t) || /^(?:example|sample|placeholder)$/i.test(t);
+      const isPlaceholder = (t) => /^YOUR_[A-Z0-9_]+$/i.test(t) || /^your[-_]/i.test(t) || /^(?:example|sample|placeholder)$/i.test(t) || /^\$\{[^}]+\}$/.test(t) || /^<[^>]+>$/.test(t);
       const isGenericCdpProfile = (t) => /^(?:default|guest|system|profile(?:\s+\d+)?|person(?:\s+\d+)?|render|publish|render[-_ ]?profile|publish[-_ ]?profile|automation(?:[-_ ]?profile)?|your[_a-z0-9-]*|example.*|sample.*|placeholder.*|test.*|demo.*)$/i.test(t);
       const isGenericCdpPath = (t) => t.length < 6 || /^\/path\/to\//i.test(t) || /^(?:\$env:LOCALAPPDATA|%LOCALAPPDATA%)[\\/]+Google[\\/]+Chrome[\\/]+(?:DailyData|User Data)$/i.test(t) || /^(?:chrome-(?:render|publish)-user-data|YOUR_[A-Z0-9_]+|example|sample|placeholder)$/i.test(t);
       const parseEnvLine = (rawLine) => {
@@ -59,9 +59,9 @@ if [ -f "$REPO_ROOT/.env" ]; then
         }
         return { key, value: val };
       };
-      const addOne = (raw) => {
+      const addOne = (raw, minLen = 3) => {
         const t = String(raw || "").trim();
-        if (t && t.length >= 3 && !isPlaceholder(t)) tokens.add(t);
+        if (t && t.length >= minLen && !isPlaceholder(t)) tokens.add(t);
       };
       const addCdpProfile = (raw) => {
         const t = String(raw || "").trim();
@@ -78,7 +78,7 @@ if [ -f "$REPO_ROOT/.env" ]; then
         }
       };
       const escEre = (s) => s.replace(/[\\[\].^$*+?{}()|]/g, "\\$&");
-      const singleKeys = new Set(["YOUTUBE_CHANNEL_ID", "VIDEOGEN_GATEWAY_API_KEY", "TYPESAFE_API_KEY", "FACEBOOK_ASSET_ID", "FACEBOOK_BUSINESS_ID"]);
+      const singleKeys = new Set(["YOUTUBE_CHANNEL_ID", "VIDEOGEN_GATEWAY_API_KEY", "TYPESAFE_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "ELEVENLABS_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "FACEBOOK_ASSET_ID", "FACEBOOK_BUSINESS_ID"]);
       const cdpProfileKeys = new Set(["CDP_RENDER_PROFILE", "CDP_PUBLISH_PROFILE", "CHROME_PROFILE_DIR"]);
       const cdpPathKeys = new Set(["CDP_RENDER_USER_DATA_DIR", "CDP_PUBLISH_USER_DATA_DIR", "CHROME_USER_DATA_DIR"]);
       const listKeys = new Set(["ZERO_LEAK_BLOCKLIST", "PRIVATE_BLOCKLIST", "LEAK_BLOCKLIST"]);
@@ -94,8 +94,8 @@ if [ -f "$REPO_ROOT/.env" ]; then
               const obj = JSON.parse(v);
               if (obj && typeof obj === "object" && !Array.isArray(obj)) {
                 for (const [alias, cid] of Object.entries(obj)) {
-                  addOne(alias);
-                  if (typeof cid === "string") addOne(cid);
+                  addOne(alias, 4);
+                  if (typeof cid === "string") addOne(cid, 4);
                 }
               }
             } catch {}
@@ -176,7 +176,7 @@ if [ -f "$REPO_ROOT/.env" ]; then
           if (key == "ZERO_LEAK_BLOCKLIST" || key == "PRIVATE_BLOCKLIST" || key == "LEAK_BLOCKLIST") {
             n = split(val, parts, /[,|]/)
             for (i = 1; i <= n; i++) print parts[i]
-          } else if (key == "YOUTUBE_CHANNEL_ID" || key == "VIDEOGEN_GATEWAY_API_KEY" || key == "TYPESAFE_API_KEY" || key == "FACEBOOK_ASSET_ID" || key == "FACEBOOK_BUSINESS_ID") {
+          } else if (key == "YOUTUBE_CHANNEL_ID" || key == "VIDEOGEN_GATEWAY_API_KEY" || key == "TYPESAFE_API_KEY" || key == "GEMINI_API_KEY" || key == "GOOGLE_API_KEY" || key == "ELEVENLABS_API_KEY" || key == "OPENAI_API_KEY" || key == "ANTHROPIC_API_KEY" || key == "FACEBOOK_ASSET_ID" || key == "FACEBOOK_BUSINESS_ID") {
             print val
           } else if (key == "CDP_RENDER_PROFILE" || key == "CDP_PUBLISH_PROFILE" || key == "CHROME_PROFILE_DIR") {
             lval = tolower(val)
@@ -192,7 +192,7 @@ if [ -f "$REPO_ROOT/.env" ]; then
             rest = val
             while (match(rest, /"([^"\\]|\\.)*"/)) {
               tok = substr(rest, RSTART + 1, RLENGTH - 2)
-              print tok
+              if (length(tok) >= 4) print tok
               rest = substr(rest, RSTART + RLENGTH)
             }
           }
@@ -200,14 +200,14 @@ if [ -f "$REPO_ROOT/.env" ]; then
       ' "$REPO_ROOT/.env" 2>/dev/null \
       | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//' \
       | grep -E '.{3,}' \
-      | grep -ivE '^(YOUR_[A-Z0-9_]+|your[-_].*|example|sample|placeholder)$' \
+      | grep -ivE '^(YOUR_[A-Z0-9_]+|your[-_].*|example|sample|placeholder|\$\{[^}]+\}|<[^>]+>)$' \
       | sed -e 's/[][\\.^$*+?{}()|]/\\&/g'
     )
     EXTRA_TOKENS=$(printf '%s\n' "$RAW_TOKENS" | awk 'NF { if (n++) printf "|"; printf "%s", $0 }')
   fi
 
   if [ -n "$EXTRA_TOKENS" ]; then
-    CASE_INSENSITIVE_PATTERN=$(printf '%s|%s' "$CASE_INSENSITIVE_PATTERN" "$EXTRA_TOKENS")
+    CASE_INSENSITIVE_PATTERN=$(printf '%s|(^|[^a-zA-Z0-9_])(%s)($|[^a-zA-Z0-9_])' "$CASE_INSENSITIVE_PATTERN" "$EXTRA_TOKENS")
   fi
 fi
 
@@ -223,11 +223,42 @@ if [ $? -eq 2 ]; then
   exit 1
 fi
 
+# POSIX awk program for provider API key assignment detection (compatible with mawk/gawk/BSD awk)
+API_ASSIGN_AWK='
+  BEGIN { sq = sprintf("%c", 39) }
+  {
+    line = substr($0, 2)
+    sub(/\r$/, "", line)
+    if (!match(line, /(^|[^A-Z0-9_])(GEMINI_API_KEY|GOOGLE_API_KEY|ELEVENLABS_API_KEY|OPENAI_API_KEY|ANTHROPIC_API_KEY)[\047"]?[ \t]*[:=][ \t]*/)) next
+    val = substr(line, RSTART + RLENGTH)
+    sub(/^[ \t]+/, "", val)
+    if (val == "") next
+    first = substr(val, 1, 1)
+    if (first == "\"" || first == sq) {
+      val = substr(val, 2)
+      idx = index(val, first)
+      if (idx > 0) val = substr(val, 1, idx - 1)
+    } else {
+      sub(/[ \t]*#.*$/, "", val)
+      sub(/[,; \t]+$/, "", val)
+    }
+    if (length(val) < 6) next
+    lval = tolower(val)
+    if (val ~ /^\$\{[^}]+\}$/ || val ~ /^<[^>]+>$/) next
+    if (lval ~ /^(your_[a-z0-9_]+|your[-_a-z0-9]*|example[-_a-z0-9]*|sample[-_a-z0-9]*|placeholder[-_a-z0-9]*|changeme|replace[-_]?me|redacted|none|null|undefined|false|true|process\.env\.[a-z0-9_]+|env\.[a-z0-9_]+|os\.environ.*)$/) next
+    if (val ~ /^[A-Za-z0-9._\/+=-]+$/) {
+      print "MATCH"
+      exit
+    }
+  }
+'
+
 # Safe null-terminated iteration over staged files (does not blind-skip .env.example)
 git diff --cached --name-only -z --diff-filter=ACMRT | xargs -0 sh -c '
   CASE_SENSITIVE_PATTERN=$1
   CASE_INSENSITIVE_PATTERN=$2
-  shift 2
+  API_ASSIGN_AWK=$3
+  shift 3
   LEAKS=""
 
   for file in "$@"; do
@@ -247,7 +278,7 @@ git diff --cached --name-only -z --diff-filter=ACMRT | xargs -0 sh -c '
 
     # 2. Block private directories (including nested paths & binary files), allowing only .gitkeep
     case "$file" in
-      assets/*|audio/*|output/*|renders/*|storyboards/*)
+      assets/*|audio/*|output/*|renders/*|storyboards/*|scripts/*|backup/*)
         case "$base" in
           .gitkeep) ;;
           *)
@@ -256,6 +287,15 @@ git diff --cached --name-only -z --diff-filter=ACMRT | xargs -0 sh -c '
             continue
             ;;
         esac
+        ;;
+    esac
+
+    # 2b. Block private creator override files (voice_profiles*.json, local_*.js, local_*.py)
+    case "$base" in
+      voice_profiles.json|voice_profiles.local.json|local_*.js|local_*.py)
+        printf "  [✗] Private creator file cannot be committed: %s\n" "$file"
+        LEAKS="yes"
+        continue
         ;;
     esac
 
@@ -295,6 +335,15 @@ git diff --cached --name-only -z --diff-filter=ACMRT | xargs -0 sh -c '
       continue
     fi
 
+    # Scan for provider API key assignments with non-placeholder values (POSIX awk; parity with doctor.js)
+    API_ASSIGN_MATCH=$(printf "%s\n" "$ADDED_LINES" | awk "$API_ASSIGN_AWK")
+
+    if [ -n "$API_ASSIGN_MATCH" ]; then
+      printf "  [✗] Security violation in %s: Provider API key assignment with non-placeholder value detected (content redacted)\n" "$file"
+      LEAKS="yes"
+      continue
+    fi
+
     # Scan for real local home paths (/home/<user>, /Users/<user>, C:\Users\<user>) while allowing generic placeholders
     HOME_PATH_MATCHES=$(printf "%s\n" "$ADDED_LINES" \
       | grep -oiE "(^|[^a-zA-Z0-9_.:-])(/home/|/Users/|/mnt/[a-zA-Z]/Users/|[a-zA-Z]:(\\\\{1,2}|/)Users(\\\\{1,2}|/))[a-zA-Z0-9._-]+" \
@@ -312,7 +361,7 @@ git diff --cached --name-only -z --diff-filter=ACMRT | xargs -0 sh -c '
     printf "%s\n" "Remove channel IDs, API keys, private home paths, or private workspace files before committing."
     exit 1
   fi
-' sh "$CASE_SENSITIVE_PATTERN" "$CASE_INSENSITIVE_PATTERN" || exit 1
+' sh "$CASE_SENSITIVE_PATTERN" "$CASE_INSENSITIVE_PATTERN" "$API_ASSIGN_AWK" || exit 1
 
 printf '%s\n' "[Pre-Commit Guard] Passed: All staged changes satisfy Zero-Leak checks."
 exit 0

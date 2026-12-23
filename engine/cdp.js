@@ -1,5 +1,4 @@
 const EventEmitter = require('events');
-const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const { spawnSync } = require('child_process');
@@ -101,9 +100,20 @@ class CDPClient extends EventEmitter {
       }
 
       this.ws.onopen = async () => {
+        const dialogTimeoutMs = connectTimeoutMs > 0
+          ? Math.min(3000, Math.max(250, Math.floor(connectTimeoutMs / 3)))
+          : 3000;
+        let dialogTimer = null;
         try {
-          await this.enableDialogHandling().catch(() => {});
-        } catch {}
+          await Promise.race([
+            this.enableDialogHandling(dialogTimeoutMs).catch(() => {}),
+            new Promise((res) => {
+              dialogTimer = setTimeout(res, dialogTimeoutMs);
+            })
+          ]);
+        } catch {} finally {
+          if (dialogTimer) clearTimeout(dialogTimer);
+        }
         this._readyResolve();
       };
       this.ws.onerror = (err) => {
@@ -276,11 +286,18 @@ class CDPClient extends EventEmitter {
     } catch {}
   }
 
-  async enableDialogHandling() {
+  async enableDialogHandling(timeoutMs = 5000) {
     if (this._dialogEnabled) return;
+    const effectiveTimeout = (typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0)
+      ? timeoutMs
+      : 5000;
     try {
-      await this.send('Page.enable');
-      await this.evaluate('window.onbeforeunload = null;');
+      await this.send('Page.enable', {}, effectiveTimeout);
+      await this.send('Runtime.evaluate', {
+        expression: 'window.onbeforeunload = null;',
+        objectGroup: EVAL_OBJECT_GROUP,
+        returnByValue: true
+      }, effectiveTimeout);
       this._dialogEnabled = true;
     } catch {}
   }
@@ -802,15 +819,21 @@ async function getClientForPage(urlPattern, options = {}) {
  * @returns {Promise<string|null>} - Absolute path of saved screenshot, or null on failure
  */
 async function captureDiagnosticScreenshot(filename = null, dir = null, clientInstance = null) {
-  const targetDir = dir || path.join(config.RENDERS_DIR, 'diagnostics');
+  const targetDir = path.resolve(dir || path.join(config.RENDERS_DIR, 'diagnostics'));
+  const name = filename || `diagnostic_${Date.now()}.png`;
+  const targetFile = path.resolve(targetDir, name);
+  if (!config.isPathContained(targetDir, targetFile)) {
+    throw new Error(`Unsafe diagnostic screenshot path outside targetDir: ${targetFile}`);
+  }
   if (!fs.existsSync(targetDir)) {
     fs.mkdirSync(targetDir, { recursive: true });
   }
 
-  // Bounded screenshot retention (SEC-05): limit diagnostic screenshots to max 50 files
+  // Bounded screenshot retention (SEC-05): limit diagnostic & uploader error screenshots to max 50 files
+  const RETENTION_PATTERN = /^(?:diagnostic_.*|.*_error_.*)\.png$/i;
   try {
     const existing = fs.readdirSync(targetDir)
-      .filter(f => f.startsWith('diagnostic_') && f.endsWith('.png'))
+      .filter(f => RETENTION_PATTERN.test(f))
       .map(f => {
         const full = path.join(targetDir, f);
         return { path: full, mtime: fs.statSync(full).mtimeMs };
@@ -822,9 +845,6 @@ async function captureDiagnosticScreenshot(filename = null, dir = null, clientIn
       }
     }
   } catch {}
-
-  const name = filename || `diagnostic_${Date.now()}.png`;
-  const targetFile = path.resolve(targetDir, name);
 
   // 1. Direct CDP client capture
   if (clientInstance && typeof clientInstance.send === 'function') {

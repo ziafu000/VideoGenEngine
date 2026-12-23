@@ -105,7 +105,7 @@ async function handleObstacles(cdp) {
     if (obstacleInfo && obstacleInfo.text) {
       const parsed = jev.obstacle(obstacleInfo.text);
       if (parsed.has_obstacle) {
-        console.warn(`    [!] TypeSafe Jev phát hiện popup ElevenLabs: ${parsed.obstacle_type} (${parsed.suggested_action})`);
+        console.warn(`    [!] TypeSafe Jev phát hiện popup ElevenLabs: ${parsed.obstacle_type} (${parsed.action || 'dismiss'})`);
         await cdp.evaluate(`(() => {
           const btn = document.querySelector('button[aria-label="Close"], button[aria-label="Đóng"], button[data-testid="close-button"]');
           if (btn) btn.click();
@@ -974,6 +974,7 @@ async function generateAllVoicesVieNeu(storyboardData, targetShotIds = null, sbP
   const runnerScript = path.join(__dirname, 'vieneu_engine.py');
 
   const pendingItems = [];
+  let spokenCount = 0;
   for (let i = 0; i < shots.length; i++) {
     const s = shots[i];
     const rawShotId = s.id || `shot_${String(i + 1).padStart(2, '0')}`;
@@ -994,6 +995,7 @@ async function generateAllVoicesVieNeu(storyboardData, targetShotIds = null, sbP
       console.log(`[-] [${i + 1}/${shots.length}] ${shotId}: Không có lời thoại -> Bỏ qua.`);
       continue;
     }
+    spokenCount++;
 
     const destFile = resolveSafeAudioFile(outDir, `voice_${shotId}.mp3`);
     const hashFile = resolveSafeAudioFile(outDir, `.voice_${shotId}.hash`);
@@ -1066,6 +1068,7 @@ async function generateAllVoicesVieNeu(storyboardData, targetShotIds = null, sbP
     if (voiceTemp !== null) pyArgs.push('--temperature', String(voiceTemp));
     try {
       execFn(pythonBin, pyArgs, { stdio: 'inherit', timeout: lifecycle.getTtsTimeoutMs() });
+      const missingOutputs = [];
       for (const item of pendingItems) {
         if (fs.existsSync(item.output) && fs.statSync(item.output).size > 2000) {
           try { lifecycle.writeFileAtomically(item.hashFile, item.contentHash, 'utf8'); } catch {}
@@ -1075,7 +1078,14 @@ async function generateAllVoicesVieNeu(storyboardData, targetShotIds = null, sbP
               if (item.clauseHashFile) lifecycle.writeFileAtomically(item.clauseHashFile, item.contentHash, 'utf8');
             } catch {}
           }
+        } else {
+          missingOutputs.push(item.shotId);
         }
+      }
+      if (missingOutputs.length > 0) {
+        throw new Error(
+          `[VieNeu-TTS Error] Batch synthesis completed without valid audio (>2KB) for shots: ${missingOutputs.join(', ')}`
+        );
       }
     } catch (err) {
       console.error(`    [!] Lỗi khi sinh voice batch VieNeu:`, err.message);
@@ -1087,7 +1097,10 @@ async function generateAllVoicesVieNeu(storyboardData, targetShotIds = null, sbP
     }
   }
 
-  buildMasterClauseAudio(storyboardData, outDir, sbPath, options);
+  const masterResult = buildMasterClauseAudio(storyboardData, outDir, sbPath, options);
+  if (spokenCount > 0 && (!targetShotIds || targetShotIds.length === 0) && !masterResult) {
+    throw new Error(`[VieNeu-TTS Error] Không thể tạo master audio hợp lệ cho ${episodeName}`);
+  }
   console.log(`\n✓ Hoàn tất tạo voiceover VieNeu cho ${episodeName}!`);
   return outDir;
 }
@@ -1130,6 +1143,7 @@ async function generateAllVoicesF5(storyboardData, targetShotIds = null, sbPath 
 
   // Fast Batch F5-TTS Synthesis: generate all missing or cache-invalidated clause primary shots in a single process
   const pendingItems = [];
+  let spokenCount = 0;
   for (let i = 0; i < shots.length; i++) {
     const s = shots[i];
     const rawShotId = s.id || `shot_${String(i + 1).padStart(2, '0')}`;
@@ -1139,6 +1153,7 @@ async function generateAllVoicesF5(storyboardData, targetShotIds = null, sbPath 
 
     const voiceoverText = getShotVoiceoverText(s, i, shots, true);
     if (isNonSpokenMarker(voiceoverText, storyboardData)) continue;
+    spokenCount++;
 
     const destFile = resolveSafeAudioFile(outDir, `voice_${shotId}.mp3`);
     const hashFile = resolveSafeAudioFile(outDir, `.voice_${shotId}.hash`);
@@ -1196,6 +1211,7 @@ async function generateAllVoicesF5(storyboardData, targetShotIds = null, sbPath 
     let batchSucceeded = false;
     try {
       execFn(pythonBin, cmdArgs, { stdio: 'inherit', timeout: lifecycle.getTtsTimeoutMs() });
+      const missingBatchOutputs = [];
       for (const item of pendingItems) {
         if (fs.existsSync(item.output) && fs.statSync(item.output).size > 2000) {
           try { lifecycle.writeFileAtomically(item.hashFile, item.contentHash, 'utf8'); } catch {}
@@ -1205,7 +1221,12 @@ async function generateAllVoicesF5(storyboardData, targetShotIds = null, sbPath 
               if (item.clauseHashFile) lifecycle.writeFileAtomically(item.clauseHashFile, item.contentHash, 'utf8');
             } catch {}
           }
+        } else {
+          missingBatchOutputs.push(item.shotId);
         }
+      }
+      if (missingBatchOutputs.length > 0) {
+        throw new Error(`Batch F5-TTS omitted or produced empty audio (>2KB) for shots: ${missingBatchOutputs.join(', ')}`);
       }
       batchSucceeded = true;
     } catch (err) {
@@ -1217,7 +1238,10 @@ async function generateAllVoicesF5(storyboardData, targetShotIds = null, sbPath 
     }
 
     if (batchSucceeded) {
-      buildMasterClauseAudio(storyboardData, outDir, sbPath, options);
+      const batchMaster = buildMasterClauseAudio(storyboardData, outDir, sbPath, options);
+      if (spokenCount > 0 && (!targetShotIds || targetShotIds.length === 0) && !batchMaster) {
+        throw new Error(`[F5-TTS Error] Không thể tạo master audio hợp lệ sau batch F5-TTS cho ${episodeName}`);
+      }
       console.log(`\n✓ Completed batch F5-TTS voiceover generation for ${episodeName}!`);
       return outDir;
     }
@@ -1305,6 +1329,8 @@ async function generateAllVoicesF5(storyboardData, targetShotIds = null, sbPath 
             if (clauseHashFile) lifecycle.writeFileAtomically(clauseHashFile, contentHash, 'utf8');
           } catch {}
         }
+      } else {
+        throw new Error(`Expected audio file missing or empty (>2KB): ${destFile}`);
       }
       console.log(`    [✓] Hoàn thành voice clip: ${destFile}`);
     } catch (err) {
@@ -1314,7 +1340,7 @@ async function generateAllVoicesF5(storyboardData, targetShotIds = null, sbPath 
   }
 
   const masterResult = buildMasterClauseAudio(storyboardData, outDir, sbPath, options);
-  if (!masterResult) {
+  if (spokenCount > 0 && (!targetShotIds || targetShotIds.length === 0) && !masterResult) {
     throw new Error(`[F5-TTS Error] Không thể tạo master audio hợp lệ cho ${episodeName}`);
   }
   console.log(`\n✓ Hoàn tất tạo voiceover F5-TTS cho ${episodeName}!`);

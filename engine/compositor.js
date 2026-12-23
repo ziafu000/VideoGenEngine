@@ -5,11 +5,29 @@ const config = require('./config');
 const lifecycle = require('./lifecycle');
 
 const durationCache = new Map();
+const MAX_DURATION_CACHE = 1000;
+
+function escapeFfmpegSubtitlePath(filePath) {
+  return config.toWinPath(filePath)
+    .replace(/\\/g, '/')
+    .replace(/:/g, '\\\\:')
+    .replace(/'/g, "'\\\\\\''");
+}
 
 function getDuration(filePath) {
   if (!filePath) return 0.0;
   const key = String(filePath);
-  if (durationCache.has(key)) return durationCache.get(key);
+  let st;
+  try {
+    st = fs.statSync(key);
+  } catch {
+    durationCache.delete(key);
+    return 0.0;
+  }
+  const cached = durationCache.get(key);
+  if (cached && cached.size === st.size && cached.mtimeMs === st.mtimeMs) {
+    return cached.duration;
+  }
   try {
     const winPath = config.toWinPath(filePath);
     const out = lifecycle.runExecFileSync('ffprobe', [
@@ -20,7 +38,13 @@ function getDuration(filePath) {
     ], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: lifecycle.getFfprobeTimeoutMs() }).trim();
     const val = parseFloat(out);
     const res = isNaN(val) ? 0.0 : val;
-    if (res > 0) durationCache.set(key, res);
+    if (res > 0) {
+      if (durationCache.size >= MAX_DURATION_CACHE && !durationCache.has(key)) {
+        const oldestKey = durationCache.keys().next().value;
+        durationCache.delete(oldestKey);
+      }
+      durationCache.set(key, { size: st.size, mtimeMs: st.mtimeMs, duration: res });
+    }
     return res;
   } catch {
     return 0.0;
@@ -1109,6 +1133,7 @@ async function compositeVideo({
   sfxLowpassHz = 300,
   bgmPath = null,
   bgmVolume = 0.15,
+  bgmStartSec = 0,
   delays = [],
   aspectRatio = '16:9',
   burnSubtitles = true,
@@ -1237,7 +1262,7 @@ async function compositeVideo({
     if (!fs.existsSync(outDir)) fs.mkdirSync(outDir, { recursive: true });
 
     const shouldBurnSubtitles = effectiveBurnSubtitles;
-    const winAssSubtitlePath = shouldBurnSubtitles ? config.toWinPath(activeSubPath).replace(/\\/g, '/').replace(/:/g, '\\\\:') : '';
+    const winAssSubtitlePath = shouldBurnSubtitles ? escapeFfmpegSubtitlePath(activeSubPath) : '';
     const winOutputVideoPath = config.toWinPath(outputVideoPath);
 
     const isVertical = aspectRatio === '9:16';
@@ -1249,6 +1274,8 @@ async function compositeVideo({
     const isBgmDisabled = bgmPath === 'none' || bgmVolume <= 0;
     const effectiveBgm = isBgmDisabled ? null : ((bgmPath && fs.existsSync(bgmPath)) ? bgmPath : (fs.existsSync(defaultBgm) ? defaultBgm : null));
     const winBgm = effectiveBgm ? config.toWinPath(effectiveBgm) : null;
+    const parsedBgmStart = Number(bgmStartSec);
+    const safeBgmStartSec = (Number.isFinite(parsedBgmStart) && parsedBgmStart > 0) ? parsedBgmStart : 0;
     const rawDur = timelines.reduce((sum, item) => sum + (item.duration || 0), 0);
     const fadeOutStart = Math.max(0, rawDur - 2.0).toFixed(2);
 
@@ -1267,7 +1294,10 @@ async function compositeVideo({
     let bgmInputIdx = -1;
     if (effectiveBgm) {
       bgmInputIdx = nextInputIdx++;
-      ffmpegArgs.push('-ss', '8.5', '-stream_loop', '-1', '-i', winBgm);
+      if (safeBgmStartSec > 0) {
+        ffmpegArgs.push('-ss', String(safeBgmStartSec));
+      }
+      ffmpegArgs.push('-stream_loop', '-1', '-i', winBgm);
     }
 
     // Build video & ambient SFX chain in 1 pass
@@ -1428,19 +1458,57 @@ function extractVerificationFrames(videoPath, timestamps, outputDir) {
 }
 
 /**
- * Verify integrity and extract QA snapshots for all rendered scene clips
+ * Verify integrity and extract QA snapshots for all rendered scene clips.
+ * Resolves both modern episode-scoped directories (`renders/<episode>/shot_*.mp4`)
+ * and legacy top-level `renders/shot_*.mp4` clips.
  */
 function verifyRenderedShots(rendersDir = config.RENDERS_DIR, qaDir = null) {
   const targetQa = qaDir || path.join(rendersDir, 'qa_inspect');
   if (!fs.existsSync(targetQa)) fs.mkdirSync(targetQa, { recursive: true });
 
-  const files = fs.readdirSync(rendersDir).filter(f => f.startsWith('shot_') && f.endsWith('.mp4')).sort();
+  const SKIP_SUBDIRS = new Set(['qa_inspect', 'diagnostics', 'shorts', '.locks']);
+  const entries = fs.readdirSync(rendersDir, { withFileTypes: true });
+  const clipTargets = [];
+
+  for (const ent of entries) {
+    if (ent.isFile() && ent.name.startsWith('shot_') && ent.name.endsWith('.mp4')) {
+      clipTargets.push({
+        episode: null,
+        sid: ent.name.replace(/\.mp4$/, ''),
+        mp4Path: path.join(rendersDir, ent.name)
+      });
+    } else if (ent.isDirectory() && !SKIP_SUBDIRS.has(ent.name) && !ent.name.startsWith('temp_') && !ent.name.startsWith('.')) {
+      const epDir = path.join(rendersDir, ent.name);
+      try {
+        const epFiles = fs.readdirSync(epDir)
+          .filter(f => f.startsWith('shot_') && f.endsWith('.mp4'))
+          .sort();
+        for (const f of epFiles) {
+          clipTargets.push({
+            episode: ent.name,
+            sid: f.replace(/\.mp4$/, ''),
+            mp4Path: path.join(epDir, f)
+          });
+        }
+      } catch {}
+    }
+  }
+
+  clipTargets.sort((a, b) => {
+    const keyA = a.episode ? `${a.episode}/${a.sid}` : a.sid;
+    const keyB = b.episode ? `${b.episode}/${b.sid}` : b.sid;
+    return keyA.localeCompare(keyB);
+  });
+
   const results = [];
 
-  for (const f of files) {
-    const sid = f.replace('.mp4', '');
-    const mp4Path = path.join(rendersDir, f);
-    const snapPath = path.join(targetQa, `${sid}_mid.jpg`);
+  for (const target of clipTargets) {
+    const { episode, sid, mp4Path } = target;
+    const safePrefix = episode ? `${config.sanitizeIdentifier(episode, 'ep')}_${config.sanitizeIdentifier(sid, 'shot')}` : config.sanitizeIdentifier(sid, 'shot');
+    const snapPath = path.resolve(targetQa, `${safePrefix}_mid.jpg`);
+    if (!config.isPathContained(targetQa, snapPath)) {
+      throw new Error(`Unsafe QA snapshot path outside targetQa: ${snapPath}`);
+    }
     const size = fs.statSync(mp4Path).size;
 
     if (size > 50000) {
@@ -1458,9 +1526,21 @@ function verifyRenderedShots(rendersDir = config.RENDERS_DIR, qaDir = null) {
         } catch {}
       }
       const ok = fs.existsSync(snapPath) && fs.statSync(snapPath).size > 10000;
-      results.push({ shotId: sid, sizeMb: (size / 1024 / 1024).toFixed(2), verified: ok, snapshot: snapPath });
+      results.push({
+        ...(episode ? { episode } : {}),
+        shotId: sid,
+        sizeMb: (size / 1024 / 1024).toFixed(2),
+        verified: ok,
+        snapshot: snapPath
+      });
     } else {
-      results.push({ shotId: sid, sizeMb: (size / 1024 / 1024).toFixed(2), verified: false, error: 'File corrupt or too small' });
+      results.push({
+        ...(episode ? { episode } : {}),
+        shotId: sid,
+        sizeMb: (size / 1024 / 1024).toFixed(2),
+        verified: false,
+        error: 'File corrupt or too small'
+      });
     }
   }
 
@@ -1732,8 +1812,11 @@ async function assembleStoryboard(sb, options = {}) {
       throw new Error(`[!] Không tìm thấy ảnh tĩnh nào trong ${epRenderDir} để ghép nối!`);
     }
 
-    let masterAudio = (sb.audio_master && fs.existsSync(sb.audio_master))
-      ? sb.audio_master
+    const resolvedSbAudioMaster = sb.audio_master
+      ? (path.isAbsolute(sb.audio_master) ? sb.audio_master : path.resolve(config.PROJECT_DIR, sb.audio_master))
+      : null;
+    let masterAudio = (resolvedSbAudioMaster && fs.existsSync(resolvedSbAudioMaster))
+      ? resolvedSbAudioMaster
       : findAudioFile('master_voice_tight.wav');
     if (!fs.existsSync(masterAudio)) {
       masterAudio = findAudioFile('master_voice.wav');
@@ -2011,6 +2094,9 @@ async function assembleStoryboard(sb, options = {}) {
   const sfxLowpassHz = typeof effectiveAudioMix.sfx_lowpass_hz === 'number' ? effectiveAudioMix.sfx_lowpass_hz : 300;
   const voiceVol = typeof effectiveAudioMix.voice_volume === 'number' ? effectiveAudioMix.voice_volume : 1.0;
   const bgmVol = typeof effectiveAudioMix.bgm_volume === 'number' ? effectiveAudioMix.bgm_volume : (typeof sb.bgm_volume === 'number' ? sb.bgm_volume : 0.15);
+  const bgmStartSec = typeof effectiveAudioMix.bgm_start_sec === 'number'
+    ? effectiveAudioMix.bgm_start_sec
+    : (typeof sb.bgm_start_sec === 'number' ? sb.bgm_start_sec : 0);
   const bgmPath = effectiveAudioMix.bgm_path || sb.bgm || null;
 
   const res = await module.exports.compositeVideo({
@@ -2023,6 +2109,7 @@ async function assembleStoryboard(sb, options = {}) {
     sfxLowpassHz,
     voiceVolume: voiceVol,
     bgmVolume: bgmVol,
+    bgmStartSec,
     bgmPath: bgmPath,
     delays,
     aspectRatio: isShorts ? '9:16' : '16:9',
@@ -2043,6 +2130,7 @@ async function assembleStoryboard(sb, options = {}) {
 }
 
 module.exports = {
+  escapeFfmpegSubtitlePath,
   getDuration,
   hasAudioStream,
   probeVideoStream,

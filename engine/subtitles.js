@@ -1,20 +1,57 @@
 const fs = require('fs');
 const path = require('path');
-const config = require('./config');
 
 function secToAss(s) {
-  const h = Math.floor(s / 3600);
-  const m = Math.floor((s % 3600) / 60);
-  const sec = s % 60;
+  const safe = Math.max(0, Number.isFinite(s) ? s : 0);
+  const h = Math.floor(safe / 3600);
+  const m = Math.floor((safe % 3600) / 60);
+  const sec = safe % 60;
   return `${h}:${String(m).padStart(2, '0')}:${sec.toFixed(2).padStart(5, '0')}`;
 }
 
 function secToSrt(s) {
-  const h = Math.floor(s / 3600);
-  const m = Math.floor((s % 3600) / 60);
-  const sec = Math.floor(s % 60);
-  const ms = Math.floor((s % 1) * 1000);
+  const safe = Math.max(0, Number.isFinite(s) ? s : 0);
+  const h = Math.floor(safe / 3600);
+  const m = Math.floor((safe % 3600) / 60);
+  const sec = Math.floor(safe % 60);
+  const ms = Math.floor((safe % 1) * 1000);
   return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')},${String(ms).padStart(3, '0')}`;
+}
+
+function resolveShotSubtitleText(shot) {
+  if (!shot || typeof shot !== 'object') return { text: '', sysText: '' };
+  const audioConf = shot.audio || {};
+  const text = (shot.voice && shot.voice.text) || shot.dialogue || audioConf.sub_text || shot.vietnamese_subtitles || shot.subtitles || '';
+  const sysText = audioConf.sys_sub || shot.system_vietnamese || '';
+  return { text, sysText };
+}
+
+function computeSubtitleWindow(currentTime, rawDur, voiceDelay, audioDuration) {
+  const startBase = Math.max(0, Number.isFinite(currentTime) ? currentTime : 0);
+  const dur = Math.max(0, Number.isFinite(rawDur) ? rawDur : 0);
+  const maxEnd = startBase + dur;
+  const rawDelay = (typeof voiceDelay === 'number' && Number.isFinite(voiceDelay) && voiceDelay >= 0) ? voiceDelay : 0.3;
+
+  if (dur <= 0) {
+    return { subStart: startBase, subEnd: startBase };
+  }
+
+  // Clamp delay so very short shots (dur <= voiceDelay + 0.1) never produce inverted timestamps
+  const maxStartOffset = Math.max(0, dur - 0.1);
+  const effectiveDelay = Math.min(rawDelay, maxStartOffset);
+  const subStart = startBase + effectiveDelay;
+
+  const fallbackAudioDur = Math.max(0.1, dur - effectiveDelay - 0.1);
+  const effectiveAudioDur = (typeof audioDuration === 'number' && Number.isFinite(audioDuration) && audioDuration > 0)
+    ? audioDuration
+    : fallbackAudioDur;
+
+  const tailMarginEnd = Math.max(subStart, maxEnd - 0.1);
+  const preferredEnd = Math.min(tailMarginEnd, subStart + effectiveAudioDur + 0.3);
+  const minNonZeroEnd = Math.min(maxEnd, subStart + 0.05);
+  const subEnd = Math.max(minNonZeroEnd, preferredEnd);
+
+  return { subStart, subEnd: Math.max(subStart, subEnd) };
 }
 
 function getDualZoneHeader(styleConfig = {}) {
@@ -81,28 +118,27 @@ function generateSubtitles(storyboardData, clipTimelines, outputPath) {
     const dur = item.duration;
     const audioConf = (shot && shot.audio) || {};
     const voiceDelay = typeof audioConf.voice_delay_sec === 'number' ? audioConf.voice_delay_sec : 0.3;
-    const aDur = item.audioDuration || (dur - voiceDelay - 0.5);
 
-    const subStart = currentTime + voiceDelay;
-    const subEnd = Math.min(currentTime + dur - 0.1, subStart + aDur + 0.3);
-
+    const { subStart, subEnd } = computeSubtitleWindow(currentTime, dur, voiceDelay, item.audioDuration);
     const startStr = secToAss(subStart);
     const endStr = secToAss(subEnd);
 
     if (shot) {
       const layer = audioConf.sub_layer || shot.subtitle_layer || 'bottom';
-      const text = (shot.voice && shot.voice.text) || shot.dialogue || audioConf.sub_text || shot.vietnamese_subtitles || shot.subtitles || '';
-      const sysText = audioConf.sys_sub || shot.system_vietnamese || '';
+      const { text, sysText } = resolveShotSubtitleText(shot);
 
       if (layer === 'dual') {
-        const cleanSys = sysText.replace(/\\N/g, '\\N');
-        assContent += `Dialogue: 0,${startStr},${endStr},SystemProtocol,,0,0,0,,${cleanSys}\n`;
+        if (sysText) {
+          assContent += `Dialogue: 0,${startStr},${endStr},SystemProtocol,,0,0,0,,${sysText}\n`;
+        }
         if (text) {
           assContent += `Dialogue: 0,${startStr},${endStr},AnimeDialogue,,0,0,0,,${text}\n`;
         }
       } else if (layer === 'top') {
-        const cleanSys = (sysText || text).replace(/\\N/g, '\\N');
-        assContent += `Dialogue: 0,${startStr},${endStr},SystemProtocol,,0,0,0,,${cleanSys}\n`;
+        const cleanSys = sysText || text;
+        if (cleanSys) {
+          assContent += `Dialogue: 0,${startStr},${endStr},SystemProtocol,,0,0,0,,${cleanSys}\n`;
+        }
       } else if (text) {
         const styleName = isShorts ? 'ShortsYellow' : 'AnimeDialogue';
         assContent += `Dialogue: 0,${startStr},${endStr},${styleName},,0,0,0,,${text}\n`;
@@ -130,14 +166,11 @@ function generateSubtitles(storyboardData, clipTimelines, outputPath) {
     const dur = item.duration;
     const audioConf = (shot && shot.audio) || {};
     const voiceDelay = typeof audioConf.voice_delay_sec === 'number' ? audioConf.voice_delay_sec : 0.3;
-    const aDur = item.audioDuration || (dur - voiceDelay - 0.5);
 
-    const subStart = srtTime + voiceDelay;
-    const subEnd = Math.min(srtTime + dur - 0.1, subStart + aDur + 0.3);
+    const { subStart, subEnd } = computeSubtitleWindow(srtTime, dur, voiceDelay, item.audioDuration);
 
     if (shot) {
-      const text = audioConf.sub_text || shot.vietnamese_subtitles || shot.subtitles || (shot.voice && shot.voice.text) || shot.dialogue || '';
-      const sysText = audioConf.sys_sub || shot.system_vietnamese || '';
+      const { text, sysText } = resolveShotSubtitleText(shot);
       let combined = '';
       if (sysText && text && sysText !== text) {
         combined = `${sysText}\n${text}`;
@@ -163,5 +196,8 @@ function generateSubtitles(storyboardData, clipTimelines, outputPath) {
 
 module.exports = {
   generateSubtitles,
-  secToAss
+  computeSubtitleWindow,
+  resolveShotSubtitleText,
+  secToAss,
+  secToSrt
 };

@@ -7,6 +7,7 @@ const fs = require('fs');
 const path = require('path');
 const config = require('./config');
 const lifecycle = require('./lifecycle');
+const forma = require('./forma');
 const { normalizeScenes, buildScenesHtml, COMPONENT_TYPES } = require('./podcast_hyperframes/components');
 const { escapeHtml, safeColor } = require('./podcast_hyperframes/components/util');
 
@@ -140,7 +141,8 @@ function applyAssHighlights(line, highlights = [], defaultColor = DEFAULT_HIGHLI
     if (!h || !h.word) continue;
     const word = sanitizeAssText(h.word);
     if (word && out.includes(word)) {
-      out = out.replace(word, `{\\c${hexToAssBgr(h.color || defaultColor)}\\b1}${word}{\\c&H00FFFFFF&}`);
+      const replacement = `{\\c${hexToAssBgr(h.color || defaultColor)}\\b1}${word}{\\c&H00FFFFFF&}`;
+      out = out.replace(word, () => replacement);
     }
   }
   return out;
@@ -414,7 +416,8 @@ function renderSubtitlePhraseHtml(line, highlights = []) {
     const wEsc = escapeHtml(h.word);
     if (out.includes(wEsc)) {
       const color = h.color ? ` style="color:${safeColor(h.color, DEFAULT_HIGHLIGHT)}"` : '';
-      out = out.replace(wEsc, `<span class="hl"${color}>${wEsc}</span>`);
+      const replacement = `<span class="hl"${color}>${wEsc}</span>`;
+      out = out.replace(wEsc, () => replacement);
     }
   }
   return out;
@@ -499,18 +502,27 @@ function latestSnapshotDir(root) {
   return hasImages(root) ? root : null;
 }
 
+function resolveNpxCommand(options = {}) {
+  const resolved = forma.resolveCandidateForSpawn('npx', options);
+  if (resolved && resolved.bin) {
+    return resolved;
+  }
+  return { bin: 'npx', prefixArgs: [] };
+}
+
 /**
  * Render the motion variant with HyperFrames (npx hyperframes check / snapshot / render).
  */
 function renderMotionClip(spec, { workspaceDir, outputVideoPath, voiceMode = null, snapshotTimes = null, snapshotCopyDir = null }) {
   const { env } = getMediaToolsEnv();
+  const npxCmd = resolveNpxCommand();
   prepareHyperFramesWorkspace(spec, workspaceDir, voiceMode);
   fs.mkdirSync(path.dirname(outputVideoPath), { recursive: true });
 
   console.log('[-] Kiểm định dự án HyperFrames (npx hyperframes check --json)...');
   let checkRaw = '';
   try {
-    checkRaw = lifecycle.runExecFileSync('npx', ['hyperframes', 'check', '--json'], {
+    checkRaw = lifecycle.runExecFileSync(npxCmd.bin, [...npxCmd.prefixArgs, 'hyperframes', 'check', '--json'], {
       cwd: workspaceDir,
       env,
       encoding: 'utf8',
@@ -527,7 +539,7 @@ function renderMotionClip(spec, { workspaceDir, outputVideoPath, voiceMode = nul
   const times = (snapshotTimes && snapshotTimes.length ? snapshotTimes : defaultSnapshotTimes(spec));
   if (times.length > 0) {
     console.log(`[-] Chụp ảnh kiểm định overlay tại ${times.join(', ')}s (npx hyperframes snapshot)...`);
-    lifecycle.runExecFileSync('npx', ['hyperframes', 'snapshot', '--at', times.join(',')], {
+    lifecycle.runExecFileSync(npxCmd.bin, [...npxCmd.prefixArgs, 'hyperframes', 'snapshot', '--at', times.join(',')], {
       cwd: workspaceDir,
       env,
       encoding: 'utf8',
@@ -545,7 +557,7 @@ function renderMotionClip(spec, { workspaceDir, outputVideoPath, voiceMode = nul
   }
 
   console.log('[-] Đang render bản motion bằng HyperFrames (npx hyperframes render)...');
-  lifecycle.runExecFileSync('npx', ['hyperframes', 'render', '--quality', 'looks', '--output', path.resolve(outputVideoPath)], {
+  lifecycle.runExecFileSync(npxCmd.bin, [...npxCmd.prefixArgs, 'hyperframes', 'render', '--quality', 'looks', '--output', path.resolve(outputVideoPath)], {
     cwd: workspaceDir,
     env,
     stdio: 'inherit',
@@ -629,6 +641,9 @@ async function buildPodcastShorts(specPathOrObj, options = {}) {
 
 module.exports = {
   getMediaToolsEnv,
+  resolveNpxCommand,
+  applyAssHighlights,
+  renderSubtitlePhraseHtml,
   resolveStyle,
   resolveVoiceMode,
   subtitleLines,

@@ -559,7 +559,8 @@ async function renderStoryboard(sb, options = {}) {
   const results = [];
 
   try {
-    for (const item of renderPlan) {
+    for (let planIdx = 0; planIdx < renderPlan.length; planIdx++) {
+      const item = renderPlan[planIdx];
       const {
         index,
         shot,
@@ -642,7 +643,7 @@ async function renderStoryboard(sb, options = {}) {
           });
           try { lifecycle.writeFileAtomically(hashFile, contentHash, 'utf8'); } catch {}
           results.push({ shotId, status: 'rendered', file: outFile, provider: target.provider, model: target.model, meta: imgRes });
-          if (provider.postImageDelayMs > 0) {
+          if (provider.postImageDelayMs > 0 && planIdx < renderPlan.length - 1) {
             await new Promise(r => setTimeout(r, provider.postImageDelayMs));
           }
         } else {

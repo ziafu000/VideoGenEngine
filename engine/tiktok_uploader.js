@@ -16,6 +16,72 @@ const MONTH_ABBREVS = [
 ];
 
 /**
+ * Parse TikTok scheduleTime from ISO (`YYYY-MM-DD HH:mm`), DMY (`DD/MM/YYYY HH:mm`),
+ * or structured `{ day, month, year, hour, minute }` object.
+ * Returns normalized `{ day, month, year, hour, minute }` or `null` if invalid.
+ */
+function parseTikTokScheduleTime(scheduleTime) {
+  if (!scheduleTime) return null;
+
+  let day = null;
+  let month = null;
+  let year = null;
+  let hourNum = null;
+  let minuteNum = null;
+
+  if (typeof scheduleTime === 'string') {
+    const str = scheduleTime.trim();
+    const isoMatch = str.match(/^(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})[T\s]+(\d{1,2}):(\d{2})(?::\d{2})?$/);
+    const dmyMatch = str.match(/^(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})\s+(\d{1,2}):(\d{2})(?::\d{2})?$/);
+    if (isoMatch) {
+      year = parseInt(isoMatch[1], 10);
+      month = parseInt(isoMatch[2], 10);
+      day = parseInt(isoMatch[3], 10);
+      hourNum = parseInt(isoMatch[4], 10);
+      minuteNum = parseInt(isoMatch[5], 10);
+    } else if (dmyMatch) {
+      day = parseInt(dmyMatch[1], 10);
+      month = parseInt(dmyMatch[2], 10);
+      year = parseInt(dmyMatch[3], 10);
+      hourNum = parseInt(dmyMatch[4], 10);
+      minuteNum = parseInt(dmyMatch[5], 10);
+    } else {
+      return null;
+    }
+  } else if (typeof scheduleTime === 'object') {
+    day = parseInt(scheduleTime.day, 10);
+    month = parseInt(scheduleTime.month, 10);
+    year = parseInt(scheduleTime.year, 10);
+    hourNum = parseInt(scheduleTime.hour, 10);
+    minuteNum = parseInt(scheduleTime.minute !== undefined ? scheduleTime.minute : scheduleTime.min, 10);
+  } else {
+    return null;
+  }
+
+  if (
+    !Number.isInteger(year) || year < 2020 || year > 2100 ||
+    !Number.isInteger(month) || month < 1 || month > 12 ||
+    !Number.isInteger(day) || day < 1 || day > 31 ||
+    !Number.isInteger(hourNum) || hourNum < 0 || hourNum > 23 ||
+    !Number.isInteger(minuteNum) || minuteNum < 0 || minuteNum > 59
+  ) {
+    return null;
+  }
+  const calCheck = new Date(Date.UTC(year, month - 1, day));
+  if (calCheck.getUTCFullYear() !== year || calCheck.getUTCMonth() !== month - 1 || calCheck.getUTCDate() !== day) {
+    return null;
+  }
+
+  return {
+    day,
+    month,
+    year,
+    hour: String(hourNum).padStart(2, '0'),
+    minute: String(minuteNum).padStart(2, '0')
+  };
+}
+
+/**
  * Resolve the TikTok Studio locale query parameter.
  * Priority: explicit override > process.env.TIKTOK_LOCALE > config.TIKTOK_LOCALE > 'en'.
  * Pass "auto" to omit the ?lang= query parameter.
@@ -321,6 +387,14 @@ async function uploadSingleShortToTikTok({
   // Loại bỏ ký tự xuống dòng để tránh làm crash Draft.js editor của TikTok
   resolvedCaption = resolvedCaption.replace(/\r?\n+/g, ' ').trim();
 
+  // Fail closed before touching Chrome if an explicit scheduleTime cannot be parsed
+  const preflightSchedObj = scheduleTime ? parseTikTokScheduleTime(scheduleTime) : null;
+  if (scheduleTime && !preflightSchedObj) {
+    throw new Error(
+      `Invalid TikTok scheduleTime format: ${JSON.stringify(scheduleTime)}. Expected "YYYY-MM-DD HH:mm" or "DD/MM/YYYY HH:mm".`
+    );
+  }
+
   let stagedVideo = null;
   let stagedThumb = null;
   let cdp = null;
@@ -527,21 +601,12 @@ async function uploadSingleShortToTikTok({
     if (scheduleTime) {
       console.log('[-] [5/6] Cấu hình lịch phát sóng (Schedule)...');
 
-      // Parse scheduleTime
-      let schedObj = null;
-      if (typeof scheduleTime === 'string') {
-        const m = scheduleTime.match(/(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{4})\s+(\d{1,2}):(\d{2})/);
-        if (m) {
-          schedObj = {
-            day: parseInt(m[1], 10),
-            month: parseInt(m[2], 10),
-            year: parseInt(m[3], 10),
-            hour: m[4].padStart(2, '0'),
-            minute: m[5].padStart(2, '0')
-          };
-        }
-      } else if (typeof scheduleTime === 'object') {
-        schedObj = scheduleTime;
+      // Fail closed if scheduleTime cannot be parsed — never submit TikTok's default schedule time silently
+      const schedObj = preflightSchedObj || parseTikTokScheduleTime(scheduleTime);
+      if (!schedObj) {
+        throw new Error(
+          `Invalid TikTok scheduleTime format: ${JSON.stringify(scheduleTime)}. Expected "YYYY-MM-DD HH:mm" or "DD/MM/YYYY HH:mm".`
+        );
       }
 
       // Chọn radio Schedule
@@ -562,62 +627,60 @@ async function uploadSingleShortToTikTok({
         }
       })()`);
 
-      if (schedObj) {
-        // 1. Mở Calendar bằng cách click vào input ngày
-        await cdp.evaluate(`(() => {
-          const input = Array.from(document.querySelectorAll("input.TUXTextInputCore-input")).find(i => /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(i.value));
-          if (input) input.click();
-        })()`);
-        await pause(1000);
+      // 1. Mở Calendar bằng cách click vào input ngày
+      await cdp.evaluate(`(() => {
+        const input = Array.from(document.querySelectorAll("input.TUXTextInputCore-input")).find(i => /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(i.value));
+        if (input) input.click();
+      })()`);
+      await pause(1000);
 
-        // 2. Chuyển tháng nếu cần (lặp tối đa 12 tháng, khớp cả tháng và năm)
-        await navigateToCalendarMonth(cdp, schedObj, { sleep: pause });
-        await pause(800);
+      // 2. Chuyển tháng nếu cần (lặp tối đa 12 tháng, khớp cả tháng và năm)
+      await navigateToCalendarMonth(cdp, schedObj, { sleep: pause });
+      await pause(800);
 
-        // 3. Chọn ngày đích
-        await cdp.evaluate(`(() => {
-          const days = Array.from(document.querySelectorAll(".calendar-wrapper span, span.day.valid, span.day"));
-          const targetDay = days.find(d => (d.innerText || "").trim() === "${parseInt(schedObj.day, 10)}");
-          if (targetDay) targetDay.click();
-        })()`);
-        await pause(1000);
+      // 3. Chọn ngày đích
+      await cdp.evaluate(`(() => {
+        const days = Array.from(document.querySelectorAll(".calendar-wrapper span, span.day.valid, span.day"));
+        const targetDay = days.find(d => (d.innerText || "").trim() === ${JSON.stringify(String(parseInt(schedObj.day, 10)))});
+        if (targetDay) targetDay.click();
+      })()`);
+      await pause(1000);
 
-        // 4. Mở Time Picker bằng cách click vào input giờ
-        await cdp.evaluate(`(() => {
-          const input = Array.from(document.querySelectorAll("input.TUXTextInputCore-input")).find(i => /^[0-9]{2}:[0-9]{2}$/.test(i.value));
-          if (input) input.click();
-        })()`);
-        await pause(1000);
+      // 4. Mở Time Picker bằng cách click vào input giờ
+      await cdp.evaluate(`(() => {
+        const input = Array.from(document.querySelectorAll("input.TUXTextInputCore-input")).find(i => /^[0-9]{2}:[0-9]{2}$/.test(i.value));
+        if (input) input.click();
+      })()`);
+      await pause(1000);
 
-        // 5. Click chọn giờ và phút bằng coordinates qua CDP
-        const coords = await cdp.evaluate(`(() => {
-          const hours = Array.from(document.querySelectorAll(".tiktok-timepicker-left"));
-          const mins = Array.from(document.querySelectorAll(".tiktok-timepicker-right"));
-          const targetH = hours.find(h => (h.innerText || "").trim() === "${schedObj.hour}");
-          const targetM = mins.find(m => (m.innerText || "").trim() === "${schedObj.minute}");
-          if (!targetH || !targetM) return null;
-          targetH.scrollIntoView({ block: "center", behavior: "instant" });
-          const rH = targetH.getBoundingClientRect();
-          const rM = targetM.getBoundingClientRect();
-          return {
-            h: { x: Math.round(rH.left + rH.width / 2), y: Math.round(rH.top + rH.height / 2) },
-            m: { x: Math.round(rM.left + rM.width / 2), y: Math.round(rM.top + rM.height / 2) }
-          };
-        })()`);
+      // 5. Click chọn giờ và phút bằng coordinates qua CDP
+      const coords = await cdp.evaluate(`(() => {
+        const hours = Array.from(document.querySelectorAll(".tiktok-timepicker-left"));
+        const mins = Array.from(document.querySelectorAll(".tiktok-timepicker-right"));
+        const targetH = hours.find(h => (h.innerText || "").trim() === ${JSON.stringify(String(schedObj.hour))});
+        const targetM = mins.find(m => (m.innerText || "").trim() === ${JSON.stringify(String(schedObj.minute))});
+        if (!targetH || !targetM) return null;
+        targetH.scrollIntoView({ block: "center", behavior: "instant" });
+        const rH = targetH.getBoundingClientRect();
+        const rM = targetM.getBoundingClientRect();
+        return {
+          h: { x: Math.round(rH.left + rH.width / 2), y: Math.round(rH.top + rH.height / 2) },
+          m: { x: Math.round(rM.left + rM.width / 2), y: Math.round(rM.top + rM.height / 2) }
+        };
+      })()`);
 
-        if (coords) {
-          await cdp.clickMouse(coords.h.x, coords.h.y);
-          await pause(500);
-          await cdp.clickMouse(coords.m.x, coords.m.y);
-          await pause(500);
-        }
-
-        // Đóng timepicker bằng cách click ngoài
-        await cdp.evaluate(`(() => {
-          document.querySelector("h1, h2, h3, .contents-wrapper")?.click();
-        })()`);
-        await pause(1000);
+      if (coords) {
+        await cdp.clickMouse(coords.h.x, coords.h.y);
+        await pause(500);
+        await cdp.clickMouse(coords.m.x, coords.m.y);
+        await pause(500);
       }
+
+      // Đóng timepicker bằng cách click ngoài
+      await cdp.evaluate(`(() => {
+        document.querySelector("h1, h2, h3, .contents-wrapper")?.click();
+      })()`);
+      await pause(1000);
     }
 
     // 7. Gửi lệnh Post hoặc Schedule
@@ -701,6 +764,7 @@ module.exports = {
   MAX_CALENDAR_MONTH_STEPS,
   resolveTikTokLocale,
   buildTikTokUploadUrl,
+  parseTikTokScheduleTime,
   matchesCalendarMonthHeader,
   navigateToCalendarMonth,
   classifyPostSubmitModal,

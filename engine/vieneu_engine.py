@@ -69,7 +69,19 @@ def _is_ffmpeg_elf() -> bool:
     except Exception:
         return False
 
+def _parse_positive_int_env(name: str, default: int) -> int:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        val = int(raw)
+        return val if val > 0 else default
+    except ValueError:
+        return default
+
 _FFMPEG_ELF = _is_ffmpeg_elf()
+SUBPROCESS_FFMPEG_TIMEOUT_SEC = _parse_positive_int_env("VIDEOGEN_FFMPEG_TIMEOUT_SEC", 300)
+SUBPROCESS_WSLPATH_TIMEOUT_SEC = 10
 
 def to_win_path(p: Path) -> str:
     """Convert WSL / Linux Path to Windows path ONLY if ffmpeg is a Windows binary (.exe), or return direct path on native OS/Linux."""
@@ -91,7 +103,13 @@ def to_win_path(p: Path) -> str:
         return resolved
 
     try:
-        res = subprocess.run(["wslpath", "-w", resolved], capture_output=True, text=True, check=True)
+        res = subprocess.run(
+            ["wslpath", "-w", resolved],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=SUBPROCESS_WSLPATH_TIMEOUT_SEC
+        )
         return res.stdout.strip()
     except Exception:
         return resolved
@@ -226,7 +244,8 @@ def main():
                     ["ffmpeg", "-y", "-i", win_temp_wav, "-b:a", "192k", win_temp_out],
                     check=True,
                     stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL
+                    stderr=subprocess.DEVNULL,
+                    timeout=SUBPROCESS_FFMPEG_TIMEOUT_SEC
                 )
                 os.replace(str(temp_out), str(out_path))
             else:

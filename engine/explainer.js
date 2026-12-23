@@ -493,8 +493,15 @@ function createExplainerStoryboard({
     throw new Error('createExplainerStoryboard: Transcript rỗng hoặc không có mệnh đề hợp lệ!');
   }
 
-  const projectId = `${seriesId}_${episodeId}`;
-  const audioDir = config.AUDIO_DIR ? path.join(config.AUDIO_DIR, projectId) : path.join(__dirname, '..', 'audio', projectId);
+  const safeSeriesId = config.sanitizeIdentifier(seriesId || 'explainer_series', 'explainer_series');
+  const safeEpisodeId = config.sanitizeIdentifier(episodeId || 'ep01', 'ep01');
+  const projectId = `${safeSeriesId}_${safeEpisodeId}`;
+  const audioRoot = path.resolve(config.AUDIO_DIR || path.join(__dirname, '..', 'audio'));
+  const audioDir = path.resolve(audioRoot, projectId);
+  if (!config.isPathContained(audioRoot, audioDir)) {
+    throw new Error(`Unsafe explainer audio directory outside AUDIO_DIR: ${audioDir}`);
+  }
+  const relAudioDir = path.posix.join('audio', projectId);
 
   let prevStrategy = 'LITERAL';
   const shots = clauses.map((clause, idx) => {
@@ -514,11 +521,17 @@ function createExplainerStoryboard({
     prevStrategy = strategy;
 
     // Check for exact clause audio file duration (prefer clause-indexed file, fallback to legacy shot file)
-    const clauseAudioPath = path.join(audioDir, `voice_${clauseId}.mp3`);
-    const legacyAudioPath = path.join(audioDir, `voice_shot_${String(shotNum).padStart(3, '0')}.mp3`);
+    const clauseAudioPath = path.resolve(audioDir, `voice_${clauseId}.mp3`);
+    const legacyAudioPath = path.resolve(audioDir, `voice_shot_${String(shotNum).padStart(3, '0')}.mp3`);
+    if (!config.isPathContained(audioDir, clauseAudioPath) || !config.isPathContained(audioDir, legacyAudioPath)) {
+      throw new Error(`Unsafe explainer clause audio path outside ${audioDir}`);
+    }
     const audioFilePath = fs.existsSync(clauseAudioPath) ? clauseAudioPath : legacyAudioPath;
     const measuredDuration = getAudioDuration(audioFilePath);
     const duration = measuredDuration || 2.2;
+    const relAudioFile = fs.existsSync(audioFilePath)
+      ? path.posix.join(relAudioDir, path.basename(audioFilePath))
+      : null;
 
     return {
       id: shotId,
@@ -532,7 +545,7 @@ function createExplainerStoryboard({
       audio: {
         clause_id: clauseId,
         voiceover: clause,
-        file: fs.existsSync(audioFilePath) ? audioFilePath : null
+        file: relAudioFile
       }
     };
   });
@@ -577,7 +590,7 @@ function createExplainerStoryboard({
       speed: 0.90
     },
     voice_profile: voiceProfile,
-    audio_master: path.join(audioDir, 'master_voice_clauses.wav'),
+    audio_master: path.posix.join(relAudioDir, 'master_voice_clauses.wav'),
     clauses_count: clauses.length,
     bgm_volume: 0,
     hardsub: false,
