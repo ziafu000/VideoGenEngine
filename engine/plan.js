@@ -128,9 +128,14 @@ async function planStoryboard(input, options = {}) {
 
   // Step 2: Resolve shots through 5-level override chain
   const shots = Array.isArray(sb.shots) ? sb.shots : [];
+  const defaultTtsProvider = hasExplicitEnv
+    ? (env.TTS_PROVIDER || 'vieneu')
+    : (env.TTS_PROVIDER || config.TTS_PROVIDER || 'vieneu');
+  const requestedTts = String((sb.voice && sb.voice.provider) || sb.tts_provider || defaultTtsProvider).trim().toLowerCase();
   const isSilent = sb.tts === false ||
     (sb.project && sb.project.tts === false) ||
-    String(sb.mode || (sb.project && sb.project.mode) || '').toLowerCase() === 'cinema_silent';
+    String(sb.mode || (sb.project && sb.project.mode) || '').toLowerCase() === 'cinema_silent' ||
+    requestedTts === 'none';
 
   const cliProvLower = typeof cliOpts.provider === 'string' ? cliOpts.provider.trim().toLowerCase() : '';
 
@@ -235,12 +240,7 @@ async function planStoryboard(input, options = {}) {
     : providersMod.isOfflineVisualStoryboard(sb, cliOpts, env);
 
   // Step 3: Resolve TTS engine via modular TTS Provider Registry (supports explicit, legacy default, and "auto")
-  const defaultTtsProvider = hasExplicitEnv
-    ? (env.TTS_PROVIDER || 'vieneu')
-    : (env.TTS_PROVIDER || config.TTS_PROVIDER || 'vieneu');
-  const rawTts = isSilent
-    ? 'none'
-    : String((sb.voice && sb.voice.provider) || sb.tts_provider || defaultTtsProvider).trim().toLowerCase();
+  const rawTts = isSilent ? 'none' : requestedTts;
   let ttsResolution = null;
   let ttsSpec = null;
   let effectiveTtsId = rawTts;
@@ -475,13 +475,11 @@ async function planStoryboard(input, options = {}) {
       const installed = imports.some(mod => capabilities.checkPythonPackage(pyBin, mod, options));
       let installCmd = ttsSpec.fix_command || `pip install -r ${ttsSpec.requirements_file}`;
       if (ttsSpec.id === 'vieneu') {
-        const rawVnBackend = String(
-          (sb.voice && sb.voice.settings && sb.voice.settings.backend)
-          || (sb.voice && sb.voice.backend)
-          || (env && env.VIENEU_BACKEND)
-          || 'auto'
-        ).trim().toLowerCase();
-        if (rawVnBackend === 'onnx') {
+        let resolvedVnBackend = 'auto';
+        try {
+          resolvedVnBackend = ttsProviders.providers.vieneu.resolveVieNeuBackend(sb, env, { projectDir });
+        } catch {}
+        if (resolvedVnBackend === 'onnx') {
           installCmd = 'pip install -r requirements/vieneu-onnx.txt';
         }
       }
@@ -568,9 +566,11 @@ async function planStoryboard(input, options = {}) {
   const platformFlag = (isPlatformValid && normPlatform && normPlatform !== 'stage_only') ? ` --platform ${normPlatform}` : '';
   const cdpTargets = publishTargets.filter(t => ['youtube', 'facebook', 'tiktok'].includes(t));
 
+  const ttsDisabled = isSilent || effectiveTtsId === 'none';
+
   let primaryRunCmd;
   if (!requiresCdpPublish) {
-    primaryRunCmd = (isOfflineVisual && (isSilent || totalWords === 0) && !options.stageOnly)
+    primaryRunCmd = (isOfflineVisual && (ttsDisabled || totalWords === 0) && !options.stageOnly)
       ? `./videogen assemble ${displaySb}`
       : `./videogen run ${displaySb}${overrideFlags} --stage-only`;
   } else if (platformFlag) {
@@ -621,7 +621,7 @@ async function planStoryboard(input, options = {}) {
       total_duration_sec: Number(totalDurationSec.toFixed(2)),
       narration_words: totalWords,
       narration_chars: totalChars,
-      tts_enabled: !isSilent,
+      tts_enabled: !ttsDisabled,
       tts_provider: effectiveTtsId,
       ...(ttsResolution ? { tts_resolution: ttsResolution } : {}),
       visual_providers: Array.from(usedVisualProviders),

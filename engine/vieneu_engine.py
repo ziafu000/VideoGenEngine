@@ -289,9 +289,9 @@ def get_engine(backend: str = "auto"):
 
 
 def main():
-    default_env_backend = os.environ.get("VIENEU_BACKEND", "").strip().lower()
-    if default_env_backend not in ALLOWED_BACKENDS:
-        default_env_backend = "auto"
+    env_backend = os.environ.get("VIENEU_BACKEND", "").strip().lower()
+    if env_backend not in ALLOWED_BACKENDS:
+        env_backend = None
 
     parser = argparse.ArgumentParser(description="VieNeu-TTS CLI runner for VideoGen")
     parser.add_argument("--text", default=None, help="Text to synthesize")
@@ -349,7 +349,7 @@ def main():
     apply_watermark = args.apply_watermark
     region = args.region
     gender = args.gender
-    backend = args.backend
+    backend = args.backend or env_backend
 
     if profile_name in profiles:
         resolved = profiles[profile_name]
@@ -391,7 +391,7 @@ def main():
     if apply_watermark is None:
         apply_watermark = True
     if backend is None:
-        backend = default_env_backend
+        backend = "auto"
 
     # Always validate backend upfront (fail-closed if --backend cuda without GPU)
     resolve_backend(backend)
@@ -403,10 +403,20 @@ def main():
                 f"Unsafe reference audio path rejected (path traversal detected): {args.ref_audio}",
             )
             sys.exit(1)
-        if not os.path.exists(args.ref_audio):
+        ref_p = Path(args.ref_audio)
+        if not ref_p.is_absolute() and not ref_p.exists():
             candidate_ref = project_dir / args.ref_audio
             if candidate_ref.exists():
-                args.ref_audio = str(candidate_ref.resolve())
+                ref_p = candidate_ref
+        resolved_ref = str(ref_p.resolve())
+        if not os.path.isfile(resolved_ref):
+            emit_structured_error(
+                "TTS_REF_AUDIO_NOT_FOUND",
+                f"Reference audio file not found: {resolved_ref}",
+                fallback_suggestion="Provide an existing WAV file via --ref-audio or omit --ref-audio / use a preset voice profile.",
+            )
+            sys.exit(1)
+        args.ref_audio = resolved_ref
 
     # Preserve compatibility with unit tests that monkeypatch get_engine = lambda: FakeEngine()
     try:
@@ -419,7 +429,7 @@ def main():
         engine = get_engine()
 
     cloned_voice_payload = None
-    if args.ref_audio and os.path.exists(args.ref_audio) and region:
+    if args.ref_audio and region:
         cloned_voice_payload = build_regional_clone_voice(engine, args.ref_audio, region=region, gender=gender or "female")
 
     for idx, item in enumerate(items):
@@ -437,7 +447,7 @@ def main():
         if cloned_voice_payload is not None:
             infer_kwargs["voice"] = cloned_voice_payload
             infer_kwargs["use_ref_codes"] = True
-        elif args.ref_audio and os.path.exists(args.ref_audio):
+        elif args.ref_audio:
             infer_kwargs["ref_audio"] = args.ref_audio
         else:
             infer_kwargs["voice"] = item_voice

@@ -15,6 +15,7 @@ const config = require('../config');
 const lifecycle = require('../lifecycle');
 const helpers = require('./helpers');
 
+const ALLOWED_MODELS = Object.freeze(['turbo']);
 const ALLOWED_DEVICES = Object.freeze(['auto', 'cuda', 'cpu']);
 
 const METADATA = Object.freeze({
@@ -47,6 +48,18 @@ const METADATA = Object.freeze({
   fallback_suggestion: '--tts vieneu (ONNX CPU/GPU), --tts f5-tts, or --tts none'
 });
 
+function resolveChatterboxModel(voiceConfig = {}, env = process.env) {
+  const raw = (voiceConfig.settings && voiceConfig.settings.model)
+    || voiceConfig.model
+    || (env && env.CHATTERBOX_MODEL)
+    || 'turbo';
+  const norm = String(raw || 'turbo').trim().toLowerCase();
+  if (!ALLOWED_MODELS.includes(norm)) {
+    throw new Error(`Unsupported Chatterbox model "${raw}". Allowed models: ${ALLOWED_MODELS.join(', ')}.`);
+  }
+  return norm;
+}
+
 function resolveChatterboxDevice(voiceConfig = {}, env = process.env) {
   const raw = (voiceConfig.settings && voiceConfig.settings.device)
     || voiceConfig.device
@@ -71,7 +84,7 @@ async function generateAllVoicesChatterbox(storyboardData, targetShotIds = null,
   const voiceConfig = (storyboardData && storyboardData.voice) || {};
   const settings = (voiceConfig.settings && typeof voiceConfig.settings === 'object') ? voiceConfig.settings : {};
 
-  const model = String(settings.model || voiceConfig.model || env.CHATTERBOX_MODEL || 'turbo').trim() || 'turbo';
+  const model = resolveChatterboxModel(voiceConfig, env);
   const device = resolveChatterboxDevice(voiceConfig, env);
   const rawRef = voiceConfig.ref_audio || settings.ref_audio || env.CHATTERBOX_REF_AUDIO || null;
   const refAudio = resolveOptionalRefAudio(rawRef, (options && options.projectDir) || config.PROJECT_DIR);
@@ -286,7 +299,9 @@ async function generateAllVoicesChatterbox(storyboardData, targetShotIds = null,
 
 module.exports = {
   ...METADATA,
+  ALLOWED_MODELS,
   ALLOWED_DEVICES,
+  resolveChatterboxModel,
   resolveChatterboxDevice,
   resolveOptionalRefAudio,
   generateAllVoicesChatterbox,

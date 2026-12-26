@@ -47,10 +47,44 @@ const METADATA = Object.freeze({
   fallback_suggestion: '--tts none (silent-cinema) or --tts elevenlabs (optional CDP)'
 });
 
-function resolveVieNeuBackend(storyboardData = {}, env = process.env) {
+function loadVieNeuVoiceProfiles(projectDir = config.PROJECT_DIR) {
+  const candidatePaths = [
+    path.join(projectDir, 'assets', 'voice_profiles.json'),
+    path.join(__dirname, '..', 'voice_profiles.json'),
+    path.join(__dirname, '..', 'voice_profiles.example.json')
+  ];
+  for (const pPath of candidatePaths) {
+    if (fs.existsSync(pPath)) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(pPath, 'utf8'));
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && Object.keys(parsed).length > 0) {
+          return parsed;
+        }
+      } catch {}
+    }
+  }
+  return {};
+}
+
+function resolveVieNeuBackend(storyboardData = {}, env = process.env, options = {}) {
   const voiceConfig = (storyboardData && storyboardData.voice) || {};
   const settings = (voiceConfig.settings && typeof voiceConfig.settings === 'object') ? voiceConfig.settings : {};
-  const raw = settings.backend || voiceConfig.backend || (env && env.VIENEU_BACKEND) || 'auto';
+  let raw = settings.backend || voiceConfig.backend || (env && env.VIENEU_BACKEND) || null;
+  if (!raw) {
+    const projectDir = (options && options.projectDir) || config.PROJECT_DIR;
+    const profiles = loadVieNeuVoiceProfiles(projectDir);
+    const explicitProfile = (storyboardData && storyboardData.voice_profile) || voiceConfig.profile || null;
+    const profileName = explicitProfile || 'default';
+    const prof = Object.prototype.hasOwnProperty.call(profiles, profileName)
+      ? profiles[profileName]
+      : (!explicitProfile && Object.prototype.hasOwnProperty.call(profiles, 'default') ? profiles.default : null);
+    if (prof && typeof prof.backend === 'string' && prof.backend.trim()) {
+      const candidate = prof.backend.trim().toLowerCase();
+      if (ALLOWED_BACKENDS.includes(candidate)) {
+        raw = candidate;
+      }
+    }
+  }
   const norm = String(raw || 'auto').trim().toLowerCase();
   if (!ALLOWED_BACKENDS.includes(norm)) {
     throw new Error(`Unsupported VieNeu backend "${raw}". Allowed backends: ${ALLOWED_BACKENDS.join(', ')}.`);
@@ -70,10 +104,11 @@ async function generateAllVoicesVieNeu(storyboardData, targetShotIds = null, sbP
   const voiceTemp = (typeof settings.temperature === 'number')
     ? settings.temperature
     : ((typeof voiceConfig.temperature === 'number') ? voiceConfig.temperature : null);
-  const backend = resolveVieNeuBackend(storyboardData, env);
+  const projectDir = (options && options.projectDir) || config.PROJECT_DIR;
+  const backend = resolveVieNeuBackend(storyboardData, env, { projectDir });
   const model = String(settings.model || voiceConfig.model || 'v3turbo').trim() || 'v3turbo';
   const rawRef = voiceConfig.ref_audio || settings.ref_audio || null;
-  const refAudio = helpers.resolveSafeRefAudio(rawRef, (options && options.projectDir) || config.PROJECT_DIR, 'VieNeu-TTS');
+  const refAudio = helpers.resolveSafeRefAudio(rawRef, projectDir, 'VieNeu-TTS');
   const refAudioFingerprint = refAudio ? helpers.computeRefAudioFingerprint(refAudio) : '';
 
   const force = Boolean(options && options.force);
@@ -270,6 +305,7 @@ async function generateAllVoicesVieNeu(storyboardData, targetShotIds = null, sbP
 module.exports = {
   ...METADATA,
   ALLOWED_BACKENDS,
+  loadVieNeuVoiceProfiles,
   resolveVieNeuBackend,
   generateAllVoicesVieNeu,
   synthesizeStoryboard: generateAllVoicesVieNeu

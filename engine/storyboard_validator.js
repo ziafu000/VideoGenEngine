@@ -890,13 +890,18 @@ function lintStoryboard(sb, options = {}) {
   }
 
   // 2. TTS provider checks (planned opt-in providers)
+  const rawTtsProvider = (sb.voice && sb.voice.provider) || sb.tts_provider || null;
+  const normTtsProvider = (typeof rawTtsProvider === 'string' && rawTtsProvider.trim() && !PLACEHOLDER_REGEX.test(rawTtsProvider))
+    ? rawTtsProvider.trim().toLowerCase()
+    : '';
+  const envTtsNone = !normTtsProvider && String((env && env.TTS_PROVIDER) || '').trim().toLowerCase() === 'none';
   const isSilent = sb.tts === false ||
     (sb.project && sb.project.tts === false) ||
-    String(sb.mode || (sb.project && sb.project.mode) || '').toLowerCase() === 'cinema_silent';
-  const rawTtsProvider = (sb.voice && sb.voice.provider) || sb.tts_provider || null;
-  if (!isSilent && typeof rawTtsProvider === 'string' && rawTtsProvider.trim() && !PLACEHOLDER_REGEX.test(rawTtsProvider)) {
-    const normTts = rawTtsProvider.trim().toLowerCase();
-    const matchedTts = ttsProviders.getTtsProvider(normTts);
+    String(sb.mode || (sb.project && sb.project.mode) || '').toLowerCase() === 'cinema_silent' ||
+    normTtsProvider === 'none' ||
+    envTtsNone;
+  if (!isSilent && normTtsProvider) {
+    const matchedTts = ttsProviders.getTtsProvider(normTtsProvider);
     if (matchedTts && !matchedTts.implemented) {
       const ptr = (sb.voice && sb.voice.provider) ? '/voice/provider' : '/tts_provider';
       const reqHint = matchedTts.requirements_file ? ` (upcoming opt-in: ${matchedTts.requirements_file})` : '';

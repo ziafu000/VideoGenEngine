@@ -176,7 +176,7 @@ function runCli(args, envOverrides = {}) {
     assert.strictEqual(typoEnvTtsPlan.code, 'PLAN_NEEDS_SETUP');
     assert.ok(typoEnvTtsPlan.requirements.some(r => r.id === 'tts:nonexistent_tts_typo' && r.status === 'invalid_config' && r.ok === false));
 
-    // TTS_PROVIDER=none and voice.provider="none" execute cleanly as a no-op
+    // TTS_PROVIDER=none and voice.provider="none" execute cleanly as a no-op and report silent state in plan/lint
     const noneEnvOut = await tts.generateAllVoices(
       { project_name: 'none_tts_ep', shots: [{ id: 'shot_01', voice: { text: 'Silent.' } }] },
       null, null,
@@ -190,12 +190,70 @@ function runCli(args, envOverrides = {}) {
     );
     assert.strictEqual(noneSbOut, null);
 
-    // init --tts chatterbox emits device: "auto" (no backend alias) and resolveChatterboxDevice ignores backend
+    const denseText = 'One two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen words.';
+    const noneProviderSb = {
+      version: '2.0',
+      project_name: 'none_silent_plan',
+      visuals: { provider: 'offline' },
+      voice: { provider: 'none' },
+      shots: [{ id: 'shot_01', duration_sec: 2, prompt: 'Test. CLEAN FOOTAGE ONLY. AUDIO: SFX ONLY.', voice: { text: denseText } }]
+    };
+    const noneLint = validator.lintStoryboard(noneProviderSb, { projectDir: PROJECT_DIR, checkAssets: false });
+    assert.strictEqual(noneLint.ok, true);
+    assert.ok(!noneLint.warnings.some(w => w.code === 'WPS_DENSITY_OVERFLOW'), 'voice.provider="none" must not emit WPS_DENSITY_OVERFLOW');
+
+    const nonePlanSbPath = path.join(PROJECT_DIR, 'storyboards', 'none_silent_plan.json');
+    const noneProviderPlan = await planMod.planStoryboard(noneProviderSb, {
+      storyboardPath: nonePlanSbPath,
+      projectDir: PROJECT_DIR,
+      env: {}
+    });
+    assert.strictEqual(noneProviderPlan.readiness, 'ready');
+    assert.strictEqual(noneProviderPlan.summary.tts_enabled, false);
+    assert.strictEqual(noneProviderPlan.summary.tts_provider, 'none');
+    assert.strictEqual(noneProviderPlan.next_step, './videogen assemble storyboards/none_silent_plan.json');
+    assert.ok(!noneProviderPlan.validation.warnings.some(w => w.code === 'WPS_DENSITY_OVERFLOW'));
+
+    const noneEnvPlan = await planMod.planStoryboard({
+      version: '2.0',
+      project_name: 'none_env_plan',
+      visuals: { provider: 'offline' },
+      shots: [{ id: 'shot_01', duration_sec: 2, prompt: 'Test. CLEAN FOOTAGE ONLY. AUDIO: SFX ONLY.', voice: { text: denseText } }]
+    }, {
+      storyboardPath: nonePlanSbPath,
+      projectDir: PROJECT_DIR,
+      env: { TTS_PROVIDER: 'none' }
+    });
+    assert.strictEqual(noneEnvPlan.readiness, 'ready');
+    assert.strictEqual(noneEnvPlan.summary.tts_enabled, false);
+    assert.strictEqual(noneEnvPlan.summary.tts_provider, 'none');
+    assert.strictEqual(noneEnvPlan.next_step, './videogen assemble storyboards/none_silent_plan.json');
+    assert.ok(!noneEnvPlan.validation.warnings.some(w => w.code === 'WPS_DENSITY_OVERFLOW'));
+
+    // init --tts chatterbox emits device: "auto" (no backend alias), resolveChatterboxDevice ignores backend,
+    // and resolveChatterboxModel fails closed on unsupported non-Turbo models like "standard"
     const cbInit = initMod.buildStarterStoryboard({ slug: 'cb_init_check', lang: 'en', visual: 'gemini', tts: 'chatterbox', aspect: '9:16' });
     assert.strictEqual(cbInit.storyboard.voice.settings.device, 'auto');
     assert.strictEqual(cbInit.storyboard.voice.settings.backend, undefined);
     assert.strictEqual(chatterboxProvider.resolveChatterboxDevice({ settings: { device: 'cpu' } }, {}), 'cpu');
     assert.strictEqual(chatterboxProvider.resolveChatterboxDevice({ settings: { backend: 'cpu' } }, {}), 'auto');
+    assert.strictEqual(chatterboxProvider.resolveChatterboxModel({ settings: { model: 'turbo' } }, {}), 'turbo');
+    assert.throws(
+      () => chatterboxProvider.resolveChatterboxModel({ settings: { model: 'standard' } }, {}),
+      /Unsupported Chatterbox model/i
+    );
+    assert.throws(
+      () => chatterboxProvider.resolveChatterboxModel({}, { CHATTERBOX_MODEL: 'standard' }),
+      /Unsupported Chatterbox model/i
+    );
+    await assert.rejects(
+      () => tts.generateAllVoices({
+        project_name: 'cb_bad_model',
+        voice: { provider: 'chatterbox', settings: { model: 'standard' } },
+        shots: [{ id: 'shot_01', duration_sec: 4, voice: { text: 'Hello.' } }]
+      }, null, null, { audioDir: tmpDir, execFn: () => { throw new Error('must not exec'); } }),
+      /Unsupported Chatterbox model/i
+    );
     console.log('  [PASS] TTS provider registry & single-source integration verified.\n');
 
     // =========================================================================
@@ -844,6 +902,86 @@ function runCli(args, envOverrides = {}) {
     const vnLogged = fs.readFileSync(vnLogPath, 'utf8').trim().split('\n').map(l => JSON.parse(l));
     assert.deepStrictEqual(vnLogged[0], { mode: 'v3turbo', device: 'cpu', backend: 'onnx' });
     assert.deepStrictEqual(vnLogged[1], { mode: 'v3turbo', device: 'cpu', backend: 'onnx' });
+
+    // Nonexistent --ref-audio must fail closed with TTS_REF_AUDIO_NOT_FOUND (no silent fallback to preset voice)
+    const missingVnRef = path.join(tmpDir, 'does_not_exist_ref.wav');
+    const vnMissingRefCli = spawnSync(PY_CMD, [
+      vieneuPy, '--text', 'Missing ref.', '--output', path.join(tmpDir, 'vn_missing_ref.wav'), '--ref-audio', missingVnRef, '--backend', 'onnx'
+    ], {
+      encoding: 'utf8',
+      env: { ...process.env, PYTHONPATH: vnOnnxStubDir }
+    });
+    assert.strictEqual(vnMissingRefCli.status, 1, 'vieneu_engine.py must exit 1 when --ref-audio does not exist');
+    assert.ok(vnMissingRefCli.stderr.includes('TTS_REF_AUDIO_NOT_FOUND'), `Expected TTS_REF_AUDIO_NOT_FOUND in stderr: ${vnMissingRefCli.stderr}`);
+
+    const prevPyPathVnRef = process.env.PYTHONPATH;
+    process.env.PYTHONPATH = vnOnnxStubDir;
+    try {
+      await assert.rejects(
+        () => tts.generateAllVoices({
+          project_name: 'vn_missing_ref_adapter',
+          voice: { provider: 'vieneu', language: 'vi', ref_audio: missingVnRef, settings: { backend: 'onnx' } },
+          shots: [{ id: 'shot_01', duration_sec: 4, voice: { text: 'Xin chào.' } }]
+        }, null, null, { audioDir: tmpDir, pythonBin: PY_CMD, checkPythonPkg: () => true }),
+        (err) => err && err.code === 'TTS_REF_AUDIO_NOT_FOUND',
+        'vieneu.js must propagate TTS_REF_AUDIO_NOT_FOUND when ref_audio is missing on disk'
+      );
+    } finally {
+      if (prevPyPathVnRef === undefined) delete process.env.PYTHONPATH; else process.env.PYTHONPATH = prevPyPathVnRef;
+    }
+
+    // Profile-level backend in assets/voice_profiles.json is honored by vieneu.js (both --backend arg and cache key) and plan.js
+    const vnProfProjDir = path.join(tmpDir, 'vn_profile_backend_proj');
+    fs.mkdirSync(path.join(vnProfProjDir, 'assets'), { recursive: true });
+    const vnProfFile = path.join(vnProfProjDir, 'assets', 'voice_profiles.json');
+    fs.writeFileSync(vnProfFile, JSON.stringify({
+      onnx_narrator: { provider: 'vieneu', mode: 'preset', voice: 'Hải Đăng', backend: 'onnx', temperature: 0.4 }
+    }, null, 2), 'utf8');
+
+    const vnProfAudioRoot = path.join(tmpDir, 'vn_prof_audio');
+    const vnProfCalls = [];
+    const vnProfSb = {
+      version: '2.0',
+      project_name: 'vn_prof_backend_ep',
+      visuals: { provider: 'offline' },
+      voice: { provider: 'vieneu', language: 'vi', profile: 'onnx_narrator' },
+      shots: [{ id: 'shot_01', duration_sec: 4, prompt: 'Test. CLEAN FOOTAGE ONLY. AUDIO: SFX ONLY.', voice: { text: 'Kiểm tra backend theo profile.' } }]
+    };
+    const mockVnProfExec = (pyBin, args) => {
+      vnProfCalls.push([...args]);
+      const batchIdx = args.indexOf('--batch-json');
+      const items = JSON.parse(fs.readFileSync(args[batchIdx + 1], 'utf8'));
+      for (const item of items) createSyntheticMp3(item.output, 1.1, 520 + vnProfCalls.length * 40);
+    };
+    await tts.generateAllVoices(vnProfSb, null, null, {
+      projectDir: vnProfProjDir,
+      audioDir: vnProfAudioRoot,
+      env: {},
+      execFn: mockVnProfExec
+    });
+    assert.strictEqual(vnProfCalls.length, 1);
+    assert.strictEqual(vnProfCalls[0][vnProfCalls[0].indexOf('--backend') + 1], 'onnx', 'vieneu.js must pass profile-level --backend onnx');
+
+    const vnProfPlan = await planMod.planStoryboard(vnProfSb, {
+      projectDir: vnProfProjDir,
+      env: {},
+      checkPythonPkg: () => false
+    });
+    const vnProfReq = vnProfPlan.requirements.find(r => r.id === 'tts:vieneu');
+    assert.strictEqual(vnProfReq && vnProfReq.install_cmd, 'pip install -r requirements/vieneu-onnx.txt');
+
+    // Changing profile backend onnx -> cuda must invalidate cache and pass --backend cuda
+    fs.writeFileSync(vnProfFile, JSON.stringify({
+      onnx_narrator: { provider: 'vieneu', mode: 'preset', voice: 'Hải Đăng', backend: 'cuda', temperature: 0.4 }
+    }, null, 2), 'utf8');
+    await tts.generateAllVoices(vnProfSb, null, null, {
+      projectDir: vnProfProjDir,
+      audioDir: vnProfAudioRoot,
+      env: {},
+      execFn: mockVnProfExec
+    });
+    assert.strictEqual(vnProfCalls.length, 2, 'Changing profile backend in assets/voice_profiles.json must invalidate cache');
+    assert.strictEqual(vnProfCalls[1][vnProfCalls[1].indexOf('--backend') + 1], 'cuda');
 
     // Missing onnxruntime under --backend onnx emits install_cmd: pip install -r requirements/vieneu-onnx.txt
     // and vieneu.js captures real subprocess stderr to propagate it as TTS_MISSING_DEP
