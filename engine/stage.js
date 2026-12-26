@@ -5,7 +5,7 @@
  *   output/ready_to_publish/<channel>/<storyboardId>/
  *     - video.mp4
  *     - thumbnail.jpg (copied from existing thumbnail or extracted from video when possible)
- *     - metadata.json (sanitized title, description, tags, storyboardId, channel, stagedAt, artifacts)
+ *     - metadata.json (sanitized title, description, tags, storyboardId, channel, stagedAt, optional attributions, artifacts)
  *
  * Strictly validates <channel> and <storyboardId> against path traversal (.., /, \, null bytes)
  * and enforces directory containment within output/ready_to_publish/.

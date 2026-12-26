@@ -631,18 +631,27 @@ function mockRedirectResponse(location, status = 302) {
       }
       if (u === 'https://images-assets.nasa.gov/video/NHQ_2024_01/collection.json') {
         return mockJsonResponse([
-          'https://images-assets.nasa.gov/video/NHQ_2024_01/NHQ_2024_01~thumb.jpg',
-          'https://images-assets.nasa.gov/video/NHQ_2024_01/NHQ_2024_01~medium.mp4',
-          'https://images-assets.nasa.gov/video/NHQ_2024_01/NHQ_2024_01~large.mp4'
+          'http://images-assets.nasa.gov/video/NHQ_2024_01/NHQ_2024_01~thumb.jpg',
+          'http://images-assets.nasa.gov/video/NHQ_2024_01/NHQ_2024_01~mobile.mp4',
+          'http://images-assets.nasa.gov/video/NHQ_2024_01/NHQ_2024_01~large.mp4'
         ]);
       }
       if (u === 'https://images-assets.nasa.gov/image/PIA99001/collection.json') {
         return mockJsonResponse([
-          'https://images-assets.nasa.gov/image/PIA99001/PIA99001~thumb.jpg',
-          'https://images-assets.nasa.gov/image/PIA99001/PIA99001~large.png'
+          'http://images-assets.nasa.gov/image/PIA99001/PIA99001~thumb.jpg',
+          'http://images-assets.nasa.gov/image/PIA99001/PIA99001~large.png'
         ]);
       }
       if (u === 'https://images-assets.nasa.gov/video/NHQ_2024_01/NHQ_2024_01~large.mp4') {
+        // Real NASA ~large.mp4 variants frequently exceed 200 MB; provider must fall back to ~mobile.mp4
+        return {
+          ok: true,
+          status: 200,
+          headers: new Headers({ 'content-type': 'video/mp4', 'content-length': String(500 * 1024 * 1024) }),
+          body: { cancel: async () => {} }
+        };
+      }
+      if (u === 'https://images-assets.nasa.gov/video/NHQ_2024_01/NHQ_2024_01~mobile.mp4') {
         return mockBinaryResponse(mp4Nasa);
       }
       if (u === 'https://images-assets.nasa.gov/image/PIA99001/PIA99001~large.png') {
@@ -670,6 +679,34 @@ function mockRedirectResponse(location, status = 302) {
     });
     assert.strictEqual(nasaArrayImgRes.asset_id, 'PIA99001');
     assert.ok(fs.existsSync(nasaArrayImgOut));
+
+    // Non-NASA http:// URLs inside a NASA manifest must NOT be upgraded and must fail closed with PROVIDER_SSRF_BLOCKED
+    const nasaUntrustedHttpFetch = async (url) => {
+      const u = String(url);
+      if (u.startsWith('https://images-api.nasa.gov/search')) {
+        return mockJsonResponse({
+          collection: {
+            items: [{
+              href: 'https://images-assets.nasa.gov/image/EVIL1/collection.json',
+              data: [{ nasa_id: 'EVIL1', media_type: 'image', title: 'Untrusted HTTP Host', center: 'JPL' }]
+            }]
+          }
+        });
+      }
+      if (u === 'https://images-assets.nasa.gov/image/EVIL1/collection.json') {
+        return mockJsonResponse(['http://evil.example.com/image/EVIL1~large.png']);
+      }
+      throw new Error(`Unexpected fetch URL: ${u}`);
+    };
+    await assert.rejects(
+      () => openMedia.generateImage({
+        prompt: 'untrusted manifest host',
+        model: 'nasa',
+        outputPath: path.join(tmpDir, 'out_nasa_evil_http.png'),
+        fetchFn: nasaUntrustedHttpFetch
+      }),
+      (err) => err && err.code === 'PROVIDER_SSRF_BLOCKED'
+    );
 
     // 4g. Per-item manifest/metadata failure isolation in NASA and Internet Archive
     const nasaPartialFailFetch = async (url) => {
@@ -1047,32 +1084,61 @@ function mockRedirectResponse(location, status = 302) {
       (err) => err && err.code === 'PROVIDER_SSRF_BLOCKED'
     );
 
-    // Non-HTTPS download URL returned in manifest -> PROVIDER_SSRF_BLOCKED
-    const httpManifestFetch = async (url) => {
+    // Non-HTTPS download URL returned in Wikimedia response & HTTP downgrade redirect -> PROVIDER_SSRF_BLOCKED
+    const httpWikimediaFetch = async (url) => {
       const u = String(url);
-      if (u.startsWith('https://images-api.nasa.gov/search')) {
+      if (u.startsWith('https://commons.wikimedia.org/w/api.php')) {
         return mockJsonResponse({
-          collection: {
-            items: [{
-              href: 'https://images-api.nasa.gov/asset/HTTP1',
-              data: [{ nasa_id: 'HTTP1', media_type: 'image', title: 'HTTP Test' }]
+          query: {
+            pages: [{
+              title: 'File:HttpOnly.png',
+              imageinfo: [{
+                url: 'http://upload.wikimedia.org/wikipedia/commons/a/HttpOnly.png',
+                mime: 'image/png',
+                extmetadata: { LicenseShortName: { value: 'CC0 1.0' } }
+              }]
             }]
           }
-        });
-      }
-      if (u === 'https://images-api.nasa.gov/asset/HTTP1') {
-        return mockJsonResponse({
-          collection: { items: [{ href: 'http://images-assets.nasa.gov/image/HTTP1/img.png' }] }
         });
       }
       throw new Error(`HTTP URL should never be fetched: ${u}`);
     };
     await assert.rejects(
       () => openMedia.generateImage({
-        prompt: 'http manifest test',
+        prompt: 'http wikimedia test',
+        model: 'wikimedia',
+        outputPath: path.join(tmpDir, 'http_wikimedia.png'),
+        fetchFn: httpWikimediaFetch
+      }),
+      (err) => err && err.code === 'PROVIDER_SSRF_BLOCKED'
+    );
+
+    const httpDowngradeRedirectFetch = async (url) => {
+      const u = String(url);
+      if (u.startsWith('https://images-api.nasa.gov/search')) {
+        return mockJsonResponse({
+          collection: {
+            items: [{
+              href: 'https://images-assets.nasa.gov/image/HTTP1/collection.json',
+              data: [{ nasa_id: 'HTTP1', media_type: 'image', title: 'HTTP Downgrade Test' }]
+            }]
+          }
+        });
+      }
+      if (u === 'https://images-assets.nasa.gov/image/HTTP1/collection.json') {
+        return mockJsonResponse(['https://images-assets.nasa.gov/image/HTTP1/img.png']);
+      }
+      if (u === 'https://images-assets.nasa.gov/image/HTTP1/img.png') {
+        return mockRedirectResponse('http://images-assets.nasa.gov/image/HTTP1/img.png', 302);
+      }
+      throw new Error(`Downgraded HTTP redirect should never be fetched: ${u}`);
+    };
+    await assert.rejects(
+      () => openMedia.generateImage({
+        prompt: 'http downgrade redirect test',
         model: 'nasa',
-        outputPath: path.join(tmpDir, 'http_manifest.png'),
-        fetchFn: httpManifestFetch
+        outputPath: path.join(tmpDir, 'http_downgrade.png'),
+        fetchFn: httpDowngradeRedirectFetch
       }),
       (err) => err && err.code === 'PROVIDER_SSRF_BLOCKED'
     );

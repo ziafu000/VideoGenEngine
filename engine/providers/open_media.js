@@ -814,35 +814,62 @@ async function openMediaDownloadBuffer(mediaUrl, ctx) {
 // Source Resolvers: NASA, Wikimedia Commons, Internet Archive
 // ============================================================================
 
-function pickNasaAssetUrl(manifestItems, modality) {
+function normalizeNasaManifestUrl(rawUrl) {
+  const trimmed = String(rawUrl || '').trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    const host = normalizeHost(parsed.hostname);
+    const isAllowedNasaHost = host === 'images-assets.nasa.gov'
+      || host === 'images-api.nasa.gov'
+      || host === 'images.nasa.gov'
+      || (host.endsWith('.nasa.gov') && host.length > '.nasa.gov'.length && !net.isIP(stripIpv6Zone(host)));
+    if (
+      parsed.protocol.toLowerCase() === 'http:' &&
+      !parsed.username &&
+      !parsed.password &&
+      !parsed.port &&
+      isAllowedNasaHost
+    ) {
+      parsed.protocol = 'https:';
+      return parsed.toString();
+    }
+  } catch {}
+  return trimmed;
+}
+
+function pickNasaAssetUrls(manifestItems, modality) {
   const urls = (Array.isArray(manifestItems) ? manifestItems : [])
     .map(entry => {
-      if (typeof entry === 'string') return entry.trim();
-      return entry && typeof entry.href === 'string' ? entry.href.trim() : '';
+      if (typeof entry === 'string') return normalizeNasaManifestUrl(entry);
+      return entry && typeof entry.href === 'string' ? normalizeNasaManifestUrl(entry.href) : '';
     })
     .filter(Boolean);
 
+  const ordered = [];
+  const addUnique = (u) => {
+    if (u && !ordered.includes(u)) ordered.push(u);
+  };
+
   if (modality === 'video') {
     const mp4s = urls.filter(u => /\.mp4(?:$|\?)/i.test(u));
-    const scored = [
-      mp4s.find(u => /~large\.mp4(?:$|\?)/i.test(u)),
-      mp4s.find(u => /~medium\.mp4(?:$|\?)/i.test(u)),
-      mp4s.find(u => /~orig\.mp4(?:$|\?)/i.test(u)),
-      mp4s.find(u => /~mobile\.mp4(?:$|\?)/i.test(u)),
-      mp4s[0]
-    ].filter(Boolean);
-    return scored[0] || null;
+    addUnique(mp4s.find(u => /~large\.mp4(?:$|\?)/i.test(u)));
+    addUnique(mp4s.find(u => /~medium\.mp4(?:$|\?)/i.test(u)));
+    addUnique(mp4s.find(u => /~small\.mp4(?:$|\?)/i.test(u)));
+    addUnique(mp4s.find(u => /~mobile\.mp4(?:$|\?)/i.test(u)));
+    addUnique(mp4s.find(u => /~preview\.mp4(?:$|\?)/i.test(u)));
+    addUnique(mp4s.find(u => /~orig\.mp4(?:$|\?)/i.test(u)));
+    for (const u of mp4s) addUnique(u);
+    return ordered;
   }
 
   const imgs = urls.filter(u => /\.(?:png|jpe?g|webp)(?:$|\?)/i.test(u));
-  const scored = [
-    imgs.find(u => /~large\.(?:png|jpe?g)(?:$|\?)/i.test(u)),
-    imgs.find(u => /~medium\.(?:png|jpe?g)(?:$|\?)/i.test(u)),
-    imgs.find(u => /~orig\.(?:png|jpe?g)(?:$|\?)/i.test(u)),
-    imgs.find(u => !/~thumb\./i.test(u)),
-    imgs[0]
-  ].filter(Boolean);
-  return scored[0] || null;
+  addUnique(imgs.find(u => /~large\.(?:png|jpe?g|webp)(?:$|\?)/i.test(u)));
+  addUnique(imgs.find(u => /~medium\.(?:png|jpe?g|webp)(?:$|\?)/i.test(u)));
+  addUnique(imgs.find(u => /~orig\.(?:png|jpe?g|webp)(?:$|\?)/i.test(u)));
+  addUnique(imgs.find(u => !/~thumb\./i.test(u)));
+  for (const u of imgs) addUnique(u);
+  return ordered;
 }
 
 async function resolveNasaCandidates({ modality, query, pinnedId, ctx, rejected, sourceErrors = [] }) {
@@ -871,7 +898,7 @@ async function resolveNasaCandidates({ modality, query, pinnedId, ctx, rejected,
     }
 
     const assetManifestUrl = (typeof item.href === 'string' && item.href.trim())
-      ? item.href.trim()
+      ? normalizeNasaManifestUrl(item.href)
       : `https://images-api.nasa.gov/asset/${encodeURIComponent(meta.nasa_id)}`;
     let manifestJson;
     try {
@@ -894,8 +921,8 @@ async function resolveNasaCandidates({ modality, query, pinnedId, ctx, rejected,
         ? manifestJson.collection.items
         : []);
 
-    const downloadUrl = pickNasaAssetUrl(manifestItems, modality);
-    if (!downloadUrl) continue;
+    const assetUrls = pickNasaAssetUrls(manifestItems, modality);
+    if (assetUrls.length === 0) continue;
 
     candidates.push({
       source: 'nasa',
@@ -906,7 +933,8 @@ async function resolveNasaCandidates({ modality, query, pinnedId, ctx, rejected,
       license_url: NASA_LICENSE_URL,
       source_url: `https://images.nasa.gov/details/${encodeURIComponent(meta.nasa_id)}`,
       media_type: modality,
-      download_url: downloadUrl
+      download_url: assetUrls[0],
+      ...(assetUrls.length > 1 ? { fallback_download_urls: assetUrls.slice(1) } : {})
     });
   }
 
@@ -1572,33 +1600,52 @@ async function resolveAndFetchOpenMedia(modality, options = {}) {
     }
 
     for (const candidate of candidates) {
-      try {
-        return await materializeMediaCandidate(candidate, {
-          outputPath,
-          modality,
-          seenHashes,
-          seenVideoHashes,
-          ctx
-        });
-      } catch (err) {
-        if (err && (err.code === 'PROVIDER_SSRF_BLOCKED' || err.fatal === true)) {
-          throw err;
+      const candidateUrls = [
+        candidate.download_url,
+        ...(Array.isArray(candidate.fallback_download_urls) ? candidate.fallback_download_urls : [])
+      ].filter(Boolean);
+      let lastCandidateErr = null;
+
+      for (let urlIdx = 0; urlIdx < candidateUrls.length; urlIdx++) {
+        const variant = urlIdx === 0
+          ? candidate
+          : { ...candidate, download_url: candidateUrls[urlIdx] };
+        try {
+          return await materializeMediaCandidate(variant, {
+            outputPath,
+            modality,
+            seenHashes,
+            seenVideoHashes,
+            ctx
+          });
+        } catch (err) {
+          if (err && (err.code === 'PROVIDER_SSRF_BLOCKED' || err.fatal === true)) {
+            throw err;
+          }
+          lastCandidateErr = err;
+          if (err && err.code === 'PROVIDER_MEDIA_TOO_LARGE' && urlIdx + 1 < candidateUrls.length) {
+            continue;
+          }
+          break;
         }
-        if (err && err.code === 'OPEN_MEDIA_DUPLICATE_HASH') {
+      }
+
+      if (lastCandidateErr) {
+        if (lastCandidateErr.code === 'OPEN_MEDIA_DUPLICATE_HASH') {
           duplicateSkipped++;
           if (selector.mode === 'pinned') {
-            throw err;
+            throw lastCandidateErr;
           }
           continue;
         }
-        if (err && err.code === 'PROVIDER_MEDIA_TOO_LARGE' && selector.mode === 'pinned') {
-          throw err;
+        if (lastCandidateErr.code === 'PROVIDER_MEDIA_TOO_LARGE' && selector.mode === 'pinned') {
+          throw lastCandidateErr;
         }
         sourceErrors.push({
           source: candidate.source,
           asset_id: candidate.asset_id,
-          code: err && err.code,
-          message: err && err.message ? err.message : String(err)
+          code: lastCandidateErr.code,
+          message: lastCandidateErr.message ? lastCandidateErr.message : String(lastCandidateErr)
         });
       }
     }
