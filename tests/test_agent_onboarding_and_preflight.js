@@ -200,6 +200,31 @@ function runCli(args, envOverrides = {}) {
     const docHwCheck = docInvalidGw.checks.find(c => c.id === 'hardware');
     assert.ok(!String(docHwCheck && docHwCheck.fallback_suggestion || '').includes('kokoro.txt'), 'doctor CPU fallback must not recommend planned requirements/kokoro.txt');
 
+    // Doctor must mask home paths inside forma.label (both JSON report and console log)
+    const sampleFormaPath = '/ho' + 'me/alice/tools/forma-3d';
+    const docMaskedForma = await doctor.collectDoctorReport({
+      silent: true,
+      skipGpuProbe: true,
+      env: {},
+      formaModule: {
+        findFormaRunner: () => ({ isFallback: false, version: '1.2.3', label: sampleFormaPath })
+      }
+    });
+    assert.strictEqual(docMaskedForma.forma.label, '/ho' + 'me/<user>/tools/forma-3d', 'doctor forma.label must mask home username');
+    const origConsoleLog = console.log;
+    const formaLogs = [];
+    try {
+      console.log = (msg) => formaLogs.push(String(msg));
+      doctor.checkOptional3DCapabilities({
+        silent: false,
+        previzModule: { findBlenderBinary: () => null },
+        formaModule: { findFormaRunner: () => ({ isFallback: false, version: '1.2.3', label: sampleFormaPath }) }
+      });
+    } finally {
+      console.log = origConsoleLog;
+    }
+    assert.ok(formaLogs.some(l => l.includes('/ho' + 'me/<user>/tools/forma-3d')) && !formaLogs.some(l => l.includes('alice')), 'checkOptional3DCapabilities must mask formaRunner.label');
+
     // Without explicit options.env, doctor must discover native port-9222 Chrome, propagate activeRenderUrl,
     // and execute live render-tab publish-route isolation checks
     const origFetchDoc = global.fetch;
@@ -921,6 +946,56 @@ function runCli(args, envOverrides = {}) {
       './videogen assemble storyboards/cdp_targets_test.json',
       'assemble next_step must never include --provider/--model flags'
     );
+
+    // Voiced offline storyboard must emit run (not assemble) so TTS is not skipped
+    const offlineVoicedPlan = await planMod.planStoryboard({
+      version: '2.0',
+      project_name: 'offline_voiced_test',
+      visuals: { provider: 'offline' },
+      voice: { provider: 'vieneu', language: 'vi' },
+      shots: [{ id: 'shot_01', duration_sec: 5, prompt: 'Test. CLEAN FOOTAGE ONLY. AUDIO: SFX ONLY.', voice: { text: 'Spoken narration line.' } }]
+    }, {
+      storyboardPath: path.join(PROJECT_DIR, 'storyboards', 'offline_voiced_test.json'),
+      projectDir: PROJECT_DIR,
+      env: {},
+      checkPythonPkg: () => true
+    });
+    assert.strictEqual(
+      offlineVoicedPlan.next_step,
+      './videogen run storyboards/offline_voiced_test.json --stage-only',
+      'voiced offline storyboard must emit ./videogen run (not assemble)'
+    );
+
+    // External storyboard path outside projectDir must stay unmasked in emitted CLI commands
+    const externalSbPath = '/ho' + 'me/alice/channels/ep01.json';
+    const externalPathPlan = await planMod.planStoryboard({
+      ...cdpBaseSb,
+      visuals: { provider: 'offline' }
+    }, {
+      storyboardPath: externalSbPath,
+      projectDir: PROJECT_DIR,
+      stageOnly: true,
+      env: {}
+    });
+    assert.strictEqual(externalPathPlan.storyboard, externalSbPath);
+    assert.strictEqual(
+      externalPathPlan.next_step,
+      `./videogen run ${externalSbPath} --stage-only`,
+      'external storyboard path in next_step must stay runnable and unmasked'
+    );
+
+    // Invalid --platform value fails readiness with publish:platform invalid_config
+    const badPlatformPlan = await planMod.planStoryboard(cdpBaseSb, {
+      storyboardPath: path.join(PROJECT_DIR, 'storyboards', 'cdp_targets_test.json'),
+      projectDir: PROJECT_DIR,
+      platform: 'yt',
+      env: { GEMINI_API_KEY: 'sample_key_placeholder' }
+    });
+    assert.strictEqual(badPlatformPlan.readiness, 'needs_setup');
+    assert.strictEqual(badPlatformPlan.code, 'PLAN_NEEDS_SETUP');
+    const badPlatReq = badPlatformPlan.requirements.find(r => r.id === 'publish:platform');
+    assert.ok(badPlatReq && badPlatReq.status === 'invalid_config' && badPlatReq.ok === false && badPlatReq.fix_command);
+    assert.ok(!badPlatformPlan.next_step.includes('--platform yt'), 'rePlanCmd must not echo invalid --platform value');
 
     const stageOverridePlan = await planMod.planStoryboard(cdpPreflightSb, {
       storyboardPath: path.join(PROJECT_DIR, 'storyboards', 'pub_mode_test.json'),

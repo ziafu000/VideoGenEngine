@@ -346,7 +346,11 @@ async function collectDoctorReport(options = {}) {
   }
 
   // 9. Optional 3D Base Reference Engine Capabilities (Blender + Forma — never fails allOk)
-  const cap3d = checkOptional3DCapabilities({ silent });
+  const cap3d = checkOptional3DCapabilities({
+    silent,
+    previzModule: options && options.previzModule,
+    formaModule: options && options.formaModule
+  });
   addCheck(
     'blender',
     true,
@@ -420,7 +424,7 @@ async function collectDoctorReport(options = {}) {
     forma: {
       ok: Boolean(cap3d.forma && !cap3d.forma.isFallback),
       version: cap3d.forma ? cap3d.forma.version : null,
-      label: cap3d.forma ? cap3d.forma.label : null,
+      label: cap3d.forma ? maskPathValue(cap3d.forma.label) : null,
       fallback: Boolean(cap3d.forma && cap3d.forma.isFallback)
     },
     env_file: {
@@ -945,9 +949,9 @@ function checkOptional3DCapabilities(options = {}) {
   } catch {}
 
   if (formaRunner && !formaRunner.isFallback) {
-    log(`  [✓] Forma 3D Engine: ${formaRunner.version} (${formaRunner.label})`);
+    log(`  [✓] Forma 3D Engine: ${formaRunner.version} (${maskPathValue(formaRunner.label)})`);
   } else if (formaRunner && formaRunner.isFallback) {
-    log(`  [i] Forma 3D Engine: Not installed globally — fallback ready (${formaRunner.label})`);
+    log(`  [i] Forma 3D Engine: Not installed globally — fallback ready (${maskPathValue(formaRunner.label)})`);
   } else {
     log(`  [i] Forma 3D Engine: Not installed (optional — run npm install -g forma-3d for ./videogen asset3d)`);
   }

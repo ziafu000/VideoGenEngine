@@ -17,11 +17,13 @@ const providers = require('./providers');
 const { lintStoryboard, extractShotNarration, countWords } = require('./storyboard_validator');
 const capabilities = require('./capabilities');
 
+const ALLOWED_PLAN_PLATFORMS = Object.freeze(['youtube', 'facebook', 'tiktok', 'both', 'all', 'stage_only']);
+
 function getDisplayPath(filePath, projectDir = config.PROJECT_DIR) {
   if (!filePath) return '<storyboard.json>';
   const rel = path.relative(projectDir, path.resolve(filePath)).replace(/\\/g, '/');
   if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) return rel;
-  return capabilities.maskPathValue(filePath);
+  return filePath;
 }
 
 /**
@@ -246,6 +248,7 @@ async function planStoryboard(input, options = {}) {
 
   // Step 4: Resolve Publish targets & mode
   const normPlatform = options.platform ? String(options.platform).trim().toLowerCase() : null;
+  const isPlatformValid = !normPlatform || ALLOWED_PLAN_PLATFORMS.includes(normPlatform);
   const sbDistMode = (sb.distribution && typeof sb.distribution.mode === 'string' && sb.distribution.mode.trim())
     ? sb.distribution.mode.trim().toLowerCase()
     : null;
@@ -484,6 +487,19 @@ async function planStoryboard(input, options = {}) {
   if (cliOpts.imageModel) overrideFlagParts.push(`--image-model ${fmtFlagVal(String(cliOpts.imageModel).trim())}`);
   const overrideFlags = overrideFlagParts.length > 0 ? ` ${overrideFlagParts.join(' ')}` : '';
 
+  // Validate --platform flag when provided
+  if (normPlatform && !isPlatformValid) {
+    pushReq({
+      id: 'publish:platform',
+      domain: 'publish',
+      ok: false,
+      status: 'invalid_config',
+      detail: `Unsupported --platform "${normPlatform}". Allowed: ${ALLOWED_PLAN_PLATFORMS.join(', ')}.`,
+      fix_command: 'Pass --platform <youtube|facebook|tiktok|both|all|stage_only> (or --stage-only)',
+      fallback_suggestion: `Run with --stage-only: ./videogen run ${displaySb}${overrideFlags} --stage-only`
+    });
+  }
+
   // Channel alias check when CDP upload is planned
   if (requiresCdpPublish && publishTargets.includes('youtube') && rawChannel && !channelResolved) {
     pushReq({
@@ -499,12 +515,12 @@ async function planStoryboard(input, options = {}) {
 
   const allReqsOk = requirements.every(r => r.ok);
   const readiness = allReqsOk ? 'ready' : 'needs_setup';
-  const platformFlag = (normPlatform && normPlatform !== 'stage_only') ? ` --platform ${normPlatform}` : '';
+  const platformFlag = (isPlatformValid && normPlatform && normPlatform !== 'stage_only') ? ` --platform ${normPlatform}` : '';
   const cdpTargets = publishTargets.filter(t => ['youtube', 'facebook', 'tiktok'].includes(t));
 
   let primaryRunCmd;
   if (!requiresCdpPublish) {
-    primaryRunCmd = (isOfflineVisual && !options.stageOnly)
+    primaryRunCmd = (isOfflineVisual && (isSilent || totalWords === 0) && !options.stageOnly)
       ? `./videogen assemble ${displaySb}`
       : `./videogen run ${displaySb}${overrideFlags} --stage-only`;
   } else if (platformFlag) {
