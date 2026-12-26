@@ -1,20 +1,45 @@
-# 🎬 VideoGenEngine — Universal Open-Source Video Pipeline Backend (v2.0)
+# 🎬 VideoGenEngine (v2.0)
 
-> **Open-source, pure headless declarative video orchestration backend combining a structured JSON storyboard schema, a provider-agnostic Unified Provider Registry & adapter gateway (official headless Gemini API `gemini`, remote/local OpenAI-compatible HTTP API gateways `gateway`, keyless open-license stock B-roll `open-media` for NASA / Wikimedia Commons / Internet Archive, custom `registerProvider()` adapters, and a pluggable `google-flow` Chrome CDP browser adapter), headless Blender 3D previz & lookdev (+ Forma parametric assets), local & cloud neural TTS (Chatterbox-Turbo / VieNeu-TTS / OmniVoice / Qwen3-TTS / Kokoro-82M / F5-TTS / ElevenLabs), deterministic FFmpeg + HyperFrames compositing & `libass` subtitles, and automated multi-platform scheduling.**
+> **0-dependency pure-headless video backend built for AI coding agents — even a compact local 35B model can direct, voice, QC-check, and render 1080p MP4s with zero guesswork.**
 >
-> 💡 *A modular, cross-platform core backend for autonomous video production — keeping 100% of channel identities, storyboards, voice assets, and art styles strictly isolated in your private workspace.*
+> Declarative **Storyboard-as-Code** (`schema_v2.json`) + pluggable visual/LLM/TTS/3D adapters + deterministic FFmpeg compositing, `libass` ASS captions, and pre-upload QC — keeping 100% of channel identities, storyboards, voice assets, and credentials isolated in your private workspace.
 
-🧭 **[Product Vision](VISION.md)** — compass, invariants, and non-goals; read it before proposing features or scope changes.
-
-[![Node.js](https://img.shields.io/badge/Node.js-v20%2B-green?logo=node.js)](https://nodejs.org/)
-[![Blender](https://img.shields.io/badge/Blender-4.2%2B%20Headless%20Previz-E87D0D?logo=blender)](https://www.blender.org/)
-[![Google Flow](https://img.shields.io/badge/Google%20Flow-Omni%201.2%20Flash%20%7C%20Nano%20Banana%203%20%7C%20Veo%203.1-4285F4?logo=google)](https://flow.google.com/)
-[![ElevenLabs](https://img.shields.io/badge/ElevenLabs-Multi--Voice%20TTS-F97316)](https://elevenlabs.io/)
-[![VieNeu-TTS](https://img.shields.io/badge/VieNeu--TTS-v3%20Turbo%2048kHz-blue)](https://github.com/pnnbao97/VieNeu-TTS)
-[![F5-TTS](https://img.shields.io/badge/F5--TTS-Local%20CUDA%20Zero--Shot%20Clone-00C7B7)](https://github.com/SWivid/F5-TTS)
-[![TypeSafe Jev](https://img.shields.io/badge/TypeSafe%20AI-System%20One%20(Jev)-7C3AED)](https://typesafe.ai/)
-[![FFmpeg](https://img.shields.io/badge/FFmpeg-libass%20hardsub-007808?logo=ffmpeg)](https://ffmpeg.org/)
+[![Zero Dependencies](https://img.shields.io/badge/npm%20runtime%20deps-0-brightgreen)](package.json)
+[![Node.js](https://img.shields.io/badge/Node.js-%3E%3D20-339933?logo=node.js)](https://nodejs.org/)
+[![Pure Headless](https://img.shields.io/badge/Architecture-Pure%20Headless-0EA5E9)](VISION.md)
+[![Multi-Engine TTS](https://img.shields.io/badge/Multi--Engine%20TTS-7%20Adapters%20(6%20Local%20OSS)-8B5CF6)](engine/tts_providers/index.js)
+[![FFmpeg QC](https://img.shields.io/badge/FFmpeg%20QC-Black%20%7C%20Freeze%20%7C%20Silence-007808?logo=ffmpeg)](engine/qc.js)
+[![Keyless Open Media](https://img.shields.io/badge/Open%20Media-%240%20Keyless%20PD%2FCC0%2FCC--BY-F59E0B)](engine/providers/open_media.js)
 [![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
+🧭 **[Product Vision](VISION.md)** — compass, invariants, and non-goals &bull; 🤖 **[Agent Onboarding](skills/agent-onboarding.md)** &bull; 📘 **[Workflow Reference](WORKFLOW.md)** &bull; 🤝 **[Contributing](CONTRIBUTING.md)**
+
+---
+
+## ⚡ 10-Second Zero-API-Key Quickstart
+
+Run an end-to-end offline production with **no API keys, no Chrome, and no `npm install`** (requires only Node.js `>=20` and `ffmpeg`/`ffprobe`):
+
+```bash
+# 1. Clone and inspect system readiness, hardware & Zero-Leak guards
+git clone https://github.com/ziafu000/VideoGenEngine.git && cd VideoGenEngine
+./videogen doctor --json
+
+# 2. Generate 2 synthetic test frames for the offline demo storyboard
+mkdir -p renders/hello_world_offline
+ffmpeg -y -f lavfi -i color=c=#1E3A5F:s=1280x720:d=1 -frames:v 1 renders/hello_world_offline/shot_01.png
+ffmpeg -y -f lavfi -i color=c=#8C4A1C:s=1280x720:d=1 -frames:v 1 renders/hello_world_offline/shot_02.png
+
+# 3. Assemble & stage locally (0 API spend, 0 uploads)
+./videogen run examples/storyboards/hello_world_offline.json --stage-only
+
+# 4. Run the deterministic FFmpeg QC gate (black / freeze / silence checks)
+./videogen qc output/hello_world_offline_Master.mp4 --storyboard examples/storyboards/hello_world_offline.json --json
+```
+
+> **CLI Entrypoints:** On Windows Native (PowerShell/CMD), replace `./videogen` with `node videogen`. You can also invoke the packaged npm binary via `npx videogen-engine <command>` or `npm link` inside a cloned workspace (workspace directories such as `storyboards/`, `renders/`, `audio/`, and `output/` currently resolve relative to the cloned repository/package root rather than an arbitrary external directory).
+
+> 🎥 **25–40s Agent-Native Meta-Demo (Coming Soon):** *[Placeholder slot for the upcoming 25–40s terminal + 1080p render showcase demonstrating a coding agent running `doctor --json` → `providers --json` → `init` → `validate` → `plan` → `run --stage-only` → `qc --json` end-to-end.]*
 
 ---
 
@@ -199,14 +224,9 @@ mkdir -p storyboards assets/voices renders audio output
 ./videogen init --slug starter_ep --lang en --visual offline --tts none --aspect 16:9 --json
 ./videogen validate storyboards/starter_ep.json --json
 ./videogen plan storyboards/starter_ep.json --stage-only --json
-
-# Optional offline "Hello World" smoke test (zero Chrome, zero API keys):
-mkdir -p renders/hello_world_offline
-ffmpeg -y -f lavfi -i color=c=#1E3A5F:s=1280x720:d=1 -frames:v 1 renders/hello_world_offline/shot_01.png
-ffmpeg -y -f lavfi -i color=c=#8C4A1C:s=1280x720:d=1 -frames:v 1 renders/hello_world_offline/shot_02.png
-./videogen assemble examples/storyboards/hello_world_offline.json
-# -> Produces output/hello_world_offline_Master.mp4
 ```
+
+For the optional offline "Hello World" smoke test (`examples/storyboards/hello_world_offline.json` + FFmpeg QC), see [10-Second Zero-API-Key Quickstart](#-10-second-zero-api-key-quickstart) above.
 
 ### 3. Launch Chrome Remote Debugging Bridge (Optional — Browser Adapters Only)
 ```bash
@@ -449,6 +469,7 @@ npm test
 - `tests/test_tts_multilingual_and_cpu.js` — PR-3 headless `OmniVoice` (600+ languages zero-shot & Voice Design), `Qwen3-TTS` (CustomVoice / VoiceDesign / Base checkpoints), and `Kokoro-82M` (0-VRAM CPU fallback replacing the legacy `kokoro -> f5-tts` redirect) adapters, Python CLI/mock execution, cache-key differentiation, `provider: "auto"` CPU & multilingual routing, and `template_multilingual_omnivoice.json` validation.
 - `tests/test_qc_and_paid_safety.js` — Pre-upload FFmpeg QC gate (`engine/qc.js` with synthetic FFmpeg black/freeze/silence/silent-cinema/static-cuts clips, `./videogen qc --json`, automatic upload hooks & `--skip-qc`), hard `--max-paid-calls` / `VIDEOGEN_MAX_PAID_CALLS` budget enforcement (including shared thumbnail & loop budgets and `./videogen plan --json` estimates), and disabled blind multi-retries (`maxRetries: 0`) on paid video-generation POST submissions in `gateway.js` and `gemini.js`.
 - `tests/test_open_media_provider.js` — Keyless open-media stock provider (`engine/providers/open_media.js`): strict fail-closed PD/CC0/CC-BY license classifier, NASA / Wikimedia Commons / Internet Archive search & pinned-ID resolvers, SSRF & redirect guards, FFmpeg video/image codec normalization, attribution sidecars & stale-sidecar cleanup, `--stage-only` metadata propagation, and `providers`/`init`/`plan`/`validate` integration.
+- `tests/test_packaging_and_release_config.js` — Launch packaging & release automation guardrails: `package.json` metadata/bin/allowlist/0-deps & behavioral `prepublishOnly` gating, `npm pack --dry-run --json` tarball allowlist & private-file exclusion verification, `.github/workflows/publish-npm.yml` parsed OIDC Trusted Publishing & executable step verification, and `.github/ISSUE_TEMPLATE/new-provider-adapter.yml` schema checks.
 
 ---
 

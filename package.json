@@ -1,11 +1,34 @@
 {
   "name": "videogen-engine",
   "version": "2.0.0",
-  "description": "Modular headless video orchestration backend with a pluggable provider registry, local neural TTS, and deterministic FFmpeg compositing.",
+  "description": "0-dependency pure-headless video backend built for AI coding agents — declarative JSON storyboards, pluggable visual/TTS providers, and deterministic FFmpeg compositing & QC.",
   "main": "videogen",
   "bin": {
+    "videogen-engine": "./videogen",
     "videogen": "./videogen"
   },
+  "files": [
+    "videogen",
+    "engine/**",
+    "!engine/voice_profiles.json",
+    "!engine/voice_profiles.local.json",
+    "!engine/**/*.local.*",
+    "!engine/**/local_*.js",
+    "!engine/**/local_*.py",
+    "!engine/**/__pycache__/**",
+    "!engine/**/*.pyc",
+    "examples/**",
+    "requirements.txt",
+    "requirements/**",
+    "skills/**",
+    ".env.example",
+    "README.md",
+    "VISION.md",
+    "AGENTS.md",
+    "WORKFLOW.md",
+    "CONTRIBUTING.md",
+    "LICENSE"
+  ],
   "scripts": {
     "start": "node videogen",
     "help": "node videogen --help",
@@ -13,7 +36,8 @@
     "status": "node videogen bridge status",
     "bridge": "node videogen bridge",
     "prepare": "git config core.hooksPath .githooks 2>/dev/null || true",
-    "test": "node tests/test_axi_helpers.js && node tests/test_facebook_uploader.js && node tests/test_tiktok_uploader.js && node tests/test_pipeline_loop.js && node tests/test_headless_orchestration.js && node tests/test_security_and_pacing_fixes.js && node tests/test_clip_motion_and_flow_helpers.js && node tests/test_ingredients_and_cinema_mode.js && node tests/test_title_card_logo.js && node tests/test_flow_media_ingredients.js && node tests/test_flow_new_ui_fixes.js && node tests/test_previz_and_forma.js && node tests/test_audio_loudness.js && node tests/test_provider_registry_and_models.js && node tests/test_youtube_uploader_fixes.js && node tests/test_audit_remediation.js && node tests/test_zero_leak_and_explainer_security.js && node tests/test_storyboard_schema_and_onboarding.js && node tests/test_lifecycle_and_cache.js && node tests/test_anti_ban_and_lockfile.js && node tests/test_pacing_circuit_breaker_and_staging.js && node tests/test_archive_and_hotfixes.js && node tests/test_subtitles_and_reliability.js && node tests/test_gemini_provider.js && node tests/test_agent_onboarding_and_preflight.js && node tests/test_tts_provider_registry.js && node tests/test_tts_multilingual_and_cpu.js && node tests/test_qc_and_paid_safety.js && node tests/test_open_media_provider.js"
+    "prepublishOnly": "node -e \"require('./engine/doctor').runSecurityChecks(undefined, { returnDetails: true }).then(r => { if (!r || !r.ok) { console.error('[prepublishOnly] Zero-Leak preflight failed:', r && r.issues); process.exit(1); } }).catch(e => { console.error(e); process.exit(1); })\" && npm test",
+    "test": "node tests/test_axi_helpers.js && node tests/test_facebook_uploader.js && node tests/test_tiktok_uploader.js && node tests/test_pipeline_loop.js && node tests/test_headless_orchestration.js && node tests/test_security_and_pacing_fixes.js && node tests/test_clip_motion_and_flow_helpers.js && node tests/test_ingredients_and_cinema_mode.js && node tests/test_title_card_logo.js && node tests/test_flow_media_ingredients.js && node tests/test_flow_new_ui_fixes.js && node tests/test_previz_and_forma.js && node tests/test_audio_loudness.js && node tests/test_provider_registry_and_models.js && node tests/test_youtube_uploader_fixes.js && node tests/test_audit_remediation.js && node tests/test_zero_leak_and_explainer_security.js && node tests/test_storyboard_schema_and_onboarding.js && node tests/test_lifecycle_and_cache.js && node tests/test_anti_ban_and_lockfile.js && node tests/test_pacing_circuit_breaker_and_staging.js && node tests/test_archive_and_hotfixes.js && node tests/test_subtitles_and_reliability.js && node tests/test_gemini_provider.js && node tests/test_agent_onboarding_and_preflight.js && node tests/test_tts_provider_registry.js && node tests/test_tts_multilingual_and_cpu.js && node tests/test_qc_and_paid_safety.js && node tests/test_open_media_provider.js && node tests/test_packaging_and_release_config.js"
   },
   "engines": {
     "node": ">=20.0.0"
@@ -23,18 +47,24 @@
     "url": "git+https://github.com/ziafu000/VideoGenEngine.git"
   },
   "keywords": [
-    "ai-video-generation",
-    "google-flow",
-    "elevenlabs",
-    "cdp",
-    "chrome-devtools-protocol",
-    "typesafe-ai",
-    "faceless-youtube",
-    "storyboard-as-code",
+    "ai-coding-agents",
+    "mcp-friendly",
+    "zero-dependency",
     "headless-video-engine",
-    "video-automation",
+    "storyboard-as-code",
     "ffmpeg",
-    "libass"
+    "libass",
+    "tts",
+    "chatterbox",
+    "vieneu",
+    "omnivoice",
+    "qwen3-tts",
+    "kokoro",
+    "f5-tts",
+    "blender",
+    "open-media",
+    "video-automation",
+    "ai-video-generation"
   ],
   "author": "ZIAFU",
   "license": "MIT",

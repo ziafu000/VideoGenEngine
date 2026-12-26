@@ -1,0 +1,79 @@
+name: New Provider Adapter
+description: Propose or contribute a new Visual, TTS, or 3D/Previz provider adapter for VideoGenEngine
+title: "[Provider]: "
+labels: ["enhancement", "provider"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for proposing a new provider adapter! Please review [VISION.md](https://github.com/ziafu000/VideoGenEngine/blob/main/VISION.md) and [CONTRIBUTING.md](https://github.com/ziafu000/VideoGenEngine/blob/main/CONTRIBUTING.md) first.
+        Core requirements: **0 npm runtime dependencies**, MIT/Apache-2.0 compatible licensing, opt-in Python dependencies under `requirements/<engine>.txt` (never auto-installed), and strict Zero-Leak hygiene.
+
+  - type: dropdown
+    id: category
+    attributes:
+      label: Adapter Category
+      description: Which capability domain does this adapter extend?
+      options:
+        - "Visual: video / image / llm (engine/providers/)"
+        - "TTS: voice synthesis (engine/tts_providers/)"
+        - "3D / Previz (engine/previz.js or engine/forma.js)"
+    validations:
+      required: true
+
+  - type: input
+    id: provider_name
+    attributes:
+      label: Provider / Model Name & License
+      description: Name of the provider/model, upstream repository or API docs URL, and license (e.g., Apache-2.0, MIT, official REST API).
+      placeholder: "e.g., MyLocalTTS (Apache-2.0) — https://github.com/org/my-local-tts"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Execution Mode
+      description: How does this adapter execute at runtime?
+      options:
+        - "headless-api (native Node fetch, zero npm deps)"
+        - "local-gpu (opt-in Python / CUDA / ROCm)"
+        - "local-cpu (opt-in Python / ONNX / native binary, 0 VRAM)"
+        - "cdp-browser (optional user-owned Chrome CDP adapter)"
+    validations:
+      required: true
+
+  - type: textarea
+    id: requirements
+    attributes:
+      label: Required Environment Variables, CLI Flags & Hardware
+      description: List any env vars (with placeholder values only), VRAM/RAM requirements, or opt-in Python packages (`requirements/<engine>.txt`).
+      placeholder: |
+        - Env vars: `MY_PROVIDER_API_KEY` (optional/required)
+        - Hardware: CPU (0 VRAM) or GPU (~2 GB VRAM FP16)
+        - Python packages (if local): `my-tts>=1.0.0`
+    validations:
+      required: true
+
+  - type: textarea
+    id: notes
+    attributes:
+      label: Integration Notes & Capabilities
+      description: Describe supported modalities (`image`, `video`, `llm`, `tts`, `voice_cloning`, `voice_design`, etc.), content-hash cache fields, and any regional/rate-limit caveats.
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Contributor Checklist
+      description: Confirm this adapter aligns with VideoGenEngine's core invariants.
+      options:
+        - label: "0 npm runtime dependencies (`package.json` `dependencies` remains empty/absent)"
+          required: true
+        - label: "Implements `registerProvider()` (visual/LLM) or `registerTtsProvider()` (TTS) contract"
+          required: true
+        - label: "Local Python dependencies (if any) are strictly opt-in via `requirements/<engine>.txt` and fail closed with `TTS_MISSING_DEP`"
+          required: false
+        - label: "Includes offline unit tests (local loopback mocks / synthetic fixtures) and passes `npm test` + `./videogen doctor --json` Zero-Leak preflight"
+          required: true

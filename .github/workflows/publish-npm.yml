@@ -1,0 +1,95 @@
+name: Publish to npm (OIDC Trusted Publishing)
+
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    name: Verify & Publish videogen-engine
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout release commit
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Ensure npm >= 11.5.1 for OIDC Trusted Publishing
+        run: |
+          node -e '
+            const { execFileSync } = require("child_process");
+            const ver = execFileSync("npm", ["--version"], { encoding: "utf8" }).trim();
+            const [maj, min, pat] = ver.split(".").map(n => parseInt(n, 10) || 0);
+            const ok = maj > 11 || (maj === 11 && (min > 5 || (min === 5 && pat >= 1)));
+            console.log(`Current npm version: ${ver} (ok=${ok})`);
+            if (!ok) process.exit(1);
+          ' || npm install -g npm@latest
+          node -e '
+            const { execFileSync } = require("child_process");
+            const ver = execFileSync("npm", ["--version"], { encoding: "utf8" }).trim();
+            const [maj, min, pat] = ver.split(".").map(n => parseInt(n, 10) || 0);
+            const ok = maj > 11 || (maj === 11 && (min > 5 || (min === 5 && pat >= 1)));
+            console.log(`Verified npm version: ${ver}`);
+            if (!ok) {
+              console.error(`npm >= 11.5.1 is required for OIDC Trusted Publishing (got ${ver})`);
+              process.exit(1);
+            }
+          '
+
+      - name: Install FFmpeg & FFprobe
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+          ffmpeg -version | head -n 1
+
+      - name: Zero-Leak preflight
+        run: |
+          npm run prepare
+          node -e '
+            const { execFileSync } = require("child_process");
+            const raw = execFileSync("node", ["videogen", "doctor", "--json"], { encoding: "utf8" });
+            const report = JSON.parse(raw);
+            if (!report.zero_leak || !report.zero_leak.ok || report.zero_leak.leaks_count !== 0) {
+              console.error("Zero-Leak preflight failed:", JSON.stringify(report.zero_leak));
+              process.exit(1);
+            }
+            console.log("Zero-Leak preflight passed (0 leaks, hook active).");
+          '
+          sh .githooks/pre-commit
+
+      - name: Run full offline test suite
+        run: npm test
+
+      - name: Verify npm pack tarball allowlist
+        run: |
+          npm pack --dry-run
+          node -e '
+            const { execFileSync } = require("child_process");
+            const raw = execFileSync("npm", ["pack", "--dry-run", "--json"], { encoding: "utf8" });
+            const parsed = JSON.parse(raw);
+            const entry = Array.isArray(parsed)
+              ? parsed[0]
+              : (parsed && Array.isArray(parsed.files) ? parsed : Object.values(parsed || {})[0]);
+            const files = (entry && Array.isArray(entry.files) ? entry.files : []).map(f => String(f.path || "").replace(/\\/g, "/"));
+            if (files.length === 0) {
+              console.error("npm pack --dry-run --json returned no files.");
+              process.exit(1);
+            }
+            const forbidden = /^(?:(?:tests|storyboards|assets|renders|audio|output|promo|\.github|\.githooks)\/|\.env(?:\.(?!example$)|$)|.+\/\.env(?:\.|$)|(?:.+\/)?[^/]+\.env$|engine\/voice_profiles(?:\.local)?\.json$|engine\/(?:.+\/)?local_[^/]+\.(?:js|py)$|engine\/.+\.local\.[^/]+$|engine\/(?:.+\/)?__pycache__\/|engine\/.+\.pyc$)/;
+            const bad = files.filter(p => forbidden.test(p));
+            if (bad.length > 0) {
+              console.error("Forbidden files in npm tarball:", bad);
+              process.exit(1);
+            }
+            console.log(`Tarball allowlist verified (${files.length} files, 0 forbidden).`);
+          '
+
+      - name: Publish videogen-engine to npm via OIDC Trusted Publishing
+        run: npm publish --provenance --access public
