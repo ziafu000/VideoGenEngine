@@ -26,7 +26,7 @@ Compact deterministic contract for coding agents (including small local/MoE mode
 4. **Scaffold (`.env` only if absent + canonical v2 storyboard):**
    `./videogen init --slug <slug> --lang <en|vi|multi> --visual <gemini|gateway|google-flow|offline> --tts <auto|chatterbox|vieneu|f5-tts|none|...> --aspect <9:16|16:9|1:1> --platforms <csv> [--channel-preset assets/channels/<name>.json] --json`
 5. **Edit & Preflight (0 API/render spend):** Edit `storyboards/<slug>.json` (`id`, `duration_sec`, `prompt`, optional `voice: { speaker, text, voice_delay_sec }`), then `./videogen validate storyboards/<slug>.json --json && ./videogen plan storyboards/<slug>.json --stage-only --json`.
-6. **Produce & Optional Publish:** `./videogen run storyboards/<slug>.json --stage-only` (optional live CDP upload only with consent: `./videogen upload|facebook|tiktok storyboards/<slug>.json`).
+6. **Produce, QC & Optional Publish:** `./videogen run storyboards/<slug>.json --stage-only [--max-paid-calls <N>]` and `./videogen qc <video.mp4> --storyboard storyboards/<slug>.json --json` (optional live CDP upload only with consent, auto-gated by QC unless `--skip-qc`: `./videogen upload|facebook|tiktok storyboards/<slug>.json`).
 
 ---
 
@@ -84,6 +84,7 @@ VideoGen/
 │   ├── thumbnail.js          # 16:9 / 9:16 thumbnail generator via engine/providers/ & 1080p scaler
 │   ├── subtitles.js          # Subtitle generator (Dual-Zone ASS & Kinetic Shorts ASS)
 │   ├── compositor.js         # FFmpeg Concat Filter, static-cut ffconcat, silent-cinema & mixing
+│   ├── qc.js                 # Deterministic FFmpeg post-render QC gate (black/freeze/silence, mode-aware)
 │   ├── shorts.js             # Vertical 9:16 Shorts highlight extractor (cinematic blur canvas)
 │   ├── podcast_clipper.js    # Parameter-driven 9:16 clip & HyperFrames motion compositor
 │   ├── podcast_hyperframes/  # HyperFrames page template & generic overlay components
@@ -190,6 +191,7 @@ Configured via `voice.provider` (`auto`, `vieneu`, `chatterbox`, `omnivoice`, `q
 - **Silent-Cinema Mode (`mode: "cinema_silent"` or `tts: false`):** Skips TTS, composites clips with optional `xfade_duration`, mixes SFX + BGM, and renders optional Unicode `title_card` (with optional RGBA PNG `logo_path`, `logo_height`, `logo_gap`, `scrim`, `scrim_opacity`) and `closing_card`.
 - **9:16 Shorts & Clip Overlays:** `engine/shorts.js` extracts 9:16 blur-canvas highlights from 16:9 masters; `engine/podcast_clipper.js` + `engine/podcast_hyperframes/` render clean ASS and/or data-driven HyperFrames motion overlays solely from `spec.scenes`.
 - **Configurable Audio Bus & MD5 Guard:** Independent `voice_volume`, `sfx_volume`, `bgm_path`, `bgm_volume` (`0` omits BGM), isolated per-invocation scratch directories, and mandatory MD5 uniqueness assertions on video and audio inputs.
+- **Pre-Upload FFmpeg QC Gate & Paid-Call Safety (`engine/qc.js`, `engine/providers/`):** `./videogen qc` runs `ffprobe` + single-pass `blackdetect`/`freezedetect`/`silencedetect` (mode-aware for `cinema_silent` and `static_cuts`) and runs automatically before live uploads (`run`, `loop`, `upload`, `facebook`, `tiktok`; bypass via `--skip-qc`); `--max-paid-calls <N>` / `VIDEOGEN_MAX_PAID_CALLS` caps billable `gemini`/`gateway` calls fail-closed (excluding cache hits and free/CDP providers), and paid video POST submissions disable blind multi-retries (`maxRetries: 0`).
 
 ### 3.6. Multi-Platform CDP Uploaders (`youtube_uploader.js`, `facebook_uploader.js`, `tiktok_uploader.js`)
 - **Fail-Closed Channel Lock & Visibility Defaults:** `engine/youtube_uploader.js` navigates explicitly to `https://studio.youtube.com/channel/${targetCid}` and aborts if `curUrl` does not match `targetCid`. Direct `./videogen upload`, `engine/youtube.js`, and `engine/youtube_uploader.js` default visibility to `unlisted` unless `youtube.visibility` or `--schedule` is set, whereas `./videogen run` and `./videogen loop` (`engine/pipeline_loop.js`) default to `private`.

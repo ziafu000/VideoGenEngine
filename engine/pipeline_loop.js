@@ -7,8 +7,8 @@
  *   - Unified master assembly via `compositor.assembleStoryboard()` (video-concat, static-cuts, silent-cinema)
  *   - Per-storyboard atomic lockfile protection (`engine/lifecycle.js`)
  *   - Selective render Chrome CDP bridge preflight (skipped when render/TTS are headless) & fail-closed publish CDP isolation preflight
- *   - Fail-closed defaults on shot/TTS/assembly errors (opt-in `allowPartial`)
- *   - Bounded random inter-episode pacing (`FLOW_JITTER_MIN_MS`/`FLOW_JITTER_MAX_MS`) & fail-closed Flow circuit-breaker halt propagation
+ *   - Fail-closed defaults on shot/TTS/assembly errors (opt-in `allowPartial`), pre-upload FFmpeg QC gate (`engine/qc.js`, opt-out `skipQc`), and shared `--max-paid-calls` budget (`PaidCallBudget`)
+ *   - Bounded random inter-episode pacing (`FLOW_JITTER_MIN_MS`/`FLOW_JITTER_MAX_MS`) & fail-closed Flow circuit-breaker / paid-budget halt propagation
  *   - Optional synchronization to Windows Downloads
  *   - Multi-platform distribution / upload (YouTube Studio, Facebook Reels, and/or TikTok Studio) or local `--stage-only` bundle export (`engine/stage.js`)
  *
@@ -26,6 +26,7 @@ const flow = require('./flow');
 const providers = require('./providers');
 const tts = require('./tts');
 const compositor = require('./compositor');
+const qc = require('./qc');
 const stage = require('./stage');
 const youtube = require('./youtube');
 const facebook = require('./facebook');
@@ -219,6 +220,7 @@ async function runPipelineForStoryboard(sbPath, options = {}) {
     skipRender = false,
     skipVoice = false,
     skipCharacters = false,
+    skipQc = false,
     force = false,
     allowPartial = false,
     channel = null,
@@ -226,6 +228,8 @@ async function runPipelineForStoryboard(sbPath, options = {}) {
     provider = null,
     model = null,
     imageModel = null,
+    maxPaidCalls = undefined,
+    paidCallBudget = null,
     writeBackDurations = false,
     circuitBreaker = null,
     jitterMinMs = undefined,
@@ -234,6 +238,13 @@ async function runPipelineForStoryboard(sbPath, options = {}) {
     sleepFn = undefined,
     env = process.env
   } = options;
+
+  const activePaidCallBudget = paidCallBudget instanceof providers.PaidCallBudget
+    ? paidCallBudget
+    : (() => {
+      const lim = providers.resolveMaxPaidCalls({ maxPaidCalls }, env);
+      return lim !== null ? providers.createPaidCallBudget(lim) : null;
+    })();
 
   const { path: resolvedPath, data: sb } = resolveStoryboard(sbPath);
   const episodeName = lifecycle.resolveStoryboardLockId(sb, resolvedPath);
@@ -317,6 +328,7 @@ async function runPipelineForStoryboard(sbPath, options = {}) {
       force,
       provider,
       imageModel,
+      paidCallBudget: activePaidCallBudget,
       circuitBreaker: activeCircuitBreaker,
       jitterMinMs,
       jitterMaxMs,
@@ -338,6 +350,7 @@ async function runPipelineForStoryboard(sbPath, options = {}) {
       provider,
       model,
       imageModel,
+      paidCallBudget: activePaidCallBudget,
       circuitBreaker: activeCircuitBreaker,
       jitterMinMs,
       jitterMaxMs,
@@ -458,9 +471,19 @@ async function runPipelineForStoryboard(sbPath, options = {}) {
     }
   }
 
-  // 4. STAGE-ONLY EXPORT OR UPLOAD (YouTube Studio / Facebook Reels / TikTok) with Positive Proof & Idempotency (A01, A02, A10)
+  // 4. PRE-UPLOAD FFMPEG QC GATE + STAGE-ONLY EXPORT OR UPLOAD (YouTube Studio / Facebook Reels / TikTok)
   const uploadResults = {};
   let stagedBundle = null;
+  let qcReport = null;
+
+  if (!noUpload && !stageOnly) {
+    if (skipQc) {
+      console.warn(`    [!] Pre-upload QC gate skipped (--skip-qc).`);
+    } else {
+      console.log(`\n[-] [QC] Running pre-upload FFmpeg content quality gate...`);
+      qcReport = qc.assertVideoQcPasses(masterOutput, { storyboard: sb, env });
+    }
+  }
 
   const ytMeta = sb.youtube || {};
   // Safe visibility precedence (A10):
@@ -631,9 +654,12 @@ async function runPipelineForStoryboard(sbPath, options = {}) {
     artifactHash,
     duration: masterDuration,
     renders: renderResults,
+    qc: qcReport,
     uploads: uploadResults,
     staged: stagedBundle,
     stageOnly: Boolean(stageOnly),
+    paidCallsUsed: activePaidCallBudget ? activePaidCallBudget.used : 0,
+    maxPaidCalls: activePaidCallBudget ? activePaidCallBudget.limit : null,
     publicationSuccess: (noUpload || stageOnly) ? true : publicationSuccess,
     productionOnly: Boolean(noUpload && !stageOnly),
     completedAt: new Date().toISOString()
@@ -673,6 +699,7 @@ async function runLoop(storyboardPaths = [], options = {}) {
     skipBridge = false,
     skipRender = false,
     skipVoice = false,
+    skipQc = false,
     force = false,
     allowPartial = false,
     channel = null,
@@ -680,6 +707,8 @@ async function runLoop(storyboardPaths = [], options = {}) {
     provider = null,
     model = null,
     imageModel = null,
+    maxPaidCalls = undefined,
+    paidCallBudget = null,
     writeBackDurations = false,
     lockDir = null,
     delayMs = null,
@@ -691,6 +720,13 @@ async function runLoop(storyboardPaths = [], options = {}) {
     circuitBreaker = null,
     stopOnQuota = true
   } = options;
+
+  const activePaidCallBudget = paidCallBudget instanceof providers.PaidCallBudget
+    ? paidCallBudget
+    : (() => {
+      const lim = providers.resolveMaxPaidCalls({ maxPaidCalls }, env);
+      return lim !== null ? providers.createPaidCallBudget(lim) : null;
+    })();
 
   let queue = Array.isArray(storyboardPaths) ? [...storyboardPaths] : [];
 
@@ -755,6 +791,7 @@ async function runLoop(storyboardPaths = [], options = {}) {
         skipBridge,
         skipRender,
         skipVoice,
+        skipQc,
         force,
         allowPartial,
         channel,
@@ -762,6 +799,7 @@ async function runLoop(storyboardPaths = [], options = {}) {
         provider,
         model,
         imageModel,
+        paidCallBudget: activePaidCallBudget,
         writeBackDurations,
         lockDir,
         circuitBreaker: activeCircuitBreaker,
@@ -785,6 +823,11 @@ async function runLoop(storyboardPaths = [], options = {}) {
     } catch (err) {
       if (flow.isCircuitBreakerError(err)) {
         console.error(`\n🛑 [CIRCUIT BREAKER TRIPPED] Dừng ngay toàn bộ vòng lặp tại ${sbItem} (${err.reason}): ${err.message}`);
+        throw err;
+      }
+
+      if (providers.isMaxPaidCallsError(err)) {
+        console.error(`\n🛑 [PAID CALL BUDGET EXCEEDED] Dừng ngay toàn bộ vòng lặp tại ${sbItem}: ${err.message}`);
         throw err;
       }
 

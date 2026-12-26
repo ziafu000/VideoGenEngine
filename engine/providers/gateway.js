@@ -10,6 +10,7 @@
  *   - Strict URL & DNS-resolved IP validation (https:// or loopback http://127.0.0.1|localhost|::1 only; blocks SSRF/DNS-rebinding/metadata IPs across requests and redirects)
  *   - Vision inputs enforce SSRF URL checks, symlink-safe path containment, and byte-size limits
  *   - Symlink-safe atomic writes (`lifecycle.writeFileAtomically`) and bounded retries/polling clamped to `timeoutMs`
+ *   - Non-idempotent paid video-generation POST creation forces `maxRetries: 0` (keeping read-only GET poll/download retries intact)
  *   - API key (`VIDEOGEN_GATEWAY_API_KEY`) is NEVER logged, printed, or emitted in errors or cache hashes.
  */
 
@@ -1030,7 +1031,7 @@ async function generateVideo(options = {}) {
     body: submitPayload,
     timeoutMs: cfg.timeoutMs,
     deadline,
-    maxRetries: cfg.maxRetries,
+    maxRetries: 0, // Never blindly re-POST non-idempotent paid video generation jobs on 5xx/network reset
     retryBaseDelayMs: options.retryBaseDelayMs,
     apiKey: cfg.apiKey,
     gatewayBaseUrl: baseUrl,
@@ -1607,6 +1608,7 @@ const gatewayProvider = {
   name: 'HTTP AI Gateway (OpenAI / LiteLLM / Vercel AI Gateway)',
   requiresBridge: false,
   bridgeTabs: [],
+  isPaid: true,
   capabilities: {
     image: true,
     video: true,

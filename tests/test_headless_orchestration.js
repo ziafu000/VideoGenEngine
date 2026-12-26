@@ -376,7 +376,7 @@ function createSyntheticAudio(outPath, freq = 440, duration = 1.0) {
         fs.mkdirSync(epDir, { recursive: true });
         const f1 = path.join(epDir, 'shot_01.mp4');
         const f2 = path.join(epDir, 'shot_02.mp4');
-        createSyntheticMp4(f1, 'navy', 330);
+        createSyntheticMp4(f1, 'steelblue', 330);
         createSyntheticMp4(f2, 'darkgreen', 440);
         return {
           episodeName: vidEpId,
@@ -681,6 +681,7 @@ function createSyntheticAudio(outPath, freq = 440, duration = 1.0) {
           skipBridge: true,
           skipRender: true,
           skipVoice: true,
+          skipQc: true,
           noUpload: false,
           targetPlatform: 'all'
         });
@@ -694,6 +695,7 @@ function createSyntheticAudio(outPath, freq = 440, duration = 1.0) {
           skipBridge: true,
           skipRender: true,
           skipVoice: true,
+          skipQc: true,
           noUpload: false,
           targetPlatform: 'all',
           delayMs: 0
@@ -708,6 +710,7 @@ function createSyntheticAudio(outPath, freq = 440, duration = 1.0) {
           skipBridge: true,
           skipRender: true,
           skipVoice: true,
+          skipQc: true,
           noUpload: false,
           targetPlatform: 'all'
         });

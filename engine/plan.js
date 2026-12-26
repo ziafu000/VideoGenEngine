@@ -4,7 +4,8 @@
  * engine/plan.js: Zero-Side-Effect Production Preflight & Execution Planner (`./videogen plan`).
  *
  * Runs schema/linter validation first, resolves the 5-level provider/model override chain
- * (CLI > Shot > Storyboard > .env > Default), computes runtime/narration/3D/publish scope,
+ * (CLI > Shot > Storyboard > .env > Default), estimates billable remote API calls against
+ * `--max-paid-calls` / `VIDEOGEN_MAX_PAID_CALLS`, computes runtime/narration/3D/publish scope,
  * checks required env vars and optional Python packages read-only (bounded timeout), and
  * outputs exact fix_command, lighter CPU fallback_suggestion, and next_step before spending
  * API quota or render time.
@@ -152,6 +153,7 @@ async function planStoryboard(input, options = {}) {
   let totalWords = 0;
   let totalChars = 0;
   let previzCount = 0;
+  let estimatedPaidCalls = 0;
   let requiresCdpRender = false;
   const configErrors = [];
 
@@ -216,6 +218,12 @@ async function planStoryboard(input, options = {}) {
     if (providerObj && providerObj.requiresBridge) {
       requiresCdpRender = true;
     }
+    const isPaidShot = typeof providersMod.isPaidProvider === 'function'
+      ? providersMod.isPaidProvider(target.provider)
+      : (target.provider === 'gemini' || target.provider === 'gateway');
+    if (isPaidShot) {
+      estimatedPaidCalls += 1;
+    }
 
     shotPlans.push({
       id: shotId,
@@ -226,6 +234,7 @@ async function planStoryboard(input, options = {}) {
       qualified_model: target.qualifiedModel,
       provider_source: target.sources.provider,
       model_source: target.sources.model,
+      is_paid_call: isPaidShot,
       duration_sec: dur,
       word_count: words,
       char_count: chars,
@@ -533,6 +542,50 @@ async function planStoryboard(input, options = {}) {
   if (cliOpts.provider) overrideFlagParts.push(`--provider ${fmtFlagVal(String(cliOpts.provider).trim())}`);
   if (cliOpts.model) overrideFlagParts.push(`--model ${fmtFlagVal(String(cliOpts.model).trim())}`);
   if (cliOpts.imageModel) overrideFlagParts.push(`--image-model ${fmtFlagVal(String(cliOpts.imageModel).trim())}`);
+
+  // Paid-call budget preflight check (--max-paid-calls / VIDEOGEN_MAX_PAID_CALLS)
+  let maxPaidCalls = null;
+  let maxPaidCallsError = null;
+  try {
+    maxPaidCalls = typeof providersMod.resolveMaxPaidCalls === 'function'
+      ? providersMod.resolveMaxPaidCalls({ maxPaidCalls: options.maxPaidCalls }, env)
+      : providers.resolveMaxPaidCalls({ maxPaidCalls: options.maxPaidCalls }, env);
+  } catch (err) {
+    maxPaidCallsError = err;
+  }
+
+  if (maxPaidCallsError) {
+    pushReq({
+      id: 'budget:max_paid_calls',
+      domain: 'budget',
+      ok: false,
+      status: 'invalid_config',
+      detail: maxPaidCallsError.message,
+      fix_command: 'Pass a non-negative integer for --max-paid-calls <N> (or VIDEOGEN_MAX_PAID_CALLS)',
+      fallback_suggestion: 'Omit --max-paid-calls or set --max-paid-calls 0 to block all billable remote calls.'
+    });
+  } else if (maxPaidCalls !== null) {
+    const withinBudget = estimatedPaidCalls <= maxPaidCalls;
+    if (withinBudget && options.maxPaidCalls !== undefined && options.maxPaidCalls !== null) {
+      overrideFlagParts.push(`--max-paid-calls ${maxPaidCalls}`);
+    }
+    pushReq({
+      id: 'budget:max_paid_calls',
+      domain: 'budget',
+      ok: withinBudget,
+      status: withinBudget ? 'ready' : 'budget_exceeded',
+      detail: withinBudget
+        ? `Estimated paid API calls (${estimatedPaidCalls}) within --max-paid-calls (${maxPaidCalls})`
+        : `Estimated paid API calls (${estimatedPaidCalls}) exceeds --max-paid-calls (${maxPaidCalls})`,
+      fix_command: withinBudget
+        ? null
+        : `Re-run with --max-paid-calls ${estimatedPaidCalls} (or higher), or reduce paid shots`,
+      fallback_suggestion: withinBudget
+        ? null
+        : 'Pass --provider offline or rely on cached renders to stay within --max-paid-calls.'
+    });
+  }
+
   const overrideFlags = overrideFlagParts.length > 0 ? ` ${overrideFlagParts.join(' ')}` : '';
 
   // Validate --platform flag when provided
@@ -594,7 +647,7 @@ async function planStoryboard(input, options = {}) {
     }
   }
 
-  const blockingConfigIssue = requirements.find(r => !r.ok && (r.status === 'planned' || r.status === 'invalid_config'));
+  const blockingConfigIssue = requirements.find(r => !r.ok && (r.status === 'planned' || r.status === 'invalid_config' || r.status === 'budget_exceeded'));
   const rePlanCmd = `./videogen plan ${displaySb}${overrideFlags}${requiresCdpPublish ? platformFlag : ' --stage-only'} --json`;
   const isShellFixCmd = (cmd) => typeof cmd === 'string' && /^(?:pip\b|\.\/videogen\b|npm\b|node\b)/.test(cmd.trim());
   let nextStep;
@@ -626,6 +679,8 @@ async function planStoryboard(input, options = {}) {
       ...(ttsResolution ? { tts_resolution: ttsResolution } : {}),
       visual_providers: Array.from(usedVisualProviders),
       previz_shots: previzCount,
+      estimated_paid_calls: estimatedPaidCalls,
+      max_paid_calls: maxPaidCalls,
       requires_cdp_render: requiresCdpRender,
       requires_cdp_publish: requiresCdpPublish
     },

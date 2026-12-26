@@ -44,6 +44,8 @@ async function generateThumbnails({
   provider: cliProvider = null,
   model: cliModel = null,
   imageModel: cliImageModel = null,
+  maxPaidCalls = undefined,
+  paidCallBudget = null,
   env = process.env
 }) {
   let finalPrompt = prompt;
@@ -82,6 +84,13 @@ async function generateThumbnails({
   );
   const activeProvider = providers.resolveProvider(target.provider);
   providers.validateCapabilities(activeProvider, { image: true }, 'thumbnail generation');
+
+  const activePaidCallBudget = paidCallBudget instanceof providers.PaidCallBudget
+    ? paidCallBudget
+    : (() => {
+      const lim = providers.resolveMaxPaidCalls({ maxPaidCalls }, env);
+      return lim !== null ? providers.createPaidCallBudget(lim) : null;
+    })();
 
   const ratio = isVertical ? '9:16' : '16:9';
   const totalCount = Math.max(1, Number(count) || 4);
@@ -131,6 +140,7 @@ async function generateThumbnails({
         flowProjectUrl,
         seenHashes,
         session,
+        paidCallBudget: activePaidCallBudget,
         env,
         contextLabel: `thumbnail option ${optNum}`
       });
