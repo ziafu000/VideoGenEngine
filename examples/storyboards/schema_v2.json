@@ -446,7 +446,7 @@
     },
     "ttsProvider": {
       "type": "string",
-      "enum": ["vieneu", "f5-tts", "f5", "f5tts", "kokoro", "elevenlabs"]
+      "enum": ["vieneu", "f5-tts", "f5", "f5tts", "kokoro", "chatterbox", "omnivoice", "qwen3-tts", "elevenlabs"]
     },
     "volumeGain": {
       "type": "number",

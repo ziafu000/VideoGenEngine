@@ -27,7 +27,7 @@ Technical reference for the **VideoGenEngine** open-source video production back
 - **Audio Separation:** Prompts instruct Flow to produce pure diegetic sound effects (`AUDIO: SFX ONLY`) with zero speech or burned-in text.
 
 ### 1.2. Multi-Engine Voiceover Architecture
-VideoGenEngine supports three interchangeable TTS engines configured via `voice.provider` (or `tts_provider`) in storyboard JSON (`resolveTtsProvider()` fails fast on unsupported provider names). Each provider reads its voice configuration from its own runtime source (private voice assets and storyboards remain in gitignored `assets/` and `storyboards/`):
+VideoGenEngine supports interchangeable TTS engines configured via `voice.provider` (or `tts_provider`) in storyboard JSON (`resolveTtsProvider()` fails fast on unsupported provider names). Optional local Python dependencies are split per engine under `requirements/` (`requirements/vieneu.txt`, `requirements/f5-tts.txt`, plus upcoming opt-in files `requirements/chatterbox.txt`, `requirements/omnivoice.txt`, `requirements/qwen3-tts.txt`, `requirements/kokoro.txt`), and Python executable resolution follows `<ENGINE>_PYTHON` > `VIDEOGEN_TTS_PYTHON` > legacy `VIENEU_PYTHON` (for `f5-tts`) > system Python (`config.resolveTtsPython`). Each provider reads its voice configuration from its own runtime source (private voice assets and storyboards remain in gitignored `assets/` and `storyboards/`):
 
 - **Mode A — Local Neural TTS (`vieneu`, `engine/vieneu_engine.py`):**
   - Synthesizes **48 kHz** audio locally on GPU/CPU with zero API cost.
@@ -188,10 +188,11 @@ See the [CLI Command Reference in README.md](README.md#-cli-command-reference-vi
 
 ## 6. End-to-End Pipeline Phases
 
-### Phase 1: Storyboard Authoring & Clause Segmentation (SSOT)
-- Create `storyboards/<project>.json` from `examples/storyboards/universal_template.json` or `examples/storyboards/template_short_9x16.json`.
+### Phase 1: Discovery, Scaffolding & Zero-Side-Effect Preflight (SSOT)
+- Inspect system health and all 6 capability domains with `./videogen doctor --json` and `./videogen providers --json` (presenting headless APIs `gemini`/`gateway` and the offline smoke test ahead of optional CDP).
+- Scaffold a canonical v2 starter storyboard non-interactively with `./videogen init --slug <slug> --lang <en|vi|multi> --visual <...> --tts <...> --aspect <...> --platforms <...> [--channel-preset assets/channels/<name>.json] --json` (copies `.env.example` -> `.env` ONLY when `.env` is absent; copy `examples/channel_preset.example.json` into gitignored `assets/channels/` for reusable channel defaults).
 - For static image-cut explainers, `./videogen explainer <transcript.txt>` segments a transcript into semantic clauses, applies multi-cut pacing (`applyMultiImagePacing` in `engine/explainer.js`), and assigns visual strategy tags (`HOOK`, `LITERAL`, `METAPHOR`, `TITLE_CARD`, `SPLIT_SCREEN`, `POSE_CHURN`).
-- Before batch rendering, verify narration WPS pacing, negative prompt guardrails (`AUDIO: SFX ONLY. STRICTLY NO VOICE... CLEAN FOOTAGE ONLY. STRICTLY NO ON-SCREEN TEXT...`), and `@Character` chip assignments (Zero Physical Descriptors Rule), and optionally validate a single shot first via `./videogen render storyboards/<project>.json shot_01 --force`.
+- Before spending API quota or render time, run `./videogen validate storyboards/<project>.json --json` and `./videogen plan storyboards/<project>.json --stage-only --json` to verify schema types, placeholders, local assets, narration WPS pacing, negative prompt guardrails (`CLEAN FOOTAGE ONLY... AUDIO: SFX ONLY`), channel aliases, env vars, and opt-in Python packages — optionally validating a single shot first via `./videogen render storyboards/<project>.json shot_01 --force`.
 
 ### Phase 2: Visual Rendering (`./videogen previz` / `./videogen render` / `./videogen character`)
 - Optionally compiles Forma 3D props and renders headless Blender 3D previz clips (`./videogen previz`, or inline via `./videogen render --with-previz`; see [§8.6](#86-opt-in-3d-base-reference-engine--forma-parametric-assets-videogen-asset3d-videogen-previz)).

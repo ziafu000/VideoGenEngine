@@ -157,7 +157,7 @@ VideoGenEngine is architected with a **100% hard boundary** between the open-sou
   - **Linux Native / WSL2:** `sudo apt-get update && sudo apt-get install -y ffmpeg`; run `./videogen <command>`.
   - **macOS (`darwin`):** `brew install ffmpeg`; run `./videogen <command>` or `node videogen <command>`.
 - **Optional Google Chrome (only for browser-adapter workflows):** Required only if using optional CDP browser adapters (`google-flow`, `elevenlabs`, or studio uploaders); not required for headless `gemini` / HTTP `gateway` + local TTS/Blender pipelines. Render adapters and studio uploaders require separate Chrome CDP ports, profiles, and user-data directories (defaults: render `9223`/`9222`, publish `9224`; see [WORKFLOW.md §2.2](WORKFLOW.md#22-port-architecture--starting-the-bridge)).
-- **Optional Local Neural TTS (Python 3.10+):** Install `vieneu` and/or `f5-tts` in your Python environment (`requirements.txt`).
+- **Optional Local Neural TTS (Python 3.10+):** Strictly opt-in per engine via `pip install -r requirements/<engine>.txt` (`requirements/vieneu.txt`, `requirements/f5-tts.txt`, plus upcoming opt-in files `chatterbox.txt`, `omnivoice.txt`, `qwen3-tts.txt`, `kokoro.txt`; see `requirements.txt` index). Configure `VIDEOGEN_TTS_PYTHON` (or per-engine `<ENGINE>_PYTHON`) in `.env`.
 - **Optional 3D Previz & Parametric Assets:** Install Blender 4.2+ LTS and/or `forma-3d` (`npm install -g forma-3d`) to enable `./videogen previz` and `./videogen asset3d` (checked non-blockingly by `./videogen doctor`).
 - **Optional Axi Tooling (`quota-axi`):**
   ```bash
@@ -186,8 +186,14 @@ mkdir -p storyboards assets/voices renders audio output
 # Only copy the template below when you are ready to replace YOUR_VOICE_PRESET with your own preset/clone:
 # cp examples/voice_profiles.example.json assets/voice_profiles.json
 
-# Verify Node.js, FFmpeg, providers, and Zero-Leak guards
-./videogen doctor
+# Verify Node.js, FFmpeg, hardware, providers, and Zero-Leak guards (human or --json)
+./videogen doctor --json
+./videogen providers --json
+
+# Non-interactive scaffolding (.env created ONLY if absent + canonical v2 storyboard):
+./videogen init --slug starter_ep --lang en --visual offline --tts none --aspect 16:9 --json
+./videogen validate storyboards/starter_ep.json --json
+./videogen plan storyboards/starter_ep.json --stage-only --json
 
 # Optional offline "Hello World" smoke test (zero Chrome, zero API keys):
 mkdir -p renders/hello_world_offline
@@ -217,8 +223,11 @@ Or launch Chrome manually for the **render** context (`--remote-debugging-port=9
 
 | Command | Action | Description |
 | :--- | :--- | :--- |
-| `./videogen doctor` | **Health & Security Audit** | Checks Node.js, FFmpeg/FFprobe, OS paths, Render/Publish CDP bridges & fail-closed isolation preflight, Flow anti-ban pacing & circuit-breaker guardrails (`FLOW_JITTER_*`, `FLOW_CIRCUIT_BREAKER_THRESHOLD`), Providers (`google-flow` / `gateway` / `gemini`), `quota-axi` preflight, optional Blender/Forma 3D capabilities, pre-commit hook, and runs the Zero-Leak audit. |
-| `./videogen providers` | **Provider Registry** | Lists all registered AI providers (`google-flow`, `gateway`, `gemini`), capabilities (`image`, `video`, `video_ingredients`, `character_sheet`, `llm`), default models, and live readiness (never prints API keys). |
+| `./videogen doctor [--json]` | **Health & Security Audit** | Checks Node.js, FFmpeg/FFprobe, hardware (GPU/VRAM or CPU), Python/uv, `.env`, headless providers (`gemini` / `gateway`) & offline smoke test, optional Render/Publish CDP bridges & fail-closed isolation preflight, Flow guardrails, optional Blender/Forma 3D capabilities, pre-commit hook, and Zero-Leak audit. Pass `--json` for single-document machine-readable JSON output. |
+| `./videogen providers [--json]` | **6-Domain Capability Registry** | Lists all 6 capability domains (`video`, `image`, `llm`, `tts`, `previz_3d`, `publish`) presenting headless APIs (`gemini`, `gateway`) and offline smoke test ahead of optional CDP adapters (`google-flow`, `elevenlabs`, studio uploaders), with `mode`, `hardware`, `languages`, `license`, `recommended`, `status`, `setup_hint`, `fix_command`, `fallback_suggestion`, and `next_step` (never prints API keys). |
+| `./videogen init [--slug=<id>] [--lang=en\|vi\|multi] [--visual=...] [--tts=...] [--aspect=...] [--platforms=...] [--channel-preset=<path>] [--out=<path>] [--force] [--json]` | **Project Scaffolding** | Non-interactively creates `.env` from `.env.example` ONLY if absent (never overwrites existing secrets) and writes one canonical v2 starter storyboard (`bgm_volume: 0`, local staging default, zero duplicated shot fields) optionally merged with a channel preset (`examples/channel_preset.example.json` or private `assets/channels/*.json`). |
+| `./videogen validate <sb> [--allow-placeholders] [--json]` | **Preflight Linter** | Zero-side-effect schema v2 & small-model linter checking types, unresolved `${...}` placeholders, missing local assets (`bgm_path`, `ref_audio`, ingredients), WPS density overflow, missing `CLEAN FOOTAGE ONLY` / `AUDIO: SFX ONLY` video prompt guardrails, and unconfigured `YOUTUBE_CHANNELS_JSON` channel aliases — returning RFC 6901 JSON Pointers, `fix_hint`, and `next_step`. |
+| `./videogen plan <sb> [--provider=...] [--model=...] [--image-model=...] [--platform=...] [--stage-only] [--json]` | **Execution Planner** | Zero-side-effect preflight: runs `validate`, resolves the 5-level override chain (`CLI > Shot > Storyboard > .env > Default`), checks required env vars and optional Python TTS packages read-only, and outputs exact 1-line `fix_command` (`pip install -r requirements/<engine>.txt`), CPU `fallback_suggestion`, and `next_step`. |
 | `./videogen bridge [status]` | **Bridge Health** | Reports Render/Publish CDP bridges & isolation status (`status`), or auto-spawns the Render Chrome bridge (and WSL2 TCP proxy if applicable). |
 | `./videogen explainer <transcript.txt \| "text"> [--scenes=scenes.json] [--out=storyboard.json]` | **Clause Storyboard Builder** | Segments a transcript into timed visual clauses, assigns visual strategies (`LITERAL`, `METAPHOR`, `TITLE_CARD`, `SPLIT_SCREEN`, `POSE_CHURN`), optionally loads JSON-only scene overrides (`--scenes`), and builds a static-cut storyboard JSON. |
 | `./videogen character <sb> [--force] [--provider=<name>] [--image-model=<id>]` | **Character Assets** | Automates character creation on Google Flow's `/character` route from `storyboard.characters` (default `Nano Banana 3`; backward-compatible with `Nano Banana Pro`). Skips exact-name matches unless `--force` is set. |
@@ -316,6 +325,7 @@ Every production is declared in a private JSON storyboard inside `storyboards/` 
 ## 🎬 Generic Prompt & Script Playbooks
 
 Included under `skills/` (100% channel-agnostic):
+- [`skills/agent-onboarding.md`](skills/agent-onboarding.md): Compact agent onboarding playbook — JSON discovery (`doctor --json`, `providers --json`), 1-turn hardware- and language-aware stack interview, 6-Step Golden Loop, and Common Errors -> Exact Fix table.
 - [`skills/omni-video-prompts.md`](skills/omni-video-prompts.md): Google Flow Timeline Prompting, Zero Physical Descriptors rule for `@Character` chips, Safety Filter vocabulary, and Pure SFX / Clean Footage guardrails.
 - [`skills/faceless-script-writer.md`](skills/faceless-script-writer.md): Retention-engineered script templates across educational explainers, documentaries, and mystery/crime formats.
 
@@ -327,9 +337,12 @@ Included under `skills/` (100% channel-agnostic):
 VideoGen/
 ├── videogen                  # Unified Central Executable CLI
 ├── engine/                   # Modular Core Backend (Zero Hardcoded Channel Data)
-│   ├── config.js             # Cross-platform paths, quoted .env parsing, channel routing & sanitization
+│   ├── config.js             # Cross-platform paths, quoted .env parsing, TTS Python resolution, channel routing & sanitization
+│   ├── capabilities.js       # Hardware/Python/3D probes & 6-domain provider catalog builder
+│   ├── init.js               # Non-interactive project & canonical v2 storyboard scaffolding
+│   ├── plan.js               # Zero-side-effect execution planner & dependency preflight
 │   ├── lifecycle.js          # Subprocess/CDP signal lifecycle, atomic storyboard lockfiles, bounded timeouts, atomic I/O & streaming SHA-256/MD5
-│   ├── storyboard_validator.js # Zero-dependency runtime validator matching schema_v2.json
+│   ├── storyboard_validator.js # Zero-dependency runtime validator & JSON-Pointer linter matching schema_v2.json
 │   ├── cdp.js                # WebSocket & HTTP Chrome DevTools client, render/publish isolation preflight & screenshot helpers
 │   ├── bridge.js             # Render/publish Chrome CDP & WSL2 proxy health verification
 │   ├── cdp_proxy.js          # Loopback/WSL-restricted TCP forwarder (9223 -> 9222)
@@ -359,8 +372,11 @@ VideoGen/
 │   ├── facebook.js           # Facebook Reels upload wrapper
 │   ├── facebook_uploader.js  # CDP script for Meta Business Suite (Facebook Reels)
 │   └── tiktok_uploader.js    # CDP script for TikTok Studio upload & scheduling
+├── requirements.txt          # Opt-in Python TTS dependency index (zero unconditional installs)
+├── requirements/             # Per-engine opt-in Python TTS requirements (vieneu, f5-tts, chatterbox, omnivoice, qwen3-tts, kokoro)
 ├── tests/                    # Automated Unit & Synthetic FFmpeg Integration Tests (`npm test`)
 ├── examples/                 # Public Placeholder-Only Templates (Tracked in Git)
+│   ├── channel_preset.example.json     # Generic multi-platform channel preset template
 │   ├── pronunciation_dict.example.json # Generic phonetic pronunciation map
 │   ├── voice_profiles.example.json     # Generic voice profile placeholder schema
 │   └── storyboards/
@@ -371,7 +387,8 @@ VideoGen/
 │       ├── template_3d_previz_16x9.json # Neutral 16:9 Forma + Blender 3D Previz -> Flow reference template
 │       ├── template_3d_lookdev_16x9.json # Neutral 16:9 Cycles GPU/OIDN Lookdev, PBR, camera tracks & loudnorm template
 │       └── podcast_short_template.json # Placeholder clip spec for ./videogen podcast-short
-├── skills/                   # Universal Prompt & Scriptwriting Guides
+├── skills/                   # Universal Agent Onboarding, Prompt & Scriptwriting Guides
+│   ├── agent-onboarding.md
 │   ├── omni-video-prompts.md
 │   └── faceless-script-writer.md
 ├── storyboards/              # [Gitignored] User's private storyboards & scripts
@@ -416,6 +433,7 @@ npm test
 - `tests/test_archive_and_hotfixes.js` — Episode-scoped archival & safe default cleanup vs `--clean-all`, PowerShell bridge host/IP validation & quoting, MD5 deduplication on `--force` / cache-invalidated re-renders, and ElevenLabs history text normalization.
 - `tests/test_subtitles_and_reliability.js` — Subtitle window clamping & ASS/SRT parity, configurable `bgm_start_sec` & ASS path escaping, episode-scoped `verifyRenderedShots`, atomic `publication_manifest.json` locking & case-insensitive quota/429 detection, fail-closed upload schedules, YouTube thumbnail staging, bounded CDP connect/retention, lazy `config.js` detection, `winPathCache` invalidation, Python TTS timeouts/device logging, and Shorts/HyperFrames escaping.
 - `tests/test_gemini_provider.js` — Offline loopback HTTP mock E2E suite for headless `engine/providers/gemini.js`: Interactions + resumable Files API (`gemini-omni-1.2-flash` T2V/first-frame/first+last-frame/R2V/prompt-based extension/edit, `strip_audio` FFmpeg pre-process, `PROCESSING -> ACTIVE` polling & `DELETE` cleanup, natural-language media binding without deprecated tags, regional empty-output fail-closed `GEMINI_REGIONAL_OR_EMPTY_OUTPUT`), `gemini-nano-banana-3` `v1`/`v1beta` opt-in & `max_output_tokens` omission, `gemini-helium`/`gemini-4-neon`/`gemini-4-carbon` text & vision, `429`/`503` retry/backoff, `x-goog-api-key` header-only & redaction, SSRF guards, and zero Chrome CDP calls.
+- `tests/test_agent_onboarding_and_preflight.js` — Agent-native onboarding & zero-side-effect preflight suite covering `doctor --json` (Zero-Leak masking, hardware/checks/next_step), `providers --json` (all 6 domains, headless-first ordering), `init` (CLI flags, `--channel-preset`, `.env` non-overwrite, path-traversal/overwrite guards, canonical v2 validation), `validate --json` (JSON Pointer errors/warnings for placeholders, missing local assets, WPS overflow, missing video prompt guardrails, unconfigured channel aliases), `plan --json` (5-level overrides, read-only Python/env checks, `requirements/<engine>.txt` fix commands & CPU fallbacks), and `config.resolveTtsPython` precedence.
 
 ---
 

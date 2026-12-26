@@ -1,0 +1,13 @@
+# VideoGenEngine — Opt-In Local TTS: F5-TTS (Zero-Shot Voice Cloning, English/Chinese)
+# License: MIT
+# Hardware: CUDA GPU recommended (CPU supported at slower synthesis speed)
+#
+# Install into an isolated virtualenv:
+#   python -m venv .venv-f5 && .venv-f5/bin/pip install -r requirements/f5-tts.txt
+# Then set F5_PYTHON (or VIDEOGEN_TTS_PYTHON) and F5_REF_AUDIO / F5_REF_TEXT in .env.
+
+f5-tts>=0.1.0
+torch>=2.0.0
+torchaudio>=2.0.0
+soundfile>=0.12.1
+numpy>=1.24.0

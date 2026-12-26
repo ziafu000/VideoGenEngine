@@ -511,15 +511,29 @@ function shouldSyncDownloads(options = {}) {
 const DEST_ORIGINAL = process.env.DEST_ORIGINAL || null;
 const DEST_FINAL = process.env.DEST_FINAL || null;
 // Dynamic channel lookup from gitignored environment variables (zero hardcoded channel IDs)
-let customChannels = {};
-if (process.env.YOUTUBE_CHANNELS_JSON) {
-  try {
-    let raw = process.env.YOUTUBE_CHANNELS_JSON.trim();
-    if (raw.startsWith("'") && raw.endsWith("'")) raw = raw.slice(1, -1).trim();
-    if (raw.startsWith('"') && raw.endsWith('"')) raw = raw.slice(1, -1).trim();
-    customChannels = JSON.parse(raw);
-  } catch {}
+function getConfiguredYoutubeChannels(env = process.env) {
+  const map = {};
+  const rawJson = env && env.YOUTUBE_CHANNELS_JSON;
+  if (rawJson && typeof rawJson === 'string') {
+    try {
+      let raw = rawJson.trim();
+      if (raw.startsWith("'") && raw.endsWith("'")) raw = raw.slice(1, -1).trim();
+      if (raw.startsWith('"') && raw.endsWith('"')) raw = raw.slice(1, -1).trim();
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        for (const [k, v] of Object.entries(parsed)) {
+          if (typeof v === 'string' && v.trim()) {
+            const norm = String(k).toLowerCase().replace(/[\s-]+/g, '_');
+            map[norm] = v.trim();
+          }
+        }
+      }
+    } catch {}
+  }
+  return map;
 }
+
+const customChannels = getConfiguredYoutubeChannels(process.env);
 
 const YOUTUBE_STUDIO_URL = process.env.YOUTUBE_STUDIO_URL || 'https://studio.youtube.com';
 
@@ -545,7 +559,51 @@ const VIENEU_DEFAULT_VENV = process.platform === 'win32'
   ? path.join(os.homedir(), 'ai', 'vieneu', '.venv', 'Scripts', 'python.exe')
   : path.join(os.homedir(), 'ai/vieneu/.venv/bin/python');
 const DEFAULT_PYTHON_CMD = process.platform === 'win32' ? 'python' : 'python3';
-const VIENEU_PYTHON = process.env.VIENEU_PYTHON || (fs.existsSync(VIENEU_DEFAULT_VENV) ? VIENEU_DEFAULT_VENV : DEFAULT_PYTHON_CMD);
+
+const TTS_PYTHON_ENV_KEYS = Object.freeze({
+  'vieneu': 'VIENEU_PYTHON',
+  'f5-tts': 'F5_PYTHON',
+  'f5': 'F5_PYTHON',
+  'f5tts': 'F5_PYTHON',
+  'chatterbox': 'CHATTERBOX_PYTHON',
+  'omnivoice': 'OMNIVOICE_PYTHON',
+  'qwen3-tts': 'QWEN3_TTS_PYTHON',
+  'kokoro': 'KOKORO_PYTHON'
+});
+
+/**
+ * Resolve the Python executable for a local TTS engine.
+ * Priority: <ENGINE>_PYTHON > VIDEOGEN_TTS_PYTHON > legacy VIENEU_PYTHON (for f5-tts) > default venv > system python.
+ * @param {string} [providerId='vieneu']
+ * @param {{ env?: NodeJS.ProcessEnv, existsFn?: (p: string) => boolean, platform?: string }} [options]
+ * @returns {string}
+ */
+function resolveTtsPython(providerId = 'vieneu', options = {}) {
+  const env = (options && options.env) || process.env;
+  const existsFn = (options && typeof options.existsFn === 'function') ? options.existsFn : (p) => fs.existsSync(p);
+  const platform = (options && options.platform) || process.platform;
+  const fallbackCmd = platform === 'win32' ? 'python' : 'python3';
+  const norm = String(providerId || 'vieneu').trim().toLowerCase();
+  const specificKey = TTS_PYTHON_ENV_KEYS[norm] || null;
+
+  if (specificKey && trimOrNull(env[specificKey])) {
+    return trimOrNull(env[specificKey]);
+  }
+  if (trimOrNull(env.VIDEOGEN_TTS_PYTHON)) {
+    return trimOrNull(env.VIDEOGEN_TTS_PYTHON);
+  }
+  // Backward compatibility: legacy installs configured VIENEU_PYTHON for both vieneu and f5-tts
+  if ((norm === 'f5-tts' || norm === 'f5' || norm === 'f5tts') && trimOrNull(env.VIENEU_PYTHON)) {
+    return trimOrNull(env.VIENEU_PYTHON);
+  }
+  if ((norm === 'vieneu' || norm === 'f5-tts' || norm === 'f5' || norm === 'f5tts') && existsFn(VIENEU_DEFAULT_VENV)) {
+    return VIENEU_DEFAULT_VENV;
+  }
+  return fallbackCmd;
+}
+
+const VIDEOGEN_TTS_PYTHON = trimOrNull(process.env.VIDEOGEN_TTS_PYTHON);
+const VIENEU_PYTHON = resolveTtsPython('vieneu');
 
 // Cache toWinPath results to reduce expensive wslpath subprocess invocations (PERF-04)
 const winPathCache = new Map();
@@ -949,13 +1007,17 @@ const configExports = {
   DEST_ORIGINAL,
   DEST_FINAL,
   YOUTUBE_STUDIO_URL,
+  getConfiguredYoutubeChannels,
   resolveChannelUrl,
   FACEBOOK_ASSET_ID,
   FACEBOOK_BUSINESS_ID,
   FACEBOOK_REELS_URL,
   TIKTOK_LOCALE,
   TTS_PROVIDER,
+  VIDEOGEN_TTS_PYTHON,
   VIENEU_PYTHON,
+  resolveTtsPython,
+  TTS_PYTHON_ENV_KEYS,
   getPowerShellCmd,
   getWinHost,
   getWslGuestIp,

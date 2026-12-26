@@ -133,5 +133,5 @@ VISUAL: (one line per scene change: what's on screen, style/mood note, ~5–10s 
 
 ## Limitations
 
-- This skill writes scripts only; it does not generate video, voiceover, or thumbnails (hand off to the generation pipeline afterward).
+- This skill writes scripts only; it does not generate video, voiceover, or thumbnails (hand off to the generation pipeline afterward via `skills/agent-onboarding.md`: `./videogen init` → edit storyboard → `./videogen validate --json` → `./videogen plan --json` → `./videogen run --stage-only`).
 - True crime: stick to documented public cases; no speculation presented as fact, no graphic gratuitous detail beyond what the story requires, respectful handling of victims (real names only when publicly documented).

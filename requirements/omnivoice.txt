@@ -1,0 +1,13 @@
+# VideoGenEngine — Opt-In Local TTS: OmniVoice (600+ Languages Multilingual Neural TTS)
+# License: Apache-2.0
+# Hardware: CUDA GPU >= 6 GB VRAM recommended
+#
+# Install into an isolated virtualenv:
+#   python -m venv .venv-omnivoice && .venv-omnivoice/bin/pip install -r requirements/omnivoice.txt
+# Then set OMNIVOICE_PYTHON (or VIDEOGEN_TTS_PYTHON) in .env.
+
+omnivoice>=0.1.0
+torch>=2.0.0
+torchaudio>=2.0.0
+soundfile>=0.12.1
+numpy>=1.24.0

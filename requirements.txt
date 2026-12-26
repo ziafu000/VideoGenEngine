@@ -1,15 +1,31 @@
-# VideoGen Engine - Optional Python Dependencies (Local Neural TTS)
-# Required only when using local Python TTS engines (f5-tts or vieneu).
-# Core CLI orchestration, HTTP gateway rendering, and FFmpeg assembly require zero Python packages.
-
-# For F5-TTS (Local Zero-Shot Voice Cloning for English narration)
-f5-tts>=0.1.0
-torch>=2.0.0
-torchaudio>=2.0.0
-soundfile>=0.12.1
-numpy>=1.24.0
-
-# Optional: For local 48 kHz Vietnamese voiceover via VieNeu-TTS v3 Turbo
-# Install from upstream into your Python virtualenv and set VIENEU_PYTHON in .env:
-#   pip install git+https://github.com/pnnbao97/VieNeu-TTS.git
-#   (or follow https://github.com/pnnbao97/VieNeu-TTS for CUDA wheel installation)
+# ==============================================================================
+# VideoGenEngine — Optional Python Dependencies (Opt-In Index Only)
+# ==============================================================================
+# Core CLI orchestration, official headless API providers (gemini, gateway),
+# FFmpeg assembly, subtitles, and local staging require ZERO Python packages.
+#
+# Never auto-install multi-GB PyTorch/TTS weights without explicit user consent.
+# Install ONLY the per-engine requirements file for the local TTS backend you choose:
+#
+#   Vietnamese (48 kHz neural TTS — VieNeu-TTS v3 Turbo):
+#     pip install -r requirements/vieneu.txt
+#
+#   English zero-shot voice cloning (F5-TTS):
+#     pip install -r requirements/f5-tts.txt
+#
+#   English & multilingual neural TTS (Chatterbox — opt-in / upcoming adapter):
+#     pip install -r requirements/chatterbox.txt
+#
+#   Multilingual 600+ languages (OmniVoice — opt-in / upcoming adapter):
+#     pip install -r requirements/omnivoice.txt
+#
+#   Multilingual expressive & voice design (Qwen3-TTS — opt-in / upcoming adapter):
+#     pip install -r requirements/qwen3-tts.txt
+#
+#   Lightweight fast CPU/GPU TTS (Kokoro-82M — opt-in / upcoming adapter):
+#     pip install -r requirements/kokoro.txt
+#
+# Point VideoGenEngine at your Python virtual environment via .env:
+#   VIDEOGEN_TTS_PYTHON=/path/to/your/venv/bin/python
+#   (or per-engine overrides: VIENEU_PYTHON, F5_PYTHON, CHATTERBOX_PYTHON,
+#    OMNIVOICE_PYTHON, QWEN3_TTS_PYTHON, KOKORO_PYTHON)

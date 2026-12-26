@@ -1,0 +1,51 @@
+{
+  "_comment": "Generic reusable channel preset template for ./videogen init --channel-preset. Copy to gitignored assets/channels/<your_channel>.json and customize for your private channel workspace.",
+  "preset_name": "example_channel_preset",
+  "description": "Placeholder multi-platform vertical channel preset (9:16, headless API visual, local TTS, local staging default).",
+  "language": "en",
+  "geometry": {
+    "aspect_ratio": "9:16",
+    "resolution": "1080p",
+    "fps": 30
+  },
+  "timeline": {
+    "shots_count": 3,
+    "duration_per_shot_sec": 6
+  },
+  "visuals": {
+    "provider": "gemini",
+    "model": "gemini-omni-1.2-flash",
+    "image_model": "gemini-nano-banana-3",
+    "pacing": "motion_video",
+    "style": "clean_editorial"
+  },
+  "voice": {
+    "provider": "vieneu",
+    "profile": "default",
+    "language": "en",
+    "target_density_wps": 2.5
+  },
+  "subtitles": {
+    "enabled": true,
+    "hardsub": true,
+    "style": "bouncy_neon"
+  },
+  "audio_mix": {
+    "voice_volume": 1.0,
+    "sfx_volume": 0.25,
+    "bgm_volume": 0
+  },
+  "distribution": {
+    "mode": "stage_only",
+    "targets": ["youtube", "facebook", "tiktok"]
+  },
+  "youtube": {
+    "channel": "YOUR_CHANNEL_ALIAS",
+    "visibility": "private",
+    "tags": ["shorts", "example"]
+  },
+  "facebook": {
+    "draft": true
+  },
+  "tiktok": {}
+}

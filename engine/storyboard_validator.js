@@ -10,9 +10,16 @@
  * - Path traversal (`..`, path separators in identifiers, null bytes) rejection
  */
 
+const fs = require('fs');
+const path = require('path');
+const config = require('./config');
+
 const ALLOWED_ASPECT_RATIOS = Object.freeze(['16:9', '9:16', '1:1', '4:5']);
 const ALLOWED_RESOLUTIONS = Object.freeze(['360p', '720p', '1080p', '4k']);
-const ALLOWED_TTS_PROVIDERS = Object.freeze(['vieneu', 'f5-tts', 'f5', 'f5tts', 'kokoro', 'elevenlabs']);
+const ALLOWED_TTS_PROVIDERS = Object.freeze([
+  'vieneu', 'f5-tts', 'f5', 'f5tts', 'kokoro', 'chatterbox', 'omnivoice', 'qwen3-tts', 'elevenlabs'
+]);
+const PLANNED_TTS_PROVIDERS = Object.freeze(['chatterbox', 'omnivoice', 'qwen3-tts']);
 const ALLOWED_VISIBILITIES = Object.freeze(['public', 'unlisted', 'private', 'scheduled']);
 const ALLOWED_RENDER_MODES = Object.freeze(['video', 'image']);
 const ALLOWED_PACING = Object.freeze(['motion_video', 'static_cuts', 'hard_cuts']);
@@ -596,12 +603,465 @@ function assertValidStoryboard(sb, context = 'storyboard', options = {}) {
   return sb;
 }
 
+/**
+ * Convert legacy JSONPath-like string (e.g. "$.shots[0].voice.text") to RFC 6901 JSON Pointer ("/shots/0/voice/text").
+ * @param {string} legacyPath
+ * @returns {string}
+ */
+function toJsonPointer(legacyPath) {
+  const raw = String(legacyPath || '$').trim();
+  if (!raw || raw === '$') return '';
+  let rest = raw.startsWith('$') ? raw.slice(1) : raw;
+  const tokens = [];
+  const tokenRe = /\.([^.[\]]+)|\[(\d+)\]/g;
+  let m;
+  while ((m = tokenRe.exec(rest)) !== null) {
+    const seg = m[1] !== undefined ? m[1] : m[2];
+    tokens.push(seg.replace(/~/g, '~0').replace(/\//g, '~1'));
+  }
+  return tokens.length > 0 ? '/' + tokens.join('/') : '';
+}
+
+function parseLegacyFinding(rawMessage, severity) {
+  const str = String(rawMessage || '');
+  const colonIdx = str.indexOf(': ');
+  const legacyPath = colonIdx > 0 && str.startsWith('$') ? str.slice(0, colonIdx) : '$';
+  const message = colonIdx > 0 && str.startsWith('$') ? str.slice(colonIdx + 2) : str;
+  const pointer = toJsonPointer(legacyPath);
+
+  let code = severity === 'error' ? 'SCHEMA_ERROR' : 'SCHEMA_WARNING';
+  let fixHint = `Fix the value at ${pointer || '/'} to match examples/storyboards/schema_v2.json.`;
+
+  if (/unresolved template placeholder/i.test(message)) {
+    code = 'UNRESOLVED_PLACEHOLDER';
+    fixHint = `Replace the \${...} template placeholder at ${pointer || '/'} with a concrete value (or pass --allow-placeholders only when checking templates).`;
+  } else if (/unsafe path traversal|forbidden null byte/i.test(message)) {
+    code = 'UNSAFE_PATH';
+    fixHint = `Use a safe relative path or alphanumeric/underscore/hyphen identifier without "..", "/", "\\\\", or null bytes at ${pointer || '/'}.`;
+  } else if (/unsupported TTS provider/i.test(message)) {
+    code = 'UNSUPPORTED_TTS_PROVIDER';
+    fixHint = `Set ${pointer || '/voice/provider'} to one of: ${ALLOWED_TTS_PROVIDERS.join(', ')}.`;
+  } else if (/duplicate shot id/i.test(message)) {
+    code = 'DUPLICATE_SHOT_ID';
+    fixHint = `Assign a unique "id" to each item in /shots (e.g. shot_01, shot_02).`;
+  } else if (/contains no shots/i.test(message)) {
+    code = 'EMPTY_SHOTS';
+    fixHint = 'Add at least one shot entry to /shots before rendering.';
+  }
+
+  return {
+    code,
+    severity,
+    path: pointer || '/',
+    message,
+    fix_hint: fixHint
+  };
+}
+
+function resolveSafeLocalAsset(rawPath, baseDir, sbDir) {
+  if (typeof rawPath !== 'string') return { ok: true, skipped: true };
+  const trimmed = rawPath.trim();
+  if (!trimmed || PLACEHOLDER_REGEX.test(trimmed)) return { ok: true, skipped: true };
+  if (/^https?:\/\//i.test(trimmed)) return { ok: true, skipped: true };
+  if (PATH_TRAVERSAL_SEGMENT_REGEX.test(trimmed) || trimmed.includes('\0')) {
+    return { ok: false, unsafe: true, resolved: null };
+  }
+  const candidates = [];
+  if (path.isAbsolute(trimmed)) {
+    candidates.push(path.resolve(trimmed));
+  } else {
+    candidates.push(path.resolve(baseDir, trimmed));
+    if (sbDir && path.resolve(sbDir) !== path.resolve(baseDir)) {
+      candidates.push(path.resolve(sbDir, trimmed));
+    }
+  }
+  for (const cand of candidates) {
+    if (fs.existsSync(cand)) {
+      return { ok: true, resolved: cand };
+    }
+  }
+  return { ok: false, unsafe: false, resolved: candidates[0] || trimmed };
+}
+
+function isShotImageModality(shot, sb) {
+  if (shot && shot.modality) return String(shot.modality).trim().toLowerCase() === 'image';
+  if (shot && shot.type && String(shot.type).trim().toLowerCase() === 'image') return true;
+  const visuals = (sb && sb.visuals) || {};
+  const isImageEngine = (v) => {
+    const s = String(v || '').trim().toLowerCase();
+    return s === 'image_mode' || s === 'nano_banana_pro' || s === 'image';
+  };
+  if (
+    (sb && sb.render_mode === 'image') ||
+    (sb && sb.format === 'minimalist_explainer') ||
+    isImageEngine(sb && sb.engine) ||
+    isImageEngine(sb && sb.visual_engine) ||
+    visuals.mode === 'image' ||
+    visuals.render_mode === 'image' ||
+    isImageEngine(visuals.engine)
+  ) {
+    return true;
+  }
+  if (shot && !shot.flow_prompt && !shot.prompt && shot.image_prompt) return true;
+  return false;
+}
+
+function extractShotNarration(shot) {
+  if (!shot || typeof shot !== 'object') return { text: '', pointerSuffix: '/voice/text' };
+  if (shot.voice && typeof shot.voice === 'object' && typeof shot.voice.text === 'string' && shot.voice.text.trim()) {
+    return { text: shot.voice.text.trim(), pointerSuffix: '/voice/text' };
+  }
+  if (typeof shot.dialogue === 'string' && shot.dialogue.trim()) {
+    return { text: shot.dialogue.trim(), pointerSuffix: '/dialogue' };
+  }
+  if (shot.audio && typeof shot.audio === 'object' && typeof shot.audio.voiceover === 'string' && shot.audio.voiceover.trim()) {
+    return { text: shot.audio.voiceover.trim(), pointerSuffix: '/audio/voiceover' };
+  }
+  if (typeof shot.text === 'string' && shot.text.trim()) {
+    return { text: shot.text.trim(), pointerSuffix: '/text' };
+  }
+  return { text: '', pointerSuffix: '/voice/text' };
+}
+
+function countWords(text) {
+  const cleaned = String(text || '')
+    .replace(/\{\\[^}]+\}/g, ' ')
+    .replace(/\\N/g, ' ')
+    .replace(/\[[^\]]+\]/g, ' ')
+    .trim();
+  if (!cleaned) return 0;
+  return cleaned.split(/\s+/).filter(Boolean).length;
+}
+
+/**
+ * Small-model-friendly zero-side-effect linter & validator for v2 storyboards.
+ * Combines schema/runtime validation with local asset checks, WPS pacing overflow,
+ * video prompt guardrail checks, channel alias verification, and opt-in TTS hints.
+ *
+ * @param {object} sb
+ * @param {object} [options]
+ * @param {boolean} [options.allowPlaceholders=false]
+ * @param {string} [options.storyboardPath]
+ * @param {string} [options.projectDir]
+ * @param {NodeJS.ProcessEnv} [options.env]
+ * @param {boolean} [options.checkAssets=true]
+ * @returns {{ ok: boolean, valid: boolean, code: string, storyboard: string|null, errors: object[], warnings: object[], summary: object, next_step: string }}
+ */
+function lintStoryboard(sb, options = {}) {
+  const allowPlaceholders = Boolean(options && options.allowPlaceholders);
+  const projectDir = (options && options.projectDir) || config.PROJECT_DIR;
+  const storyboardPath = (options && options.storyboardPath) || null;
+  const sbDir = storyboardPath ? path.dirname(path.resolve(storyboardPath)) : projectDir;
+  const env = (options && options.env) || process.env;
+  const checkAssets = options && options.checkAssets !== undefined ? Boolean(options.checkAssets) : true;
+
+  const base = validateStoryboard(sb, { allowPlaceholders });
+  const errors = base.errors.map(e => parseLegacyFinding(e, 'error'));
+  const warnings = base.warnings.map(w => parseLegacyFinding(w, 'warning'));
+
+  if (!isPlainObject(sb)) {
+    return {
+      ok: false,
+      valid: false,
+      code: 'VALIDATION_FAILED',
+      storyboard: storyboardPath,
+      errors,
+      warnings,
+      summary: { error_count: errors.length, warning_count: warnings.length, shots_count: 0 },
+      next_step: 'Provide a valid JSON object matching examples/storyboards/schema_v2.json.'
+    };
+  }
+
+  const pushFinding = (list, item) => list.push(item);
+
+  // 1. Local asset existence checks
+  if (checkAssets) {
+    const checkAssetRef = (val, jsonPointer, legacyPath, { required = true, fixHint } = {}) => {
+      if (typeof val !== 'string' || !val.trim()) return;
+      if (PLACEHOLDER_REGEX.test(val)) return;
+      const res = resolveSafeLocalAsset(val, projectDir, sbDir);
+      if (res.skipped || res.ok) return;
+      if (res.unsafe) return; // already flagged by validateStoryboard
+      const targetList = required ? errors : warnings;
+      pushFinding(targetList, {
+        code: 'MISSING_ASSET_FILE',
+        severity: required ? 'error' : 'warning',
+        path: jsonPointer,
+        message: `File not found: "${val}"`,
+        fix_hint: fixHint || `Place "${val}" on disk or remove ${jsonPointer}.`
+      });
+    };
+
+    const bgmVol = (sb.audio_mix && typeof sb.audio_mix.bgm_volume === 'number')
+      ? sb.audio_mix.bgm_volume
+      : (typeof sb.bgm_volume === 'number' ? sb.bgm_volume : null);
+    const bgmRequired = bgmVol === null ? true : bgmVol > 0;
+
+    if (sb.audio_mix && typeof sb.audio_mix.bgm_path === 'string' && sb.audio_mix.bgm_path.trim()) {
+      checkAssetRef(sb.audio_mix.bgm_path, '/audio_mix/bgm_path', '$.audio_mix.bgm_path', {
+        required: bgmRequired,
+        fixHint: `Place the audio file at "${sb.audio_mix.bgm_path}", or set /audio_mix/bgm_volume to 0 and remove /audio_mix/bgm_path.`
+      });
+    }
+    if (typeof sb.bgm_path === 'string' && sb.bgm_path.trim()) {
+      checkAssetRef(sb.bgm_path, '/bgm_path', '$.bgm_path', {
+        required: bgmRequired,
+        fixHint: `Place the audio file at "${sb.bgm_path}", or set bgm_volume to 0 and remove /bgm_path.`
+      });
+    }
+    if (typeof sb.bgm === 'string' && sb.bgm.trim()) {
+      checkAssetRef(sb.bgm, '/bgm', '$.bgm', {
+        required: bgmRequired,
+        fixHint: `Place the audio file at "${sb.bgm}", or set bgm_volume to 0 and remove /bgm.`
+      });
+    }
+    if (sb.voice && typeof sb.voice.ref_audio === 'string' && sb.voice.ref_audio.trim()) {
+      checkAssetRef(sb.voice.ref_audio, '/voice/ref_audio', '$.voice.ref_audio', {
+        required: true,
+        fixHint: `Place a 5-15s WAV voice sample at "${sb.voice.ref_audio}" or update /voice/ref_audio (or set F5_REF_AUDIO in .env).`
+      });
+    }
+    if (sb.title_card && isPlainObject(sb.title_card)) {
+      checkAssetRef(sb.title_card.logo_path, '/title_card/logo_path', '$.title_card.logo_path', { required: true });
+      checkAssetRef(sb.title_card.logoPath, '/title_card/logoPath', '$.title_card.logoPath', { required: true });
+      checkAssetRef(sb.title_card.font_path, '/title_card/font_path', '$.title_card.font_path', { required: true });
+      checkAssetRef(sb.title_card.subtitle_font_path, '/title_card/subtitle_font_path', '$.title_card.subtitle_font_path', { required: true });
+    }
+    if (sb.closing_card && isPlainObject(sb.closing_card)) {
+      checkAssetRef(sb.closing_card.font_path, '/closing_card/font_path', '$.closing_card.font_path', { required: true });
+    }
+    if (sb.previz && isPlainObject(sb.previz) && Array.isArray(sb.previz.assets)) {
+      sb.previz.assets.forEach((asset, idx) => {
+        if (!isPlainObject(asset)) return;
+        checkAssetRef(asset.path, `/previz/assets/${idx}/path`, `$.previz.assets[${idx}].path`, { required: true });
+        checkAssetRef(asset.forma_file, `/previz/assets/${idx}/forma_file`, `$.previz.assets[${idx}].forma_file`, { required: true });
+      });
+    }
+  }
+
+  // 2. TTS provider checks (planned opt-in providers)
+  const isSilent = sb.tts === false ||
+    (sb.project && sb.project.tts === false) ||
+    String(sb.mode || (sb.project && sb.project.mode) || '').toLowerCase() === 'cinema_silent';
+  const rawTtsProvider = (sb.voice && sb.voice.provider) || sb.tts_provider || null;
+  if (!isSilent && typeof rawTtsProvider === 'string' && rawTtsProvider.trim() && !PLACEHOLDER_REGEX.test(rawTtsProvider)) {
+    const normTts = rawTtsProvider.trim().toLowerCase();
+    if (PLANNED_TTS_PROVIDERS.includes(normTts)) {
+      const ptr = (sb.voice && sb.voice.provider) ? '/voice/provider' : '/tts_provider';
+      const legacy = (sb.voice && sb.voice.provider) ? '$.voice.provider' : '$.tts_provider';
+      pushFinding(warnings, {
+        code: 'PLANNED_TTS_PROVIDER',
+        severity: 'warning',
+        path: ptr,
+        message: `TTS "${normTts}" is an upcoming opt-in adapter (requirements/${normTts}.txt).`,
+        fix_hint: `Use "vieneu", "f5-tts", or "tts": false now.`
+      });
+    }
+  }
+
+  // 3. Per-shot linter checks (local assets, WPS pacing density, video prompt guardrails)
+  const shots = Array.isArray(sb.shots) ? sb.shots : [];
+  const defaultShotDur = Number(
+    (sb.timeline && sb.timeline.duration_per_shot_sec) ||
+    sb.clip_duration ||
+    (sb.project && sb.project.duration_per_clip) ||
+    10
+  ) || 10;
+  const targetWpsRaw = sb.voice && typeof sb.voice.target_density_wps === 'number'
+    ? sb.voice.target_density_wps
+    : null;
+  const wpsLimit = targetWpsRaw ? Number((targetWpsRaw * 1.15).toFixed(2)) : 3.2;
+  const effectiveVisualProvider = String(
+    (sb.visuals && sb.visuals.provider) || sb.provider || (sb.project && sb.project.provider) || ''
+  ).trim().toLowerCase();
+
+  for (let i = 0; i < shots.length; i++) {
+    const shot = shots[i];
+    if (!isPlainObject(shot)) continue;
+
+    // 3a. Shot local asset checks
+    if (checkAssets) {
+      const singleFileFields = [
+        'first_frame', 'last_frame', 'extend_from', 'source_video', 'video', 'image'
+      ];
+      for (const field of singleFileFields) {
+        if (typeof shot[field] === 'string' && shot[field].trim() && !PLACEHOLDER_REGEX.test(shot[field])) {
+          const res = resolveSafeLocalAsset(shot[field], projectDir, sbDir);
+          if (!res.skipped && !res.ok && !res.unsafe) {
+            pushFinding(errors, {
+              code: 'MISSING_ASSET_FILE',
+              severity: 'error',
+              path: `/shots/${i}/${field}`,
+              message: `File not found: "${shot[field]}"`,
+              fix_hint: `Place "${shot[field]}" on disk or remove /shots/${i}/${field}.`
+            });
+          }
+        }
+      }
+      if (
+        typeof shot.reference_video === 'string' &&
+        shot.reference_video.trim() &&
+        shot.reference_video.trim().toLowerCase() !== 'auto' &&
+        !PLACEHOLDER_REGEX.test(shot.reference_video)
+      ) {
+        const res = resolveSafeLocalAsset(shot.reference_video, projectDir, sbDir);
+        if (!res.skipped && !res.ok && !res.unsafe) {
+          pushFinding(errors, {
+            code: 'MISSING_ASSET_FILE',
+            severity: 'error',
+            path: `/shots/${i}/reference_video`,
+            message: `File not found: "${shot.reference_video}"`,
+            fix_hint: `Use "auto" with --with-previz, or place "${shot.reference_video}" on disk.`
+          });
+        }
+      }
+      if (Array.isArray(shot.ingredients)) {
+        shot.ingredients.forEach((ing, j) => {
+          if (!isPlainObject(ing) || typeof ing.path !== 'string' || !ing.path.trim()) return;
+          if (PLACEHOLDER_REGEX.test(ing.path)) return;
+          const res = resolveSafeLocalAsset(ing.path, projectDir, sbDir);
+          if (!res.skipped && !res.ok && !res.unsafe) {
+            pushFinding(errors, {
+              code: 'MISSING_ASSET_FILE',
+              severity: 'error',
+              path: `/shots/${i}/ingredients/${j}/path`,
+              message: `File not found: "${ing.path}"`,
+              fix_hint: `Place "${ing.path}" on disk or reference a library asset by "name".`
+            });
+          }
+        });
+      }
+      if (shot.previz && isPlainObject(shot.previz) && Array.isArray(shot.previz.assets)) {
+        shot.previz.assets.forEach((asset, j) => {
+          if (!isPlainObject(asset)) return;
+          for (const f of ['path', 'forma_file']) {
+            if (typeof asset[f] === 'string' && asset[f].trim() && !PLACEHOLDER_REGEX.test(asset[f])) {
+              const res = resolveSafeLocalAsset(asset[f], projectDir, sbDir);
+              if (!res.skipped && !res.ok && !res.unsafe) {
+                pushFinding(errors, {
+                  code: 'MISSING_ASSET_FILE',
+                  severity: 'error',
+                  path: `/shots/${i}/previz/assets/${j}/${f}`,
+                  message: `File not found: "${asset[f]}"`,
+                  fix_hint: `Place "${asset[f]}" on disk or compile via ./videogen asset3d.`
+                });
+              }
+            }
+          }
+        });
+      }
+    }
+
+    // 3b. Narration WPS density overflow check
+    const shotDur = Number(shot.duration_sec || shot.duration_seconds || shot.duration || defaultShotDur);
+    if (!isSilent && Number.isFinite(shotDur) && shotDur > 0) {
+      const { text, pointerSuffix } = extractShotNarration(shot);
+      if (text && !PLACEHOLDER_REGEX.test(text) && !/^\[(?:SILENCE|NONE|SFX|MUSIC)\]$/i.test(text)) {
+        const words = countWords(text);
+        const wps = Number((words / shotDur).toFixed(2));
+        if (wps > wpsLimit) {
+          const maxWords = Math.max(1, Math.floor((targetWpsRaw || 2.8) * shotDur));
+          pushFinding(warnings, {
+            code: 'WPS_DENSITY_OVERFLOW',
+            severity: 'warning',
+            path: `/shots/${i}${pointerSuffix}`,
+            word_count: words,
+            duration_sec: shotDur,
+            computed_wps: wps,
+            target_wps: targetWpsRaw || 2.8,
+            message: `${wps} WPS (${words} words/${shotDur}s) exceeds ${wpsLimit} WPS.`,
+            fix_hint: `Trim /shots/${i}${pointerSuffix} to <= ${maxWords} words or raise /shots/${i}/duration_sec.`
+          });
+        }
+      }
+    }
+
+    // 3c. Video prompt guardrails (CLEAN FOOTAGE ONLY & AUDIO: SFX ONLY)
+    const isImage = isShotImageModality(shot, sb);
+    const shotProvider = String(shot.provider || effectiveVisualProvider || '').trim().toLowerCase();
+    const promptField = (typeof shot.prompt === 'string' && shot.prompt.trim())
+      ? { key: 'prompt', val: shot.prompt }
+      : ((typeof shot.flow_prompt === 'string' && shot.flow_prompt.trim())
+        ? { key: 'flow_prompt', val: shot.flow_prompt }
+        : null);
+
+    if (!isImage && shotProvider !== 'offline' && promptField && !PLACEHOLDER_REGEX.test(promptField.val)) {
+      const hasCleanFootage = /clean\s+footage\s+only/i.test(promptField.val);
+      const hasSfxOnly = /audio\s*:\s*sfx\s+only/i.test(promptField.val);
+      if (!hasCleanFootage || !hasSfxOnly) {
+        const missing = [];
+        if (!hasCleanFootage) missing.push('CLEAN FOOTAGE ONLY');
+        if (!hasSfxOnly) missing.push('AUDIO: SFX ONLY');
+        pushFinding(warnings, {
+          code: 'MISSING_PROMPT_GUARDRAIL',
+          severity: 'warning',
+          path: `/shots/${i}/${promptField.key}`,
+          missing_guardrails: missing,
+          message: `Missing video guardrail(s): ${missing.join(', ')}.`,
+          fix_hint: `Append "CLEAN FOOTAGE ONLY. STRICTLY NO ON-SCREEN TEXT. AUDIO: SFX ONLY." to /shots/${i}/${promptField.key}.`
+        });
+      }
+    }
+  }
+
+  // 4. Unconfigured publish channel alias check
+  const rawChannel = (sb.youtube && (sb.youtube.channel || sb.youtube.channel_id)) || sb.channel || null;
+  if (typeof rawChannel === 'string' && rawChannel.trim() && !PLACEHOLDER_REGEX.test(rawChannel)) {
+    const ch = rawChannel.trim();
+    const isUrl = /^https?:\/\//i.test(ch);
+    const isRawChannelId = /^UC[a-zA-Z0-9_-]{22}$/i.test(ch);
+    if (!isUrl && !isRawChannelId) {
+      const configuredChannels = config.getConfiguredYoutubeChannels(env);
+      const normKey = ch.toLowerCase().replace(/[\s-]+/g, '_');
+      if (!configuredChannels[normKey]) {
+        const ptr = (sb.youtube && sb.youtube.channel)
+          ? '/youtube/channel'
+          : ((sb.youtube && sb.youtube.channel_id) ? '/youtube/channel_id' : '/channel');
+        const legacy = ptr === '/channel' ? '$.channel' : `$.youtube.${ptr.split('/')[2]}`;
+        pushFinding(warnings, {
+          code: 'UNCONFIGURED_CHANNEL_ALIAS',
+          severity: 'warning',
+          path: ptr,
+          channel_alias: ch,
+          message: `Channel alias "${ch}" not mapped in YOUTUBE_CHANNELS_JSON.`,
+          fix_hint: `Map "${normKey}" in .env YOUTUBE_CHANNELS_JSON or use --stage-only.`
+        });
+      }
+    }
+  }
+
+  const ok = errors.length === 0;
+  const relLabel = storyboardPath ? path.relative(projectDir, path.resolve(storyboardPath)).replace(/\\/g, '/') : '<storyboard.json>';
+  const displaySb = relLabel && !relLabel.startsWith('..') ? relLabel : (storyboardPath || '<storyboard.json>');
+
+  return {
+    ok,
+    valid: ok,
+    code: ok ? 'VALIDATION_OK' : 'VALIDATION_FAILED',
+    storyboard: displaySb,
+    errors,
+    warnings,
+    summary: {
+      error_count: errors.length,
+      warning_count: warnings.length,
+      shots_count: shots.length
+    },
+    next_step: ok
+      ? `./videogen plan ${displaySb} --json`
+      : `Fix the ${errors.length} error(s) listed above, then re-run: ./videogen validate ${displaySb} --json`
+  };
+}
+
 module.exports = {
   validateStoryboard,
   assertValidStoryboard,
+  lintStoryboard,
+  toJsonPointer,
+  countWords,
   ALLOWED_ASPECT_RATIOS,
   ALLOWED_RESOLUTIONS,
   ALLOWED_TTS_PROVIDERS,
+  PLANNED_TTS_PROVIDERS,
   ALLOWED_VISIBILITIES,
   PLACEHOLDER_REGEX
 };
