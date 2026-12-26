@@ -217,6 +217,20 @@ function writeNpmShim(binDir, bodyScript) {
   return shimPath;
 }
 
+function buildEnvWithPrependedPath(binDir, extraEnv = {}) {
+  const env = {};
+  let existingPath = '';
+  for (const [k, v] of Object.entries(process.env)) {
+    if (k.toLowerCase() === 'path') {
+      if (!existingPath && typeof v === 'string') existingPath = v;
+      continue;
+    }
+    env[k] = v;
+  }
+  env.PATH = existingPath ? `${binDir}${path.delimiter}${existingPath}` : binDir;
+  return { ...env, ...extraEnv };
+}
+
 function runShellCommand(command, env) {
   if (process.platform === 'win32') {
     return spawnSync(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', command], {
@@ -267,10 +281,7 @@ function run() {
       `const fs = require('fs');\nfs.writeFileSync(${JSON.stringify(npmMarkerFile)}, process.argv.slice(2).join(' '), 'utf8');\nprocess.exit(0);`
     );
 
-    const prepubEnv = {
-      ...process.env,
-      PATH: `${prepubBinDir}${path.delimiter}${process.env.PATH || ''}`
-    };
+    const prepubEnv = buildEnvWithPrependedPath(prepubBinDir);
     const prepubOk = runShellCommand(pkg.scripts.prepublishOnly, prepubEnv);
     assert.strictEqual(
       prepubOk.status,
@@ -288,12 +299,18 @@ function run() {
       `'use strict';\nconst doctor = require(${JSON.stringify(doctorAbsPath)});\ndoctor.runSecurityChecks = async () => ({ ok: false, issues: ['Simulated Zero-Leak violation'] });\n`,
       'utf8'
     );
-    const failNodeOpts = [process.env.NODE_OPTIONS, `--require=${failHookPath}`].filter(Boolean).join(' ');
-    const prepubFail = runShellCommand(pkg.scripts.prepublishOnly, {
-      ...prepubEnv,
-      NODE_OPTIONS: failNodeOpts
-    });
+    const normalizedHookPath = failHookPath.replace(/\\/g, '/');
+    const failNodeOpts = [process.env.NODE_OPTIONS, `--require="${normalizedHookPath}"`].filter(Boolean).join(' ');
+    const prepubFail = runShellCommand(
+      pkg.scripts.prepublishOnly,
+      buildEnvWithPrependedPath(prepubBinDir, { NODE_OPTIONS: failNodeOpts })
+    );
     assert.notStrictEqual(prepubFail.status, 0, 'prepublishOnly must fail closed when Zero-Leak preflight reports leaks');
+    assert.ok(
+      String(prepubFail.stderr || '').includes('[prepublishOnly] Zero-Leak preflight failed') &&
+      String(prepubFail.stderr || '').includes('Simulated Zero-Leak violation'),
+      `prepublishOnly must report Zero-Leak preflight failure in stderr (got: ${prepubFail.stderr})`
+    );
     assert.ok(!fs.existsSync(npmMarkerFile), 'prepublishOnly must not invoke npm test when Zero-Leak preflight fails');
     console.log('  [PASS] package.json metadata, bin, files allowlist, and behavioral prepublishOnly verified.\n');
 
@@ -429,11 +446,6 @@ if (args.includes('--json')) {
 }
 process.exit(0);`
       );
-      const packShimBaseEnv = {
-        ...process.env,
-        PATH: `${packShimBin}${path.delimiter}${process.env.PATH || ''}`
-      };
-
       const allowedPayload = [
         'package.json',
         'videogen',
@@ -442,10 +454,10 @@ process.exit(0);`
         'engine/providers/index.js',
         'examples/storyboards/hello_world_offline.json'
       ];
-      const allowedRes = runShellCommand(steps[packIdx].run, {
-        ...packShimBaseEnv,
-        TEST_PACK_FILES_JSON: JSON.stringify(allowedPayload)
-      });
+      const allowedRes = runShellCommand(
+        steps[packIdx].run,
+        buildEnvWithPrependedPath(packShimBin, { TEST_PACK_FILES_JSON: JSON.stringify(allowedPayload) })
+      );
       assert.strictEqual(allowedRes.status, 0, `Tarball allowlist must allow public files including .env.example (stderr=${allowedRes.stderr})`);
 
       const forbiddenCases = [
@@ -472,11 +484,15 @@ process.exit(0);`
         '.githooks/pre-commit'
       ];
       for (const badFile of forbiddenCases) {
-        const res = runShellCommand(steps[packIdx].run, {
-          ...packShimBaseEnv,
-          TEST_PACK_FILES_JSON: JSON.stringify(['package.json', badFile])
-        });
+        const res = runShellCommand(
+          steps[packIdx].run,
+          buildEnvWithPrependedPath(packShimBin, { TEST_PACK_FILES_JSON: JSON.stringify(['package.json', badFile]) })
+        );
         assert.notStrictEqual(res.status, 0, `Tarball allowlist must reject forbidden file "${badFile}"`);
+        assert.ok(
+          String(res.stderr || '').includes('Forbidden files in npm tarball:') && String(res.stderr || '').includes(badFile),
+          `Tarball allowlist must report "${badFile}" in stderr (got: ${res.stderr})`
+        );
       }
 
       // Exercise the parsed npm >= 11.5.1 check step against 11.5.1 (pass) and 11.5.0 (fail closed when upgrade stays 11.5.0)
@@ -497,16 +513,22 @@ if (args[0] === 'install') {
 }
 process.exit(1);`
       );
-      const npmVerEnv = {
-        ...process.env,
-        PATH: `${npmVerShimBin}${path.delimiter}${process.env.PATH || ''}`
-      };
-      const okVerRes = runShellCommand(steps[npmVerIdx].run, { ...npmVerEnv, TEST_NPM_VERSION: '11.5.1' });
+      const okVerRes = runShellCommand(
+        steps[npmVerIdx].run,
+        buildEnvWithPrependedPath(npmVerShimBin, { TEST_NPM_VERSION: '11.5.1' })
+      );
       assert.strictEqual(okVerRes.status, 0, 'npm version step must accept npm 11.5.1');
       assert.ok(!fs.existsSync(upgradeLogFile), 'npm 11.5.1 must not trigger global npm upgrade');
 
-      const oldVerRes = runShellCommand(steps[npmVerIdx].run, { ...npmVerEnv, TEST_NPM_VERSION: '11.5.0' });
+      const oldVerRes = runShellCommand(
+        steps[npmVerIdx].run,
+        buildEnvWithPrependedPath(npmVerShimBin, { TEST_NPM_VERSION: '11.5.0' })
+      );
       assert.notStrictEqual(oldVerRes.status, 0, 'npm version step must fail closed if npm remains < 11.5.1');
+      assert.ok(
+        String(oldVerRes.stderr || '').includes('npm >= 11.5.1 is required for OIDC Trusted Publishing'),
+        `npm version step must report version requirement failure (got: ${oldVerRes.stderr})`
+      );
       assert.ok(fs.existsSync(upgradeLogFile), 'npm 11.5.0 must attempt npm install -g npm@latest');
     }
     console.log('  [PASS] .github/workflows/publish-npm.yml parsed model & executable steps verified.\n');
