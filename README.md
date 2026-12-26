@@ -224,14 +224,9 @@ mkdir -p storyboards assets/voices renders audio output
 ./videogen init --slug starter_ep --lang en --visual offline --tts none --aspect 16:9 --json
 ./videogen validate storyboards/starter_ep.json --json
 ./videogen plan storyboards/starter_ep.json --stage-only --json
-
-# Optional offline "Hello World" smoke test (zero Chrome, zero API keys):
-mkdir -p renders/hello_world_offline
-ffmpeg -y -f lavfi -i color=c=#1E3A5F:s=1280x720:d=1 -frames:v 1 renders/hello_world_offline/shot_01.png
-ffmpeg -y -f lavfi -i color=c=#8C4A1C:s=1280x720:d=1 -frames:v 1 renders/hello_world_offline/shot_02.png
-./videogen assemble examples/storyboards/hello_world_offline.json
-# -> Produces output/hello_world_offline_Master.mp4
 ```
+
+For the optional offline "Hello World" smoke test (`examples/storyboards/hello_world_offline.json` + FFmpeg QC), see [10-Second Zero-API-Key Quickstart](#-10-second-zero-api-key-quickstart) above.
 
 ### 3. Launch Chrome Remote Debugging Bridge (Optional — Browser Adapters Only)
 ```bash
