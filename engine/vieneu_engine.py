@@ -1,4 +1,5 @@
 import argparse
+import inspect
 import json
 import os
 import shutil
@@ -11,8 +12,75 @@ CACHE_DIR = os.environ.get("VIENEU_CACHE_DIR", str(Path.home() / "ai" / "vieneu"
 os.environ["HF_HOME"] = CACHE_DIR
 os.environ["TORCH_HOME"] = os.path.join(CACHE_DIR, "torch")
 
-import numpy as np
-import torch
+try:
+    import numpy as np
+except ImportError:
+    np = None
+
+try:
+    import torch
+except ImportError:
+    torch = None
+
+ALLOWED_BACKENDS = ("auto", "cuda", "onnx")
+
+
+def emit_structured_error(
+    code: str,
+    message: str,
+    *,
+    missing_package: str = None,
+    install_cmd: str = None,
+    env_var: str = "VIENEU_PYTHON",
+    fallback_suggestion: str = 'Pass --backend onnx (or --backend auto) for CPU ONNX synthesis, or set "tts": false',
+):
+    payload = {
+        "ok": False,
+        "code": code,
+        "provider": "vieneu",
+        "missing_package": missing_package,
+        "install_cmd": install_cmd,
+        "env_var": env_var,
+        "fallback_suggestion": fallback_suggestion,
+        "message": message,
+    }
+    print(f"VIDEOGEN_TTS_ERROR_JSON:{json.dumps(payload)}", file=sys.stderr)
+    print(f"ERROR: {message}", file=sys.stderr)
+
+
+def has_cuda() -> bool:
+    return bool(torch is not None and getattr(torch, "cuda", None) and torch.cuda.is_available())
+
+
+def resolve_backend(requested_backend: str = "auto"):
+    """Resolve requested --backend (auto|cuda|onnx) into (effective_backend, device, vieneu_backend)."""
+    req = (requested_backend or "auto").strip().lower()
+    if req not in ALLOWED_BACKENDS:
+        emit_structured_error(
+            "TTS_INVALID_ARGUMENT",
+            f"Unsupported VieNeu --backend '{requested_backend}'. Expected one of: {', '.join(ALLOWED_BACKENDS)}.",
+        )
+        sys.exit(1)
+
+    cuda_ok = has_cuda()
+    if req == "cuda":
+        if not cuda_ok:
+            emit_structured_error(
+                "TTS_BACKEND_UNAVAILABLE",
+                "VieNeu CUDA backend was explicitly requested (--backend cuda), but no CUDA GPU / PyTorch CUDA runtime is available.",
+                fallback_suggestion="Pass --backend onnx (or --backend auto) for 48 kHz CPU ONNX synthesis.",
+            )
+            sys.exit(1)
+        return ("cuda", "cuda", "pytorch")
+
+    if req == "onnx":
+        return ("onnx", "cpu", "onnx")
+
+    # auto: prefer CUDA PyTorch when GPU is available, otherwise torch-free ONNX on CPU
+    if cuda_ok:
+        return ("cuda", "cuda", "pytorch")
+    return ("onnx", "cpu", "onnx")
+
 
 def build_regional_clone_voice(engine, ref_audio_path: str, region: str = None, gender: str = "female"):
     """Enroll reference audio and optionally project speaker embedding + hybrid acoustic prompt into target regional dialect subspace."""
@@ -59,6 +127,7 @@ def build_regional_clone_voice(engine, ref_audio_path: str, region: str = None, 
 
     return {"speaker_emb": emb_raw.tolist(), "codes": codes_raw.tolist() if codes_raw is not None else None}
 
+
 def _is_ffmpeg_elf() -> bool:
     ff = shutil.which("ffmpeg")
     if not ff:
@@ -68,6 +137,7 @@ def _is_ffmpeg_elf() -> bool:
             return f.read(4) == b"\x7fELF"
     except Exception:
         return False
+
 
 def _parse_positive_int_env(name: str, default: int) -> int:
     raw = os.environ.get(name, "").strip()
@@ -79,17 +149,18 @@ def _parse_positive_int_env(name: str, default: int) -> int:
     except ValueError:
         return default
 
+
 _FFMPEG_ELF = _is_ffmpeg_elf()
 SUBPROCESS_FFMPEG_TIMEOUT_SEC = _parse_positive_int_env("VIDEOGEN_FFMPEG_TIMEOUT_SEC", 300)
 SUBPROCESS_WSLPATH_TIMEOUT_SEC = 10
+
 
 def to_win_path(p: Path) -> str:
     """Convert WSL / Linux Path to Windows path ONLY if ffmpeg is a Windows binary (.exe), or return direct path on native OS/Linux."""
     resolved = str(p.resolve())
     if _FFMPEG_ELF or sys.platform == "win32" or sys.platform == "darwin" or not shutil.which("wslpath"):
         return os.path.normpath(resolved)
-    
-    # Check if ffmpeg in PATH is actually a Windows executable
+
     ffmpeg_bin = shutil.which("ffmpeg")
     is_win_ffmpeg = False
     if ffmpeg_bin:
@@ -114,12 +185,104 @@ def to_win_path(p: Path) -> str:
     except Exception:
         return resolved
 
-def get_engine():
-    from vieneu import Vieneu
-    device = "cuda" if torch.cuda.is_available() else "cpu"
-    return Vieneu(mode="v3turbo", device=device)
+
+def _materialize_flat_onnx_dir(src_dir: Path, repo: str, subfolder: str = None) -> Path:
+    """Materialize HF symlinked ONNX/external-data files into a flat dir using hardlinks (0 extra disk)
+    so ONNX Runtime >= 1.21 does not reject cross-blob symlink targets as escaping model directory."""
+    if not src_dir.is_dir():
+        return src_dir
+    entries = list(src_dir.iterdir())
+    has_onnx_symlink = any(p.is_symlink() and p.suffix.lower() in (".onnx", ".data") for p in entries)
+    if not has_onnx_symlink:
+        return src_dir
+
+    safe_key = f"{repo}_{subfolder or 'root'}".replace("/", "__").replace("\\", "__").replace(":", "_")
+    flat_dir = Path(CACHE_DIR) / "onnx_flat" / safe_key
+    flat_dir.mkdir(parents=True, exist_ok=True)
+    for entry in entries:
+        if not (entry.is_file() or entry.is_symlink()):
+            continue
+        real_src = entry.resolve()
+        if not real_src.is_file():
+            continue
+        dst = flat_dir / entry.name
+        try:
+            if dst.exists() and not dst.is_symlink():
+                if os.path.samefile(real_src, dst) or dst.stat().st_size == real_src.stat().st_size:
+                    continue
+                dst.unlink()
+            elif dst.is_symlink():
+                dst.unlink()
+            try:
+                os.link(str(real_src), str(dst))
+            except OSError:
+                shutil.copy2(str(real_src), str(dst))
+        except OSError:
+            return src_dir
+    return flat_dir
+
+
+def _ensure_onnx_symlink_compat():
+    """Patch VieNeu OnnxV3LiteEngine._fetch once so symlinked HF caches work with ONNX Runtime >= 1.21."""
+    try:
+        from vieneu._v3_turbo_engine import onnx_runtime_lite as ort_lite
+        cls = getattr(ort_lite, "OnnxV3LiteEngine", None)
+        if cls is None or getattr(cls, "_vg_flat_fetch_patched", False):
+            return
+        orig_fetch = cls._fetch
+
+        @staticmethod
+        def _flat_fetch(repo, files, subfolder):
+            fetched_dir = orig_fetch(repo, files, subfolder)
+            return _materialize_flat_onnx_dir(Path(fetched_dir), repo, subfolder)
+
+        cls._fetch = _flat_fetch
+        cls._vg_flat_fetch_patched = True
+    except Exception:
+        pass
+
+
+def get_engine(backend: str = "auto"):
+    effective_backend, device, vieneu_backend = resolve_backend(backend)
+    try:
+        from vieneu import Vieneu
+    except ModuleNotFoundError as exc:
+        missing_pkg = getattr(exc, "name", None) or "vieneu"
+        emit_structured_error(
+            "TTS_MISSING_DEP",
+            f"Missing required Python package '{missing_pkg}' for VieNeu-TTS v3 Turbo.",
+            missing_package=missing_pkg,
+            install_cmd="pip install -r requirements/vieneu.txt",
+            fallback_suggestion='Set "tts": false (silent-cinema) or switch voice.provider.',
+        )
+        sys.exit(2)
+
+    if effective_backend == "onnx":
+        _ensure_onnx_symlink_compat()
+
+    print(f"[VieNeu-TTS] Loading v3turbo (backend={effective_backend}, device={device})")
+    try:
+        return Vieneu(mode="v3turbo", device=device, backend=vieneu_backend)
+    except TypeError:
+        # Backward compatibility for older vieneu builds or lightweight unit-test stubs without a backend kwarg
+        return Vieneu(mode="v3turbo", device=device)
+    except ModuleNotFoundError as exc:
+        missing_pkg = getattr(exc, "name", None) or ("onnxruntime" if effective_backend == "onnx" else "torch")
+        emit_structured_error(
+            "TTS_MISSING_DEP",
+            f"VieNeu-TTS ({effective_backend} backend) requires missing Python package '{missing_pkg}'.",
+            missing_package=missing_pkg,
+            install_cmd="pip install -r requirements/vieneu.txt",
+            fallback_suggestion="Install onnxruntime for CPU ONNX synthesis or switch --backend.",
+        )
+        sys.exit(2)
+
 
 def main():
+    default_env_backend = os.environ.get("VIENEU_BACKEND", "").strip().lower()
+    if default_env_backend not in ALLOWED_BACKENDS:
+        default_env_backend = "auto"
+
     parser = argparse.ArgumentParser(description="VieNeu-TTS CLI runner for VideoGen")
     parser.add_argument("--text", default=None, help="Text to synthesize")
     parser.add_argument("--output", default=None, help="Output audio file path (.wav or .mp3)")
@@ -131,7 +294,13 @@ def main():
     parser.add_argument("--gender", default=None, help="Speaker gender for dialect subspace projection (female/male)")
     parser.add_argument("--temperature", type=float, default=None, help="Sampling temperature (default 0.4 for crisp diction)")
     parser.add_argument("--apply-watermark", action="store_true", default=None, help="Apply watermark (default True)")
-    
+    parser.add_argument(
+        "--backend",
+        choices=list(ALLOWED_BACKENDS),
+        default=None,
+        help="Execution backend: auto (CUDA if available else CPU ONNX), cuda (GPU PyTorch), or onnx (torch-free CPU ONNX)",
+    )
+
     args = parser.parse_args()
 
     items = []
@@ -169,6 +338,7 @@ def main():
     apply_watermark = args.apply_watermark
     region = args.region
     gender = args.gender
+    backend = args.backend
 
     if profile_name in profiles:
         resolved = profiles[profile_name]
@@ -185,6 +355,8 @@ def main():
             temperature = float(resolved["temperature"])
         if apply_watermark is None and "apply_watermark" in resolved:
             apply_watermark = bool(resolved["apply_watermark"])
+        if backend is None and isinstance(resolved.get("backend"), str) and resolved["backend"].strip().lower() in ALLOWED_BACKENDS:
+            backend = resolved["backend"].strip().lower()
     elif "default" in profiles and not args.profile:
         resolved = profiles["default"]
         if resolved.get("mode") == "preset":
@@ -193,18 +365,34 @@ def main():
             temperature = float(resolved["temperature"])
         if apply_watermark is None and "apply_watermark" in resolved:
             apply_watermark = bool(resolved["apply_watermark"])
+        if backend is None and isinstance(resolved.get("backend"), str) and resolved["backend"].strip().lower() in ALLOWED_BACKENDS:
+            backend = resolved["backend"].strip().lower()
 
     if temperature is None:
         temperature = 0.4
     if apply_watermark is None:
         apply_watermark = True
+    if backend is None:
+        backend = default_env_backend
+
+    # Always validate backend upfront (fail-closed if --backend cuda without GPU)
+    resolve_backend(backend)
 
     if args.ref_audio and not os.path.exists(args.ref_audio):
         candidate_ref = project_dir / args.ref_audio
         if candidate_ref.exists():
             args.ref_audio = str(candidate_ref.resolve())
 
-    engine = get_engine()
+    # Preserve compatibility with unit tests that monkeypatch get_engine = lambda: FakeEngine()
+    try:
+        engine_params = inspect.signature(get_engine).parameters
+    except (ValueError, TypeError):
+        engine_params = {}
+    if len(engine_params) > 0:
+        engine = get_engine(backend=backend)
+    else:
+        engine = get_engine()
+
     cloned_voice_payload = None
     if args.ref_audio and os.path.exists(args.ref_audio) and region:
         cloned_voice_payload = build_regional_clone_voice(engine, args.ref_audio, region=region, gender=gender or "female")
@@ -265,6 +453,7 @@ def main():
 
         duration = len(audio) / 48000.0
         print(f"OK [{idx+1}/{len(items)}]: generated {duration:.2f}s audio at {out_path}")
+
 
 if __name__ == "__main__":
     main()

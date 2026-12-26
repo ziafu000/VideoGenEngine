@@ -16,6 +16,7 @@ const config = require('./config');
 const providers = require('./providers');
 const { lintStoryboard, extractShotNarration, countWords } = require('./storyboard_validator');
 const capabilities = require('./capabilities');
+const ttsProviders = require('./tts_providers');
 
 const ALLOWED_PLAN_PLATFORMS = Object.freeze(['youtube', 'facebook', 'tiktok', 'both', 'all', 'stage_only']);
 
@@ -233,16 +234,37 @@ async function planStoryboard(input, options = {}) {
     ? Array.from(usedVisualProviders).every(p => p === 'offline')
     : providersMod.isOfflineVisualStoryboard(sb, cliOpts, env);
 
-  // Step 3: Resolve TTS engine
+  // Step 3: Resolve TTS engine via modular TTS Provider Registry (supports explicit, legacy default, and "auto")
   const defaultTtsProvider = hasExplicitEnv
     ? (env.TTS_PROVIDER || 'vieneu')
     : (env.TTS_PROVIDER || config.TTS_PROVIDER || 'vieneu');
   const rawTts = isSilent
     ? 'none'
     : String((sb.voice && sb.voice.provider) || sb.tts_provider || defaultTtsProvider).trim().toLowerCase();
-  const ttsSpec = capabilities.getTtsEngineSpec(rawTts);
-  const effectiveTtsId = ttsSpec ? ttsSpec.id : rawTts;
-  if (effectiveTtsId === 'elevenlabs') {
+  let ttsResolution = null;
+  let ttsSpec = null;
+  let effectiveTtsId = rawTts;
+
+  if (isSilent) {
+    effectiveTtsId = 'none';
+    ttsSpec = ttsProviders.getTtsEngineSpec('none');
+  } else if (rawTts === 'auto') {
+    ttsResolution = ttsProviders.resolveTtsProviderDetail(sb, env, {
+      hardware: options.hardware,
+      gpuAvailable: options.gpuAvailable,
+      skipGpuProbe: options.skipGpuProbe,
+      skipPythonProbe: options.skipPythonProbe,
+      checkPythonPkg: options.checkPythonPkg,
+      spawnSyncFn: options.spawnSyncFn,
+      renderCdpOnline: options.renderCdpOnline
+    });
+    effectiveTtsId = ttsResolution.provider;
+    ttsSpec = ttsProviders.getTtsEngineSpec(effectiveTtsId);
+  } else {
+    ttsSpec = ttsProviders.getTtsEngineSpec(rawTts);
+    effectiveTtsId = ttsSpec ? ttsSpec.id : rawTts;
+  }
+  if (ttsSpec && ttsSpec.requiresBridge) {
     requiresCdpRender = true;
   }
 
@@ -424,7 +446,7 @@ async function planStoryboard(input, options = {}) {
     }
   }
 
-  // TTS dependency check (read-only bounded probe)
+  // TTS dependency check (read-only bounded probe via single TTS registry metadata)
   if (!isSilent && totalWords > 0 && ttsSpec) {
     if (!ttsSpec.implemented) {
       pushReq({
@@ -433,13 +455,14 @@ async function planStoryboard(input, options = {}) {
         ok: false,
         status: 'planned',
         detail: `TTS provider "${ttsSpec.id}" does not have a native runtime adapter yet (upcoming opt-in: ${ttsSpec.requirements_file}).`,
-        fix_command: 'Switch voice.provider to "vieneu" or "f5-tts", or set "tts": false',
-        fallback_suggestion: 'Switch voice.provider to "vieneu" or "f5-tts", or set "tts": false for zero-install CPU execution.'
+        fix_command: ttsSpec.fix_command || 'Switch voice.provider to "chatterbox", "vieneu", or "f5-tts", or set "tts": false',
+        fallback_suggestion: 'Switch voice.provider to "chatterbox", "vieneu", or "f5-tts", or set "tts": false for zero-install CPU execution.'
       });
     } else if (ttsSpec.import_name) {
       const pyBin = config.resolveTtsPython(ttsSpec.id, { env });
       const imports = [ttsSpec.import_name, ...(ttsSpec.alt_import_names || [])];
       const installed = imports.some(mod => capabilities.checkPythonPackage(pyBin, mod, options));
+      const installCmd = ttsSpec.fix_command || `pip install -r ${ttsSpec.requirements_file}`;
       pushReq({
         id: `tts:${ttsSpec.id}`,
         domain: 'tts',
@@ -447,19 +470,24 @@ async function planStoryboard(input, options = {}) {
         status: installed ? 'ready' : 'missing_dep',
         detail: installed
           ? `Python package "${ttsSpec.import_name}" available via ${capabilities.maskPathValue(pyBin)}`
-          : `Python package "${ttsSpec.import_name}" not found in ${capabilities.maskPathValue(pyBin)}`,
-        fix_command: installed ? null : `pip install -r ${ttsSpec.requirements_file}`,
-        fallback_suggestion: 'For CPU-only machines or zero-install testing, set "tts": false (silent-cinema, zero Python deps) or use optional ElevenLabs CDP.'
+          : `Python package "${ttsSpec.missing_package || ttsSpec.import_name}" not found in ${capabilities.maskPathValue(pyBin)}`,
+        ...(installed ? {} : {
+          missing_package: ttsSpec.missing_package || ttsSpec.import_name,
+          install_cmd: installCmd,
+          env_var: ttsSpec.python_env_key || 'VIDEOGEN_TTS_PYTHON'
+        }),
+        fix_command: installed ? null : installCmd,
+        fallback_suggestion: ttsSpec.fallback_suggestion || 'For CPU-only machines or zero-install testing, set "tts": false (silent-cinema, zero Python deps) or use optional ElevenLabs CDP.'
       });
-    } else if (ttsSpec.id === 'elevenlabs') {
+    } else if (ttsSpec.requiresBridge) {
       pushReq({
-        id: 'tts:elevenlabs',
+        id: `tts:${ttsSpec.id}`,
         domain: 'tts',
         ok: true,
         status: 'optional_cdp',
-        detail: 'Uses optional Chrome CDP render bridge (elevenlabs.io tab)',
+        detail: `Uses optional Chrome CDP render bridge (${ttsSpec.setup_hint || ttsSpec.name})`,
         fix_command: null,
-        fallback_suggestion: 'Use local TTS ("vieneu" or "f5-tts") or "tts": false to avoid Chrome CDP.'
+        fallback_suggestion: 'Use local TTS ("chatterbox", "vieneu", or "f5-tts") or "tts": false to avoid Chrome CDP.'
       });
     }
   }
@@ -573,6 +601,7 @@ async function planStoryboard(input, options = {}) {
       narration_chars: totalChars,
       tts_enabled: !isSilent,
       tts_provider: effectiveTtsId,
+      ...(ttsResolution ? { tts_resolution: ttsResolution } : {}),
       visual_providers: Array.from(usedVisualProviders),
       previz_shots: previzCount,
       requires_cdp_render: requiresCdpRender,

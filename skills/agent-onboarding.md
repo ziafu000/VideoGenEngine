@@ -34,9 +34,9 @@ Ask **one** message proposing hardware- and language-aware `(Recommended)` defau
 | :--- | :--- | :--- | :--- |
 | **Visual** | Headless API key set or cloud API wanted | **`gemini`** *(headless API, zero Chrome)* | `gateway`, `offline`, optional `google-flow` CDP |
 | **Visual** | Zero API keys configured yet | **`offline`** *(smoke test)* or **`gemini`** after setting `GEMINI_API_KEY` | `gateway`, optional `google-flow` CDP |
-| **Voice/TTS** | Vietnamese (`vi`) | **`vieneu`** *(local 48 kHz; opt-in `requirements/vieneu.txt`)* | `none`, optional `elevenlabs` CDP |
-| **Voice/TTS** | English (`en`) + CUDA (`gpu_mid`/`gpu_high`) | **`f5-tts`** *(local clone; opt-in `requirements/f5-tts.txt`)* | `vieneu`, `none`, optional `elevenlabs` CDP |
-| **Voice/TTS** | `cpu_only` or zero-Python install | **`none`** *(silent-cinema, 0 Python deps)* | Local CPU `vieneu` (slower), optional `elevenlabs` CDP |
+| **Voice/TTS** | Vietnamese (`vi`) | **`vieneu`** *(local 48 kHz CUDA or torch-free CPU ONNX; opt-in `requirements/vieneu.txt`)* | `auto`, `none`, optional `elevenlabs` CDP |
+| **Voice/TTS** | English (`en`) + CUDA (`gpu_low`/`gpu_mid`/`gpu_high`) | **`chatterbox`** *(MIT Chatterbox-Turbo, ~1.5–2.2 GB VRAM, paralinguistic tags; opt-in `requirements/chatterbox.txt`)* | `f5-tts`, `auto`, `vieneu`, `none`, optional `elevenlabs` CDP |
+| **Voice/TTS** | `cpu_only` or zero-Python install | **`none`** *(silent-cinema, 0 Python deps)* or **`vieneu`** *(CPU ONNX via `--backend onnx`)* | `auto`, optional `elevenlabs` CDP |
 | **Publish** | Default for all users | **`--stage-only`** *(local bundle)* | Multi-platform CDP (`youtube`, `facebook`, `tiktok` via isolated `CDP_PUBLISH_*`) |
 
 **1-Turn Prompt:**
@@ -49,13 +49,13 @@ Ask **one** message proposing hardware- and language-aware `(Recommended)` defau
 ---
 
 ## Opt-In Python TTS Install Lookup (Only With User Consent)
-*Only `vieneu` and `f5-tts` have runnable local Python adapters today; upcoming rows are reserved dependency specs only — switch `voice.provider` to `vieneu`, `f5-tts`, or `tts: false` until implemented.*
+*Runnable local Python adapters today: `chatterbox`, `vieneu` (CUDA + CPU ONNX), and `f5-tts` (plus `provider: "auto"` routing). Upcoming PR-3 rows are reserved dependency specs only — switch `voice.provider` to `chatterbox`, `vieneu`, `f5-tts`, `auto`, or `tts: false` until implemented.*
 
 | Engine | Install Command | `.env` Python Override (falls back to `VIDEOGEN_TTS_PYTHON`) |
 | :--- | :--- | :--- |
-| `vieneu` | `pip install -r requirements/vieneu.txt` | `VIENEU_PYTHON` |
+| `chatterbox` | `pip install -r requirements/chatterbox.txt` | `CHATTERBOX_PYTHON` (+ optional `CHATTERBOX_REF_AUDIO`, `CHATTERBOX_DEVICE`) |
+| `vieneu` | `pip install -r requirements/vieneu.txt` | `VIENEU_PYTHON` (+ optional `VIENEU_BACKEND=auto\|cuda\|onnx`) |
 | `f5-tts` | `pip install -r requirements/f5-tts.txt` | `F5_PYTHON` (+ `F5_REF_AUDIO`, `F5_REF_TEXT`) |
-| `chatterbox` *(upcoming, not runnable yet)* | `requirements/chatterbox.txt` | `CHATTERBOX_PYTHON` |
 | `omnivoice` *(upcoming, not runnable yet)* | `requirements/omnivoice.txt` | `OMNIVOICE_PYTHON` |
 | `qwen3-tts` *(upcoming, not runnable yet)* | `requirements/qwen3-tts.txt` | `QWEN3_TTS_PYTHON` |
 | `kokoro` *(upcoming, not runnable yet)* | `requirements/kokoro.txt` | `KOKORO_PYTHON` |
@@ -97,6 +97,6 @@ ffmpeg -y -f lavfi -i color=c=#8C4A1C:s=1280x720:d=1 -frames:v 1 renders/hello_w
 | `MISSING_PROMPT_GUARDRAIL` | Append `CLEAN FOOTAGE ONLY. STRICTLY NO ON-SCREEN TEXT. AUDIO: SFX ONLY.` to `/shots/<i>/prompt`. |
 | `UNCONFIGURED_CHANNEL_ALIAS` | Map alias in `.env` `YOUTUBE_CHANNELS_JSON`, or pass `--stage-only`. |
 | `missing_env` (`GEMINI_API_KEY` / `VIDEOGEN_GATEWAY_URL`) | Set key/URL in `.env`, or pass `--provider offline` on `plan`/`run` (or `--visual offline` on `init`). |
-| `missing_dep` (Python TTS) | With user consent: `pip install -r requirements/<engine>.txt` + set `VIDEOGEN_TTS_PYTHON`; CPU fallback: `--tts none` on `init` or `"tts": false` in storyboard. |
+| `missing_dep` / `TTS_MISSING_DEP` | With user consent: run reported `install_cmd` (`pip install -r requirements/<engine>.txt`) + set `env_var` (`VIDEOGEN_TTS_PYTHON`); CPU fallback: `--tts none` (`"tts": false`) or `vieneu` with `backend: "onnx"`. |
 | `FILE_EXISTS` on `init` | Pick a new `--slug` or pass `--force`. |
 | `cdp_offline` / CDP isolation error | Prefer headless `gemini`/`gateway` + `--stage-only`; for CDP, separate `CDP_RENDER_*` and `CDP_PUBLISH_*` ports/profiles. |

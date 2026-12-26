@@ -1,27 +1,60 @@
 {
   "default": {
     "provider": "vieneu",
+    "backend": "auto",
     "mode": "preset",
     "voice": "Hải Đăng",
     "temperature": 0.4,
     "apply_watermark": true,
     "sample_rate": 48000,
-    "description": "Default documentary narration preset (Hải Đăng, 48 kHz)"
+    "description": "Default documentary narration preset (Hải Đăng, 48 kHz CUDA/ONNX)"
   },
   "documentary": {
     "provider": "vieneu",
+    "backend": "auto",
     "mode": "preset",
     "voice": "Hải Đăng",
     "temperature": 0.4,
     "apply_watermark": true,
     "sample_rate": 48000,
-    "description": "Deep cinematic documentary narrator preset"
+    "description": "Deep cinematic documentary narrator preset (48 kHz CUDA/ONNX)"
   },
   "custom_clone": {
     "provider": "vieneu",
+    "backend": "auto",
     "mode": "clone",
     "ref_audio": null,
+    "temperature": 0.4,
+    "apply_watermark": true,
     "sample_rate": 48000,
-    "description": "Generic zero-shot voice cloning template"
+    "description": "Generic VieNeu-TTS zero-shot voice cloning template"
+  },
+  "chatterbox_default": {
+    "provider": "chatterbox",
+    "model": "turbo",
+    "device": "auto",
+    "mode": "clone",
+    "ref_audio": null,
+    "temperature": 0.8,
+    "sample_rate": 24000,
+    "description": "Stock Chatterbox-Turbo English expressive fallback template"
+  },
+  "f5_default": {
+    "provider": "f5-tts",
+    "mode": "clone",
+    "ref_audio": null,
+    "ref_text": "The quick brown fox jumps over the lazy dog.",
+    "speed": 0.9,
+    "studio_eq": true,
+    "sample_rate": 24000,
+    "description": "Stock F5-TTS zero-shot cloning fallback template"
+  },
+  "elevenlabs_default": {
+    "provider": "elevenlabs",
+    "voice": "Brian",
+    "searchKey": "Brian",
+    "model": "eleven_v3",
+    "speed": 1.0,
+    "description": "Stock ElevenLabs optional CDP fallback template"
   }
 }

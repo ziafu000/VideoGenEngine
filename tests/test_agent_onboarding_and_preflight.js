@@ -362,8 +362,10 @@ function runCli(args, envOverrides = {}) {
       }
     }
 
-    // Planned TTS engines must never emit pip install fix_command; f5-tts must not recommend requirements/kokoro.txt
-    for (const plannedId of ['chatterbox', 'omnivoice', 'qwen3-tts', 'kokoro']) {
+    // Chatterbox is now implemented; planned PR-3 TTS engines must never emit pip install fix_command
+    const chatterboxEntry = provJson.domains.tts.find(t => t.id === 'chatterbox');
+    assert.strictEqual(chatterboxEntry.implemented, true, 'chatterbox must be marked implemented in PR-2');
+    for (const plannedId of ['omnivoice', 'qwen3-tts', 'kokoro']) {
       const entry = provJson.domains.tts.find(t => t.id === plannedId);
       assert.strictEqual(entry.implemented, false);
       assert.strictEqual(entry.status, 'planned');
@@ -614,8 +616,22 @@ function runCli(args, envOverrides = {}) {
     });
     assert.ok(!mappedLint.warnings.some(w => w.code === 'UNCONFIGURED_CHANNEL_ALIAS'), 'Channel alias warning should clear when mapped in YOUTUBE_CHANNELS_JSON');
 
-    // Upcoming TTS providers accepted by schema_v2 & emit PLANNED_TTS_PROVIDER warning in lintStoryboard
-    for (const pName of ['chatterbox', 'omnivoice', 'qwen3-tts', 'kokoro']) {
+    // Implemented chatterbox & auto TTS providers pass schema v2 with 0 PLANNED_TTS_PROVIDER warnings
+    for (const liveTts of ['chatterbox', 'auto']) {
+      const liveSb = {
+        version: '2.0',
+        project_name: 'tts_live_check',
+        voice: { provider: liveTts, language: 'en' },
+        shots: [{ id: 'shot_01', duration_sec: 5, prompt: 'Test. CLEAN FOOTAGE ONLY. AUDIO: SFX ONLY.' }]
+      };
+      const liveCheck = validator.validateStoryboard(liveSb);
+      assert.strictEqual(liveCheck.valid, true, `TTS provider "${liveTts}" must pass schema v2 validation: ${liveCheck.errors.join('; ')}`);
+      const liveLint = validator.lintStoryboard(liveSb, { projectDir: PROJECT_DIR, checkAssets: false });
+      assert.ok(!liveLint.warnings.some(w => w.code === 'PLANNED_TTS_PROVIDER'), `Live TTS provider "${liveTts}" must not emit PLANNED_TTS_PROVIDER warning`);
+    }
+
+    // Upcoming PR-3 TTS providers accepted by schema_v2 & emit PLANNED_TTS_PROVIDER warning in lintStoryboard
+    for (const pName of ['omnivoice', 'qwen3-tts', 'kokoro']) {
       const plannedSb = {
         version: '2.0',
         project_name: 'tts_check',
@@ -807,8 +823,8 @@ function runCli(args, envOverrides = {}) {
     assert.strictEqual(invalidGwPlan.readiness, 'needs_setup');
     assert.ok(invalidGwPlan.requirements.some(r => r.id === 'visual:gateway' && r.status === 'invalid_config' && r.ok === false));
 
-    // Planned TTS providers (chatterbox, kokoro) never emit broken pip install && run next_step
-    for (const plannedTts of ['chatterbox', 'kokoro']) {
+    // Planned PR-3 TTS providers (omnivoice, kokoro) never emit broken pip install && run next_step
+    for (const plannedTts of ['omnivoice', 'kokoro']) {
       const plannedTtsPlan = await planMod.planStoryboard({
         version: '2.0',
         project_name: `planned_${plannedTts}`,
@@ -915,7 +931,7 @@ function runCli(args, envOverrides = {}) {
 
     const cliOverrideRePlan = await planMod.planStoryboard({
       ...cdpBaseSb,
-      voice: { provider: 'chatterbox' },
+      voice: { provider: 'omnivoice' },
       tts: true,
       mode: undefined,
       shots: [{ id: 'shot_01', duration_sec: 5, prompt: 'Test. CLEAN FOOTAGE ONLY. AUDIO: SFX ONLY.', voice: { text: 'Hello.' } }]

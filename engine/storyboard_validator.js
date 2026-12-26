@@ -14,13 +14,16 @@ const fs = require('fs');
 const path = require('path');
 const config = require('./config');
 const catalog = require('./providers/catalog');
+const ttsProviders = require('./tts_providers');
 
 const ALLOWED_ASPECT_RATIOS = Object.freeze(['16:9', '9:16', '1:1', '4:5']);
 const ALLOWED_RESOLUTIONS = Object.freeze(['360p', '720p', '1080p', '4k']);
 const ALLOWED_TTS_PROVIDERS = Object.freeze([
-  'vieneu', 'f5-tts', 'f5', 'f5tts', 'kokoro', 'chatterbox', 'omnivoice', 'qwen3-tts', 'elevenlabs'
+  'auto', 'vieneu', 'f5-tts', 'f5', 'f5tts', 'kokoro', 'chatterbox', 'omnivoice', 'qwen3-tts', 'elevenlabs'
 ]);
-const PLANNED_TTS_PROVIDERS = Object.freeze(['chatterbox', 'omnivoice', 'qwen3-tts', 'kokoro']);
+const PLANNED_TTS_PROVIDERS = Object.freeze(ttsProviders.getPlannedTtsProviderIds());
+const ALLOWED_TTS_BACKENDS = Object.freeze(['auto', 'cuda', 'onnx']);
+const ALLOWED_TTS_DEVICES = Object.freeze(['auto', 'cuda', 'cpu']);
 const ALLOWED_VISIBILITIES = Object.freeze(['public', 'unlisted', 'private', 'scheduled']);
 const ALLOWED_DISTRIBUTION_MODES = Object.freeze(['stage_only', 'cdp_upload']);
 const ALLOWED_RENDER_MODES = Object.freeze(['video', 'image']);
@@ -323,8 +326,14 @@ function validateStoryboard(sb, options = {}) {
 
   if (isPlainObject(sb.voice)) {
     checkEnum(sb.voice.provider, ALLOWED_TTS_PROVIDERS, '$.voice.provider', true, 'unsupported TTS provider');
+    checkString(sb.voice.model, '$.voice.model');
+    checkEnum(sb.voice.backend, ALLOWED_TTS_BACKENDS, '$.voice.backend', true, 'unsupported TTS backend');
+    checkEnum(sb.voice.device, ALLOWED_TTS_DEVICES, '$.voice.device', true, 'unsupported TTS device');
     checkNumberRange(sb.voice.speed, '$.voice.speed', { min: 0, max: 4, exclusiveMin: true });
     checkNumberRange(sb.voice.temperature, '$.voice.temperature', { min: 0, max: 2 });
+    checkNumberRange(sb.voice.exaggeration, '$.voice.exaggeration', { min: 0, max: 2 });
+    checkNumberRange(sb.voice.cfg_weight, '$.voice.cfg_weight', { min: 0, max: 2 });
+    checkNumberRange(sb.voice.seed, '$.voice.seed', { integer: true });
     checkNumberRange(sb.voice.target_density_wps, '$.voice.target_density_wps', { min: 0, exclusiveMin: true });
     checkBoolean(sb.voice.watermark, '$.voice.watermark');
     checkBoolean(sb.voice.apply_watermark, '$.voice.apply_watermark');
@@ -334,9 +343,16 @@ function validateStoryboard(sb, options = {}) {
       if (!isPlainObject(sb.voice.settings)) {
         pushErr('$.voice.settings', 'must be an object');
       } else {
+        checkString(sb.voice.settings.model, '$.voice.settings.model');
+        checkEnum(sb.voice.settings.backend, ALLOWED_TTS_BACKENDS, '$.voice.settings.backend', true, 'unsupported TTS backend');
+        checkEnum(sb.voice.settings.device, ALLOWED_TTS_DEVICES, '$.voice.settings.device', true, 'unsupported TTS device');
         checkNumberRange(sb.voice.settings.speed, '$.voice.settings.speed', { min: 0, max: 4, exclusiveMin: true });
         checkNumberRange(sb.voice.settings.temperature, '$.voice.settings.temperature', { min: 0, max: 2 });
+        checkNumberRange(sb.voice.settings.exaggeration, '$.voice.settings.exaggeration', { min: 0, max: 2 });
+        checkNumberRange(sb.voice.settings.cfg_weight, '$.voice.settings.cfg_weight', { min: 0, max: 2 });
+        checkNumberRange(sb.voice.settings.seed, '$.voice.settings.seed', { integer: true });
         checkBoolean(sb.voice.settings.watermark, '$.voice.settings.watermark');
+        checkBoolean(sb.voice.settings.apply_watermark, '$.voice.settings.apply_watermark');
       }
     }
   }
@@ -854,7 +870,7 @@ function lintStoryboard(sb, options = {}) {
         severity: 'warning',
         path: ptr,
         message: `TTS "${normTts}" does not have a native runtime adapter yet (upcoming opt-in: requirements/${normTts}.txt).`,
-        fix_hint: `Switch ${ptr} to an implemented backend ("vieneu" or "f5-tts"), or set "tts": false.`
+        fix_hint: `Switch ${ptr} to an implemented backend ("chatterbox", "vieneu", "f5-tts", or "auto"), or set "tts": false.`
       });
     }
   }
@@ -1062,6 +1078,8 @@ module.exports = {
   ALLOWED_RESOLUTIONS,
   ALLOWED_TTS_PROVIDERS,
   PLANNED_TTS_PROVIDERS,
+  ALLOWED_TTS_BACKENDS,
+  ALLOWED_TTS_DEVICES,
   ALLOWED_VISIBILITIES,
   ALLOWED_DISTRIBUTION_MODES,
   PLACEHOLDER_REGEX

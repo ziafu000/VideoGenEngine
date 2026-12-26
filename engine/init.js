@@ -18,7 +18,7 @@ const { lintStoryboard } = require('./storyboard_validator');
 const ALLOWED_LANGS = Object.freeze(['en', 'vi', 'multi']);
 const ALLOWED_VISUALS = Object.freeze(['gemini', 'gateway', 'google-flow', 'offline']);
 const ALLOWED_TTS = Object.freeze([
-  'chatterbox', 'vieneu', 'omnivoice', 'qwen3-tts', 'kokoro', 'f5-tts', 'elevenlabs', 'none'
+  'auto', 'chatterbox', 'vieneu', 'omnivoice', 'qwen3-tts', 'kokoro', 'f5-tts', 'elevenlabs', 'none'
 ]);
 const ALLOWED_ASPECTS = Object.freeze(['9:16', '16:9', '1:1']);
 const ALLOWED_PLATFORMS = Object.freeze(['youtube', 'facebook', 'tiktok', 'stage_only']);
@@ -316,6 +316,18 @@ function buildStarterStoryboard(options = {}) {
       voiceObj.profile = typeof presetVoice.profile === 'string' && presetVoice.profile.trim()
         ? presetVoice.profile.trim()
         : 'default';
+      voiceObj.settings = {
+        backend: 'auto',
+        temperature: 0.4,
+        watermark: true
+      };
+    }
+    if (tts === 'chatterbox') {
+      voiceObj.settings = {
+        model: 'turbo',
+        backend: 'auto',
+        temperature: 0.8
+      };
     }
     if (tts === 'elevenlabs') {
       storyboard.voice_profiles = isPlainObject(preset.voice_profiles)

@@ -13,7 +13,7 @@
  *   ./videogen plan <sb> [--json]          Zero-side-effect execution plan & dependency preflight
  *   ./videogen bridge [status]             Check or start optional Chrome CDP bridge
  *   ./videogen render <storyboard> [shots] Render visuals via Unified Provider Registry
- *   ./videogen voice <storyboard> [shots]  Synthesize narration (VieNeu, F5-TTS, ElevenLabs)
+ *   ./videogen voice <storyboard> [shots]  Synthesize narration (VieNeu, Chatterbox, F5-TTS, ElevenLabs, auto)
  *   ./videogen subs <storyboard>           Generate Dual-Zone or Kinetic Shorts ASS subtitles
  *   ./videogen assemble <storyboard>       Composite clips/stills, mix audio, burn subtitles
  *   ./videogen verify <video> [timestamps] Extract verification keyframes
@@ -173,7 +173,7 @@ Commands:
       ahead of optional CDP adapters (google-flow, elevenlabs, studio uploaders).
       Never prints API keys.
 
-  ./videogen init [--slug=<name>] [--lang=en|vi|multi] [--visual=gemini|gateway|google-flow|offline] [--tts=vieneu|f5-tts|chatterbox|omnivoice|qwen3-tts|kokoro|elevenlabs|none] [--aspect=9:16|16:9|1:1] [--platforms=youtube,facebook,tiktok] [--channel-preset=<path>] [--out=<path>] [--force] [--json]
+  ./videogen init [--slug=<name>] [--lang=en|vi|multi] [--visual=gemini|gateway|google-flow|offline] [--tts=auto|chatterbox|vieneu|f5-tts|omnivoice|qwen3-tts|kokoro|elevenlabs|none] [--aspect=9:16|16:9|1:1] [--platforms=youtube,facebook,tiktok] [--channel-preset=<path>] [--out=<path>] [--force] [--json]
       Non-interactively initialize .env (copying .env.example ONLY if .env is
       absent) and scaffold a canonical v2 starter storyboard under
       storyboards/<slug>.json with local staging defaults and zero missing assets.
@@ -220,11 +220,12 @@ Commands:
       skips existing exact-name matches unless --force is set).
 
   ./videogen voice <storyboard.json> [shot_01 shot_02...] [--force] [--write-back-durations]
-      Synthesize narration using the configured TTS provider (local VieNeu-TTS,
-      local F5-TTS zero-shot cloning, or optional ElevenLabs CDP) into
-      audio/<project>/ with SHA-256 content-hash caching. Writes measured clause
-      timings to audio/<project>/clause_timings.json without mutating input
-      storyboards unless --write-back-durations is passed.
+      Synthesize narration using the configured TTS provider (local VieNeu-TTS
+      v3 Turbo CUDA/ONNX, Chatterbox-Turbo, F5-TTS zero-shot cloning, optional
+      ElevenLabs CDP, or provider: "auto") into audio/<project>/ with SHA-256
+      content-hash caching. Writes measured clause timings to
+      audio/<project>/clause_timings.json without mutating input storyboards
+      unless --write-back-durations is passed.
 
   ./videogen subs <storyboard.json>
       Generate ASS and SRT subtitles from storyboard timings:
@@ -1539,7 +1540,11 @@ async function main() {
         process.exit(1);
     }
   } catch (err) {
-    console.error(`\n[!] EXECUTION ERROR:`, err.message);
+    if (tts.isTtsMissingDepError(err) && typeof err.toJSON === 'function') {
+      console.error(`\n[!] TTS MISSING DEPENDENCY:`, JSON.stringify(err.toJSON()));
+    } else {
+      console.error(`\n[!] EXECUTION ERROR:`, err.message);
+    }
     process.exit(1);
   }
 }

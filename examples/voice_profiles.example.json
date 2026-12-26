@@ -1,29 +1,60 @@
 {
   "default": {
     "provider": "vieneu",
+    "backend": "auto",
     "mode": "preset",
     "voice": "YOUR_VOICE_PRESET",
     "temperature": 0.4,
     "apply_watermark": true,
     "sample_rate": 48000,
-    "description": "Default VieNeu-TTS v3 Turbo preset template (48 kHz)"
+    "description": "Default VieNeu-TTS v3 Turbo preset template (48 kHz; backend: auto|cuda|onnx)"
   },
   "local_preset_example": {
     "provider": "vieneu",
+    "backend": "auto",
     "mode": "preset",
     "voice": "YOUR_VOICE_PRESET",
     "temperature": 0.4,
     "apply_watermark": true,
     "sample_rate": 48000,
-    "description": "Local neural TTS preset template (VieNeu-TTS v3 Turbo, 48 kHz)"
+    "description": "Local neural TTS preset template (VieNeu-TTS v3 Turbo, 48 kHz CUDA/ONNX)"
   },
   "zero_shot_clone_example": {
     "provider": "vieneu",
+    "backend": "auto",
     "mode": "clone",
     "ref_audio": null,
     "temperature": 0.4,
     "apply_watermark": true,
     "sample_rate": 48000,
     "description": "VieNeu-TTS zero-shot voice cloning template (set ref_audio to your private WAV path; optional region/gender)"
+  },
+  "chatterbox_en_example": {
+    "provider": "chatterbox",
+    "model": "turbo",
+    "device": "auto",
+    "mode": "clone",
+    "ref_audio": null,
+    "temperature": 0.8,
+    "sample_rate": 24000,
+    "description": "Chatterbox-Turbo English GPU TTS template (optional 5s WAV ref_audio; supports [laugh], [chuckle], [cough])"
+  },
+  "f5_en_clone_example": {
+    "provider": "f5-tts",
+    "mode": "clone",
+    "ref_audio": null,
+    "ref_text": "YOUR_REFERENCE_AUDIO_TRANSCRIPT",
+    "speed": 0.9,
+    "studio_eq": true,
+    "sample_rate": 24000,
+    "description": "F5-TTS zero-shot voice cloning template (set ref_audio/ref_text in storyboard or F5_REF_AUDIO/F5_REF_TEXT)"
+  },
+  "elevenlabs_cdp_example": {
+    "provider": "elevenlabs",
+    "voice": "YOUR_ELEVENLABS_VOICE",
+    "searchKey": "YOUR_ELEVENLABS_VOICE",
+    "model": "eleven_v3",
+    "speed": 1.0,
+    "description": "Optional ElevenLabs CDP browser voice template (used inline via storyboard.voice_profiles)"
   }
 }

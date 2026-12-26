@@ -18,6 +18,7 @@ const os = require('os');
 const path = require('path');
 const { spawnSync } = require('child_process');
 const config = require('./config');
+const ttsProviders = require('./tts_providers');
 
 function maskPathValue(rawPath) {
   const str = String(rawPath || '');
@@ -206,152 +207,12 @@ function checkPythonPackage(pythonBin, importName, options = {}) {
 }
 
 /**
- * Canonical TTS engine catalog covering currently implemented adapters and upcoming PR-2/PR-3 opt-in engines.
+ * Single source of truth for TTS engine metadata lives in engine/tts_providers/.
  */
-const TTS_ENGINE_CATALOG = Object.freeze([
-  {
-    id: 'vieneu',
-    name: 'VieNeu-TTS v3 Turbo (48 kHz)',
-    mode: 'local-gpu',
-    hardware: 'CUDA GPU recommended (CPU ok)',
-    languages: ['vi', 'en'],
-    license: 'Apache-2.0',
-    recommended: 'primary_vi',
-    implemented: true,
-    import_name: 'vieneu_tts',
-    alt_import_names: ['vieneu'],
-    python_env_key: 'VIENEU_PYTHON',
-    requirements_file: 'requirements/vieneu.txt',
-    setup_hint: 'Opt-in: pip install -r requirements/vieneu.txt; set VIENEU_PYTHON or VIDEOGEN_TTS_PYTHON.',
-    fix_command: 'pip install -r requirements/vieneu.txt',
-    fallback_suggestion: '--tts none (silent-cinema) or --tts elevenlabs (optional CDP)'
-  },
-  {
-    id: 'f5-tts',
-    name: 'F5-TTS (Zero-Shot Clone)',
-    mode: 'local-gpu',
-    hardware: 'CUDA >=6 GB VRAM (CPU slower)',
-    languages: ['en', 'zh'],
-    license: 'MIT',
-    recommended: 'primary_en_clone',
-    implemented: true,
-    import_name: 'f5_tts',
-    alt_import_names: [],
-    python_env_key: 'F5_PYTHON',
-    requirements_file: 'requirements/f5-tts.txt',
-    setup_hint: 'Opt-in: pip install -r requirements/f5-tts.txt; set F5_PYTHON, F5_REF_AUDIO, F5_REF_TEXT.',
-    fix_command: 'pip install -r requirements/f5-tts.txt',
-    fallback_suggestion: '--tts vieneu or --tts none (silent-cinema, zero Python deps)'
-  },
-  {
-    id: 'chatterbox',
-    name: 'Chatterbox TTS',
-    mode: 'local-gpu',
-    hardware: 'CUDA >=4 GB VRAM (CPU ok)',
-    languages: ['en', 'multi'],
-    license: 'MIT',
-    recommended: 'planned_en_multi',
-    implemented: false,
-    import_name: 'chatterbox',
-    alt_import_names: [],
-    python_env_key: 'CHATTERBOX_PYTHON',
-    requirements_file: 'requirements/chatterbox.txt',
-    setup_hint: 'Upcoming opt-in adapter (not yet runnable; deps reserved in requirements/chatterbox.txt, CHATTERBOX_PYTHON).',
-    fix_command: 'Switch voice.provider to "vieneu" or "f5-tts", or set "tts": false',
-    fallback_suggestion: '--tts f5-tts, --tts vieneu, or --tts none'
-  },
-  {
-    id: 'omnivoice',
-    name: 'OmniVoice (600+ Languages)',
-    mode: 'local-gpu',
-    hardware: 'CUDA >=6 GB VRAM',
-    languages: ['multi'],
-    license: 'Apache-2.0',
-    recommended: 'planned_multilingual',
-    implemented: false,
-    import_name: 'omnivoice',
-    alt_import_names: [],
-    python_env_key: 'OMNIVOICE_PYTHON',
-    requirements_file: 'requirements/omnivoice.txt',
-    setup_hint: 'Upcoming opt-in adapter (not yet runnable; deps reserved in requirements/omnivoice.txt, OMNIVOICE_PYTHON).',
-    fix_command: 'Switch voice.provider to "vieneu" or "f5-tts", or set "tts": false',
-    fallback_suggestion: '--tts vieneu, --tts f5-tts, or --tts none'
-  },
-  {
-    id: 'qwen3-tts',
-    name: 'Qwen3-TTS (Voice Design)',
-    mode: 'local-gpu',
-    hardware: 'CUDA >=8 GB VRAM',
-    languages: ['multi'],
-    license: 'Apache-2.0',
-    recommended: 'planned_voice_design',
-    implemented: false,
-    import_name: 'qwen_tts',
-    alt_import_names: [],
-    python_env_key: 'QWEN3_TTS_PYTHON',
-    requirements_file: 'requirements/qwen3-tts.txt',
-    setup_hint: 'Upcoming opt-in adapter (not yet runnable; deps reserved in requirements/qwen3-tts.txt, QWEN3_TTS_PYTHON).',
-    fix_command: 'Switch voice.provider to "vieneu" or "f5-tts", or set "tts": false',
-    fallback_suggestion: '--tts f5-tts, --tts vieneu, or --tts none'
-  },
-  {
-    id: 'kokoro',
-    name: 'Kokoro-82M (Lightweight CPU/GPU)',
-    mode: 'local-cpu',
-    hardware: 'CPU-friendly (optional CUDA)',
-    languages: ['en', 'multi'],
-    license: 'Apache-2.0',
-    recommended: 'planned_cpu_lightweight',
-    implemented: false,
-    import_name: 'kokoro',
-    alt_import_names: [],
-    python_env_key: 'KOKORO_PYTHON',
-    requirements_file: 'requirements/kokoro.txt',
-    setup_hint: 'Upcoming native CPU adapter (not yet runnable; runtime currently aliases to f5-tts; deps reserved in requirements/kokoro.txt).',
-    fix_command: 'Switch voice.provider to "vieneu" or "f5-tts", or set "tts": false',
-    fallback_suggestion: '--tts f5-tts, --tts vieneu, or --tts none'
-  },
-  {
-    id: 'elevenlabs',
-    name: 'ElevenLabs (Optional CDP)',
-    mode: 'cdp-browser',
-    hardware: 'Browser CDP',
-    languages: ['multi'],
-    license: 'Commercial (CDP)',
-    recommended: 'optional_cdp',
-    implemented: true,
-    import_name: null,
-    alt_import_names: [],
-    python_env_key: null,
-    requirements_file: null,
-    setup_hint: 'Optional Chrome CDP tab (elevenlabs.io) via ./videogen bridge.',
-    fix_command: './videogen bridge',
-    fallback_suggestion: '--tts vieneu, --tts f5-tts, or --tts none'
-  },
-  {
-    id: 'none',
-    name: 'Silent-Cinema (No TTS)',
-    mode: 'offline',
-    hardware: 'CPU only',
-    languages: ['multi'],
-    license: 'MIT (Built-in)',
-    recommended: 'smoke_test',
-    implemented: true,
-    import_name: null,
-    alt_import_names: [],
-    python_env_key: null,
-    requirements_file: null,
-    setup_hint: 'Set "tts": false or "mode": "cinema_silent".',
-    fix_command: null,
-    fallback_suggestion: null
-  }
-]);
+const TTS_ENGINE_CATALOG = Object.freeze(ttsProviders.getTtsCatalog());
 
 function getTtsEngineSpec(providerId) {
-  const norm = String(providerId || '').trim().toLowerCase();
-  const aliasMap = { f5: 'f5-tts', f5tts: 'f5-tts' };
-  const canonical = aliasMap[norm] || norm;
-  return TTS_ENGINE_CATALOG.find(item => item.id === canonical) || null;
+  return ttsProviders.getTtsEngineSpec(providerId);
 }
 
 function probeTtsEngineStatus(spec, options = {}) {
@@ -598,13 +459,17 @@ async function buildProvidersReport(options = {}) {
     .filter(p => p.capabilities.llm)
     .map(p => mapVisualProviderMeta(p, 'llm'));
 
-  const ttsProviders = TTS_ENGINE_CATALOG.map(spec => {
+  const ttsCatalog = ttsProviders.listTtsProviders({ includePlanned: true, includeNone: true });
+  const ttsList = ttsCatalog.map(spec => {
     const probe = probeTtsEngineStatus(spec, { ...options, env, renderCdpOnline });
+    const caps = Object.entries(spec.capabilities || {})
+      .filter(([, enabled]) => enabled)
+      .map(([k]) => k);
     return {
       id: spec.id,
       name: spec.name,
       domain: 'tts',
-      capabilities: ['tts'],
+      capabilities: caps.length > 0 ? caps : ['tts'],
       mode: spec.mode,
       hardware: spec.hardware,
       languages: [...spec.languages],
@@ -612,6 +477,8 @@ async function buildProvidersReport(options = {}) {
       recommended: spec.recommended,
       implemented: spec.implemented,
       status: probe.status,
+      default_model: spec.default_model || null,
+      default_backend: spec.default_backend || null,
       requirements_file: spec.requirements_file,
       python_env_key: spec.python_env_key,
       python_bin: probe.python_bin,
@@ -743,7 +610,7 @@ async function buildProvidersReport(options = {}) {
     video: videoProviders,
     image: imageProviders,
     llm: llmProviders,
-    tts: ttsProviders,
+    tts: ttsList,
     previz_3d: previz3dProviders,
     publish: publishProviders
   };
