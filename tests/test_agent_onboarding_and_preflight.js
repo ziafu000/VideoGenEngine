@@ -255,6 +255,19 @@ function runCli(args, envOverrides = {}) {
       assert.strictEqual(flowVid9222 && flowVid9222.status, 'ready', 'providers google-flow must be ready on native port 9222');
       assert.ok(flowVid9222 && flowVid9222.setup_hint.includes('127.0.0.1:9222'), 'providers google-flow setup_hint must reflect port 9222');
       assert.strictEqual(elevenTts9222 && elevenTts9222.status, 'ready', 'providers elevenlabs must be ready on native port 9222');
+
+      // Reset CDP globals and verify planStoryboard also discovers native port 9222 before providers.healthCheck
+      Object.assign(config, savedCdpState);
+      const planNative9222 = await planMod.planStoryboard({
+        version: '2.0',
+        project_name: 'flow_native_9222',
+        mode: 'cinema_silent',
+        tts: false,
+        visuals: { provider: 'google-flow', model: 'omni-1.2' },
+        shots: [{ id: 'shot_01', duration_sec: 4, prompt: 'Test. CLEAN FOOTAGE ONLY. AUDIO: SFX ONLY.' }]
+      }, { projectDir: PROJECT_DIR });
+      const flowPlanReq9222 = planNative9222.requirements.find(r => r.id === 'visual:google-flow');
+      assert.strictEqual(flowPlanReq9222 && flowPlanReq9222.status, 'ready', 'plan visual:google-flow must be ready on native port 9222');
     } finally {
       global.fetch = origFetchDoc;
       Object.assign(config, savedCdpState);
@@ -818,7 +831,96 @@ function runCli(args, envOverrides = {}) {
     assert.strictEqual(sbCdpModePlan.publish.mode, 'cdp_upload');
     assert.strictEqual(sbCdpModePlan.summary.requires_cdp_publish, true);
     assert.ok(sbCdpModePlan.requirements.some(r => r.id === 'publish:youtube_channel' && r.ok === false));
-    assert.ok(!sbCdpModePlan.next_step.includes('--stage-only'));
+    assert.ok(sbCdpModePlan.next_step.includes('--platform youtube') && !sbCdpModePlan.next_step.includes('--stage-only'));
+
+    // Derived --platform from storyboard distribution.mode: cdp_upload across single, all, stage_only-target, and unsupported pairs
+    const cdpBaseSb = {
+      version: '2.0',
+      project_name: 'cdp_targets_test',
+      tts: false,
+      mode: 'cinema_silent',
+      visuals: { provider: 'gemini', model: 'gemini-omni-1.2-flash' },
+      shots: [{ id: 'shot_01', duration_sec: 5, prompt: 'Test. CLEAN FOOTAGE ONLY. AUDIO: SFX ONLY.' }]
+    };
+    const cdpTiktokOnly = await planMod.planStoryboard({
+      ...cdpBaseSb,
+      distribution: { mode: 'cdp_upload', targets: ['tiktok'] }
+    }, { storyboardPath: path.join(PROJECT_DIR, 'storyboards', 'cdp_targets_test.json'), projectDir: PROJECT_DIR, env: { GEMINI_API_KEY: 'sample_key_placeholder' } });
+    assert.strictEqual(cdpTiktokOnly.next_step, './videogen run storyboards/cdp_targets_test.json --platform tiktok');
+
+    const cdpAllTargets = await planMod.planStoryboard({
+      ...cdpBaseSb,
+      distribution: { mode: 'cdp_upload', targets: ['youtube', 'facebook', 'tiktok'] }
+    }, { storyboardPath: path.join(PROJECT_DIR, 'storyboards', 'cdp_targets_test.json'), projectDir: PROJECT_DIR, env: { GEMINI_API_KEY: 'sample_key_placeholder' } });
+    assert.strictEqual(cdpAllTargets.next_step, './videogen run storyboards/cdp_targets_test.json --platform all');
+
+    const cdpStageTargetOnly = await planMod.planStoryboard({
+      ...cdpBaseSb,
+      distribution: { mode: 'cdp_upload', targets: ['stage_only'] }
+    }, { storyboardPath: path.join(PROJECT_DIR, 'storyboards', 'cdp_targets_test.json'), projectDir: PROJECT_DIR, env: { GEMINI_API_KEY: 'sample_key_placeholder' } });
+    assert.strictEqual(cdpStageTargetOnly.summary.requires_cdp_publish, false);
+    assert.strictEqual(cdpStageTargetOnly.next_step, './videogen run storyboards/cdp_targets_test.json --stage-only');
+
+    const cdpYtTiktokPair = await planMod.planStoryboard({
+      ...cdpBaseSb,
+      distribution: { mode: 'cdp_upload', targets: ['youtube', 'tiktok'] }
+    }, { storyboardPath: path.join(PROJECT_DIR, 'storyboards', 'cdp_targets_test.json'), projectDir: PROJECT_DIR, env: { GEMINI_API_KEY: 'sample_key_placeholder' } });
+    assert.strictEqual(
+      cdpYtTiktokPair.next_step,
+      './videogen run storyboards/cdp_targets_test.json --no-upload && ./videogen upload storyboards/cdp_targets_test.json && ./videogen tiktok storyboards/cdp_targets_test.json'
+    );
+
+    // CLI visual overrides forwarded onto run & rePlanCmd, never onto assemble
+    const cliOverrideNextStep = await planMod.planStoryboard({
+      ...cdpBaseSb,
+      visuals: { provider: 'google-flow', model: 'omni-1.2' },
+      distribution: { mode: 'stage_only', targets: ['stage_only'] }
+    }, {
+      storyboardPath: path.join(PROJECT_DIR, 'storyboards', 'cdp_targets_test.json'),
+      projectDir: PROJECT_DIR,
+      provider: 'gemini',
+      model: 'gemini-omni-1.2-flash',
+      stageOnly: true,
+      env: { GEMINI_API_KEY: 'sample_key_placeholder' }
+    });
+    assert.strictEqual(
+      cliOverrideNextStep.next_step,
+      './videogen run storyboards/cdp_targets_test.json --provider gemini --model gemini-omni-1.2-flash --stage-only'
+    );
+
+    const cliOverrideRePlan = await planMod.planStoryboard({
+      ...cdpBaseSb,
+      voice: { provider: 'chatterbox' },
+      tts: true,
+      mode: undefined,
+      shots: [{ id: 'shot_01', duration_sec: 5, prompt: 'Test. CLEAN FOOTAGE ONLY. AUDIO: SFX ONLY.', voice: { text: 'Hello.' } }]
+    }, {
+      storyboardPath: path.join(PROJECT_DIR, 'storyboards', 'cdp_targets_test.json'),
+      projectDir: PROJECT_DIR,
+      provider: 'gemini',
+      imageModel: 'gemini-nano-banana-3',
+      stageOnly: true,
+      env: { GEMINI_API_KEY: 'sample_key_placeholder' }
+    });
+    assert.ok(
+      cliOverrideRePlan.next_step.includes('./videogen plan storyboards/cdp_targets_test.json --provider gemini --image-model gemini-nano-banana-3 --stage-only --json'),
+      `rePlanCmd must forward CLI visual overrides, got: ${cliOverrideRePlan.next_step}`
+    );
+
+    const offlineAssembleCmd = await planMod.planStoryboard({
+      ...cdpBaseSb,
+      visuals: { provider: 'gemini', model: 'gemini-omni-1.2-flash' }
+    }, {
+      storyboardPath: path.join(PROJECT_DIR, 'storyboards', 'cdp_targets_test.json'),
+      projectDir: PROJECT_DIR,
+      provider: 'offline',
+      env: {}
+    });
+    assert.strictEqual(
+      offlineAssembleCmd.next_step,
+      './videogen assemble storyboards/cdp_targets_test.json',
+      'assemble next_step must never include --provider/--model flags'
+    );
 
     const stageOverridePlan = await planMod.planStoryboard(cdpPreflightSb, {
       storyboardPath: path.join(PROJECT_DIR, 'storyboards', 'pub_mode_test.json'),

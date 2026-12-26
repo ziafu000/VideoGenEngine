@@ -318,6 +318,12 @@ async function planStoryboard(input, options = {}) {
   const hasRegisteredVisual = Array.from(usedVisualProviders).some(
     pid => pid !== 'offline' && pid !== 'unknown' && Boolean(providersMod.getProvider(pid))
   );
+  if (hasRegisteredVisual && !hasExplicitEnv && !(options && options.providersModule) && usedVisualProviders.has('google-flow')) {
+    try {
+      const bridgeMod = require('./bridge');
+      await bridgeMod.isBridgeRunning({ context: 'render' });
+    } catch {}
+  }
   const providerHealth = hasRegisteredVisual ? await providersMod.healthCheck({ env }) : {};
 
   for (const pid of usedVisualProviders) {
@@ -471,6 +477,13 @@ async function planStoryboard(input, options = {}) {
     });
   }
 
+  const fmtFlagVal = (v) => (/\s/.test(v) ? JSON.stringify(v) : v);
+  const overrideFlagParts = [];
+  if (cliOpts.provider) overrideFlagParts.push(`--provider ${fmtFlagVal(String(cliOpts.provider).trim())}`);
+  if (cliOpts.model) overrideFlagParts.push(`--model ${fmtFlagVal(String(cliOpts.model).trim())}`);
+  if (cliOpts.imageModel) overrideFlagParts.push(`--image-model ${fmtFlagVal(String(cliOpts.imageModel).trim())}`);
+  const overrideFlags = overrideFlagParts.length > 0 ? ` ${overrideFlagParts.join(' ')}` : '';
+
   // Channel alias check when CDP upload is planned
   if (requiresCdpPublish && publishTargets.includes('youtube') && rawChannel && !channelResolved) {
     pushReq({
@@ -480,21 +493,43 @@ async function planStoryboard(input, options = {}) {
       status: 'missing_env',
       detail: `YouTube channel alias "${rawChannel}" is not mapped in YOUTUBE_CHANNELS_JSON`,
       fix_command: `Add "${channelNorm}" to YOUTUBE_CHANNELS_JSON in .env`,
-      fallback_suggestion: `Run with --stage-only: ./videogen run ${displaySb} --stage-only`
+      fallback_suggestion: `Run with --stage-only: ./videogen run ${displaySb}${overrideFlags} --stage-only`
     });
   }
 
   const allReqsOk = requirements.every(r => r.ok);
   const readiness = allReqsOk ? 'ready' : 'needs_setup';
   const platformFlag = (normPlatform && normPlatform !== 'stage_only') ? ` --platform ${normPlatform}` : '';
-  const primaryRunCmd = isOfflineVisual && distMode !== 'cdp_upload'
-    ? (options.stageOnly ? `./videogen run ${displaySb} --stage-only` : `./videogen assemble ${displaySb}`)
-    : (distMode === 'cdp_upload'
-      ? `./videogen run ${displaySb}${platformFlag}`
-      : `./videogen run ${displaySb} --stage-only`);
+  const cdpTargets = publishTargets.filter(t => ['youtube', 'facebook', 'tiktok'].includes(t));
+
+  let primaryRunCmd;
+  if (!requiresCdpPublish) {
+    primaryRunCmd = (isOfflineVisual && !options.stageOnly)
+      ? `./videogen assemble ${displaySb}`
+      : `./videogen run ${displaySb}${overrideFlags} --stage-only`;
+  } else if (platformFlag) {
+    primaryRunCmd = `./videogen run ${displaySb}${overrideFlags}${platformFlag}`;
+  } else {
+    const hasYt = cdpTargets.includes('youtube');
+    const hasFb = cdpTargets.includes('facebook');
+    const hasTt = cdpTargets.includes('tiktok');
+    let derivedPlatform = null;
+    if (hasYt && hasFb && hasTt) derivedPlatform = 'all';
+    else if (hasYt && hasFb && !hasTt) derivedPlatform = 'both';
+    else if (hasYt && !hasFb && !hasTt) derivedPlatform = 'youtube';
+    else if (!hasYt && hasFb && !hasTt) derivedPlatform = 'facebook';
+    else if (!hasYt && !hasFb && hasTt) derivedPlatform = 'tiktok';
+
+    if (derivedPlatform) {
+      primaryRunCmd = `./videogen run ${displaySb}${overrideFlags} --platform ${derivedPlatform}`;
+    } else {
+      const uploadCmds = cdpTargets.map(t => (t === 'youtube' ? `./videogen upload ${displaySb}` : `./videogen ${t} ${displaySb}`));
+      primaryRunCmd = `./videogen run ${displaySb}${overrideFlags} --no-upload && ${uploadCmds.join(' && ')}`;
+    }
+  }
 
   const blockingConfigIssue = requirements.find(r => !r.ok && (r.status === 'planned' || r.status === 'invalid_config'));
-  const rePlanCmd = `./videogen plan ${displaySb}${distMode === 'stage_only' ? ' --stage-only' : platformFlag} --json`;
+  const rePlanCmd = `./videogen plan ${displaySb}${overrideFlags}${requiresCdpPublish ? platformFlag : ' --stage-only'} --json`;
   const isShellFixCmd = (cmd) => typeof cmd === 'string' && /^(?:pip\b|\.\/videogen\b|npm\b|node\b)/.test(cmd.trim());
   let nextStep;
   if (allReqsOk) {
