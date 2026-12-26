@@ -21,6 +21,7 @@ const validator = require('../engine/storyboard_validator');
 const compositor = require('../engine/compositor');
 const initMod = require('../engine/init');
 const chatterboxProvider = require('../engine/tts_providers/chatterbox');
+const pipelineLoop = require('../engine/pipeline_loop');
 const doctor = require('../engine/doctor');
 
 const PROJECT_DIR = config.PROJECT_DIR;
@@ -237,6 +238,59 @@ function runCli(args, envOverrides = {}) {
     assert.strictEqual(compositor.isSilentCinemaStoryboard({ shots: [] }, { TTS_PROVIDER: 'none' }), true);
     assert.strictEqual(compositor.isSilentCinemaStoryboard({ voice: { provider: 'vieneu' } }, { TTS_PROVIDER: 'none' }), false);
     assert.strictEqual(compositor.isSilentCinemaStoryboard({ voice: { provider: 'chatterbox' } }, {}), false);
+
+    // pipeline_loop.runPipelineForStoryboard forwards options.env to tts.generateAllVoices
+    const loopCustomTtsId = `loop-env-tts-${process.pid}`;
+    let loopCapturedEnv = null;
+    ttsProviders.registerTtsProvider({
+      id: loopCustomTtsId,
+      name: 'Loop Env Capture TTS',
+      implemented: true,
+      requiresBridge: false,
+      async synthesizeStoryboard(sbArg, targets, sbPathArg, opts) {
+        loopCapturedEnv = opts && opts.env ? opts.env : null;
+        return opts && opts.audioDir ? opts.audioDir : tmpDir;
+      }
+    });
+    const origAssemble = compositor.assembleStoryboard;
+    const origProcessTtsEnv = process.env.TTS_PROVIDER;
+    const loopSbPath = path.join(tmpDir, 'loop_env_forward.json');
+    const loopRenderDir = path.join(config.RENDERS_DIR, 'loop_env_forward');
+    const loopAudioDir = path.join(config.AUDIO_DIR, 'loop_env_forward');
+    const loopLockDir = path.join(tmpDir, 'loop_locks');
+    fs.writeFileSync(loopSbPath, JSON.stringify({
+      version: '2.0',
+      project_name: 'loop_env_forward',
+      visuals: { provider: 'offline' },
+      shots: [{ id: 'shot_01', duration_sec: 4, prompt: 'Test. CLEAN FOOTAGE ONLY. AUDIO: SFX ONLY.', voice: { text: 'Hello.' } }]
+    }, null, 2), 'utf8');
+    try {
+      process.env.TTS_PROVIDER = 'none';
+      const customLoopEnv = { TTS_PROVIDER: loopCustomTtsId, VIENEU_BACKEND: 'onnx' };
+      let assembleCapturedEnv = null;
+      compositor.assembleStoryboard = async (sbArg, opts) => {
+        assembleCapturedEnv = opts && opts.env ? opts.env : null;
+        const fakeMaster = path.join(tmpDir, 'loop_env_master.mp4');
+        fs.writeFileSync(fakeMaster, Buffer.alloc(64));
+        return { outputVideoPath: fakeMaster, duration: 4.0 };
+      };
+      await pipelineLoop.runPipelineForStoryboard(loopSbPath, {
+        skipRender: true,
+        noUpload: true,
+        skipBridge: true,
+        lockDir: loopLockDir,
+        env: customLoopEnv
+      });
+      assert.strictEqual(loopCapturedEnv, customLoopEnv, 'pipeline_loop must forward options.env to tts.generateAllVoices');
+      assert.strictEqual(assembleCapturedEnv, customLoopEnv, 'pipeline_loop must forward options.env to compositor.assembleStoryboard');
+    } finally {
+      compositor.assembleStoryboard = origAssemble;
+      if (origProcessTtsEnv === undefined) delete process.env.TTS_PROVIDER; else process.env.TTS_PROVIDER = origProcessTtsEnv;
+      ttsProviders.unregisterTtsProvider(loopCustomTtsId);
+      for (const p of [loopRenderDir, loopAudioDir]) {
+        try { if (fs.existsSync(p)) fs.rmSync(p, { recursive: true, force: true }); } catch {}
+      }
+    }
 
     // init --tts chatterbox emits device: "auto" (no backend alias), resolveChatterboxDevice ignores backend,
     // and resolveChatterboxModel fails closed on unsupported non-Turbo models like "standard"

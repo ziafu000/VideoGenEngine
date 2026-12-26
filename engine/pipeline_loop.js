@@ -277,7 +277,8 @@ async function runPipelineForStoryboard(sbPath, options = {}) {
     provider,
     model,
     imageModel,
-    skipCharacters
+    skipCharacters,
+    env
   };
   const renderNeedsBridge = !effectiveSkipRender && providers.storyboardRequiresBridge(sb, renderBridgeOpts);
   const voiceNeedsBridge = !effectiveSkipVoice && tts.ttsProviderRequiresBridge(sb, env);
@@ -404,7 +405,7 @@ async function runPipelineForStoryboard(sbPath, options = {}) {
   if (!effectiveSkipVoice) {
     console.log(`\n[-] [2/4] Tạo giọng đọc thuyết minh...`);
     try {
-      const generatedDir = await tts.generateAllVoices(sb, [], resolvedPath, { force, writeBackDurations });
+      const generatedDir = await tts.generateAllVoices(sb, [], resolvedPath, { force, writeBackDurations, env });
       if (generatedDir) voiceDir = generatedDir;
     } catch (err) {
       if (!allowPartial) {
