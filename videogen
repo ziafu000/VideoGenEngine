@@ -175,7 +175,7 @@ Commands:
       ahead of optional CDP adapters (google-flow, elevenlabs, studio uploaders).
       Never prints API keys.
 
-  ./videogen init [--slug=<name>] [--lang=en|vi|multi] [--visual=gemini|gateway|google-flow|offline] [--tts=auto|chatterbox|vieneu|f5-tts|omnivoice|qwen3-tts|kokoro|elevenlabs|none] [--aspect=9:16|16:9|1:1] [--platforms=youtube,facebook,tiktok] [--channel-preset=<path>] [--out=<path>] [--force] [--json]
+  ./videogen init [--slug=<name>] [--lang=en|vi|multi] [--visual=gemini|gateway|open-media|google-flow|offline] [--tts=auto|chatterbox|vieneu|f5-tts|omnivoice|qwen3-tts|kokoro|elevenlabs|none] [--aspect=9:16|16:9|1:1] [--platforms=youtube,facebook,tiktok] [--channel-preset=<path>] [--out=<path>] [--force] [--json]
       Non-interactively initialize .env (copying .env.example ONLY if .env is
       absent) and scaffold a canonical v2 starter storyboard under
       storyboards/<slug>.json with local staging defaults and zero missing assets.

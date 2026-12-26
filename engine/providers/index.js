@@ -2,7 +2,7 @@
  * engine/providers/index.js: Unified Provider Registry & Multi-Provider Router.
  *
  * Central entry point for visual (`image`, `video`, `character_sheet`) and `llm`
- * generation across interchangeable providers (`google-flow`, `gateway`, `gemini`, or custom).
+ * generation across interchangeable providers (`google-flow`, `gateway`, `gemini`, `open-media`, or custom).
  *
  * Enforces:
  *   - 5-level override resolution (`CLI > Shot > Storyboard > .env > Default`)
@@ -21,6 +21,7 @@ const catalog = require('./catalog');
 const googleFlowProvider = require('./google_flow');
 const gatewayProvider = require('./gateway');
 const geminiProvider = require('./gemini');
+const openMediaProvider = require('./open_media');
 
 const registry = new Map();
 
@@ -104,7 +105,7 @@ function isPaidProvider(providerOrId) {
     return Boolean(providerOrId.isPaid);
   }
   const normId = String(providerOrId).trim().toLowerCase();
-  if (!normId || normId === 'offline' || normId === 'google-flow') return false;
+  if (!normId || normId === 'offline' || normId === 'google-flow' || normId === 'open-media') return false;
   const reg = getProvider(normId);
   if (reg) return Boolean(reg.isPaid);
   return normId === 'gemini' || normId === 'gateway';
@@ -262,6 +263,20 @@ function validateCapabilities(provider, requirements = {}, contextLabel = 'reque
 registerProvider(googleFlowProvider);
 registerProvider(gatewayProvider);
 registerProvider(geminiProvider);
+registerProvider(openMediaProvider);
+
+function cleanupStaleAttributionSidecars(outFile, providerId) {
+  if (!outFile) return;
+  if (providerId !== 'open-media') {
+    openMediaProvider.removeAttributionSidecar(outFile);
+  }
+  const ext = path.extname(outFile).toLowerCase();
+  const altExt = ext === '.png' ? '.mp4' : (ext === '.mp4' ? '.png' : null);
+  if (altExt) {
+    const altFile = path.join(path.dirname(outFile), `${path.basename(outFile, ext)}${altExt}`);
+    openMediaProvider.removeAttributionSidecar(altFile);
+  }
+}
 
 /**
  * Single image generation entry point via Unified Provider Registry.
@@ -302,7 +317,7 @@ async function generateImage(options = {}) {
     });
   }
 
-  return await provider.generateImage({
+  const imgRes = await provider.generateImage({
     ...options,
     model: target.model,
     modelId: target.modelId,
@@ -310,6 +325,10 @@ async function generateImage(options = {}) {
     provider: provider.id,
     env
   });
+  if (options.outputPath) {
+    cleanupStaleAttributionSidecars(options.outputPath, provider.id);
+  }
+  return imgRes;
 }
 
 /**
@@ -357,7 +376,7 @@ async function generateVideo(options = {}) {
     });
   }
 
-  return await provider.generateVideo({
+  const vidRes = await provider.generateVideo({
     ...options,
     model: target.model,
     modelId: target.modelId,
@@ -366,6 +385,10 @@ async function generateVideo(options = {}) {
     ingredients,
     env
   });
+  if (options.outputPath) {
+    cleanupStaleAttributionSidecars(options.outputPath, provider.id);
+  }
+  return vidRes;
 }
 
 /**
@@ -744,6 +767,16 @@ async function renderStoryboard(sb, options = {}) {
       item.cacheDecision = { skip: false, reason: 'missing' };
     }
 
+    if (item.cachedSkip && item.target.provider === 'open-media') {
+      const existingAttribution = openMediaProvider.readAttributionSidecar(item.outFile);
+      if (existingAttribution) {
+        item.cachedAttribution = existingAttribution;
+      } else {
+        item.cachedSkip = false;
+        item.cacheDecision = { skip: false, reason: 'attribution_missing' };
+      }
+    }
+
     if (!item.cachedSkip) {
       filesScheduledForOverwrite.add(path.resolve(item.outFile));
     }
@@ -755,6 +788,7 @@ async function renderStoryboard(sb, options = {}) {
       item.provider.validateRequest({
         modality: item.target.modality,
         model: item.target.model,
+        modelSpec: item.target.spec,
         shot: item.shot,
         ingredients: item.resolvedIngredients,
         ratio: item.effectiveRatio,
@@ -815,15 +849,31 @@ async function renderStoryboard(sb, options = {}) {
       if (!force) {
         if (isShotImage) {
           if (cachedSkip) {
+            cleanupStaleAttributionSidecars(outFile, target.provider);
             console.log(`[✓] [${index + 1}/${shots.length}] ${shotId}: Đã tồn tại với nội dung & model đồng nhất (${target.qualifiedModel}), bỏ qua.`);
-            results.push({ shotId, status: 'cached', file: outFile, provider: target.provider, model: target.model });
+            results.push({
+              shotId,
+              status: 'cached',
+              file: outFile,
+              provider: target.provider,
+              model: target.model,
+              ...(item.cachedAttribution ? { attribution: item.cachedAttribution } : {})
+            });
             continue;
           }
         } else if (fs.existsSync(outFile)) {
           if (cachedSkip) {
+            cleanupStaleAttributionSidecars(outFile, target.provider);
             const existingProbe = cacheDecision.probe;
             console.log(`[✓] [${index + 1}/${shots.length}] ${shotId}: Đã tồn tại & đạt kiểm định ffprobe (${existingProbe.width}x${existingProbe.height}, ${existingProbe.duration.toFixed(2)}s), bỏ qua (dùng --force để render lại).`);
-            results.push({ shotId, status: 'cached', file: outFile, provider: target.provider, model: target.model });
+            results.push({
+              shotId,
+              status: 'cached',
+              file: outFile,
+              provider: target.provider,
+              model: target.model,
+              ...(item.cachedAttribution ? { attribution: item.cachedAttribution } : {})
+            });
             continue;
           } else {
             console.warn(`[!] [${index + 1}/${shots.length}] ${shotId}: Cache vô hiệu (${cacheDecision.reason}), sẽ render lại với ${target.qualifiedModel}.`);
@@ -891,8 +941,17 @@ async function renderStoryboard(sb, options = {}) {
             useJev,
             obstacleFn
           });
+          cleanupStaleAttributionSidecars(outFile, target.provider);
           try { lifecycle.writeFileAtomically(hashFile, contentHash, 'utf8'); } catch {}
-          results.push({ shotId, status: 'rendered', file: outFile, provider: target.provider, model: target.model, meta: imgRes });
+          results.push({
+            shotId,
+            status: 'rendered',
+            file: outFile,
+            provider: target.provider,
+            model: target.model,
+            meta: imgRes,
+            ...(imgRes && imgRes.attribution ? { attribution: imgRes.attribution } : {})
+          });
           const hasRemainingRenderWork = renderPlan.slice(planIdx + 1).some(next => !next.cachedSkip);
           if (provider.postImageDelayMs > 0 && hasRemainingRenderWork) {
             const delayFn = typeof sleepFn === 'function' ? sleepFn : (ms => new Promise(r => setTimeout(r, ms)));
@@ -942,8 +1001,17 @@ async function renderStoryboard(sb, options = {}) {
             useJev,
             obstacleFn
           });
+          cleanupStaleAttributionSidecars(outFile, target.provider);
           try { lifecycle.writeFileAtomically(hashFile, contentHash, 'utf8'); } catch {}
-          results.push({ shotId, status: 'rendered', file: outFile, provider: target.provider, model: target.model, meta: vidRes });
+          results.push({
+            shotId,
+            status: 'rendered',
+            file: outFile,
+            provider: target.provider,
+            model: target.model,
+            meta: vidRes,
+            ...(vidRes && vidRes.attribution ? { attribution: vidRes.attribution } : {})
+          });
         }
       } catch (err) {
         const msg = String((err && err.message) || err || '');
@@ -968,11 +1036,15 @@ async function renderStoryboard(sb, options = {}) {
 
   const failedShotIds = results.filter(r => r.status === 'failed').map(r => r.shotId);
   const failedCount = failedShotIds.length;
+  const attributions = results
+    .filter(r => r && r.attribution && typeof r.attribution === 'object')
+    .map(r => ({ shot_id: r.shotId, ...r.attribution }));
   console.log('\n✓ Hoàn tất lượt render qua Unified Provider Registry!');
   return {
     episodeName,
     renderDir: epRenderDir,
     results,
+    attributions,
     failedCount,
     failedShotIds,
     paidCallsUsed: activeBudget ? activeBudget.used : 0,

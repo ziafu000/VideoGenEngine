@@ -986,6 +986,10 @@ async function checkOptionalProviders(options = {}) {
         log(`  [i] Provider gateway (Headless HTTP): Not configured (optional — set VIDEOGEN_GATEWAY_URL in .env for LiteLLM / Vercel AI Gateway / OpenRouter)`);
       }
     }
+    const omH = health['open-media'];
+    if (omH) {
+      log(`  [✓] Provider open-media (Keyless Stock): ${redactDoctorText(omH.detail)}`);
+    }
     const flowH = health['google-flow'];
     if (flowH) {
       const icon = flowH.ready ? '✓' : 'i';

@@ -5,7 +5,7 @@
  *   output/ready_to_publish/<channel>/<storyboardId>/
  *     - video.mp4
  *     - thumbnail.jpg (copied from existing thumbnail or extracted from video when possible)
- *     - metadata.json (sanitized title, description, tags, storyboardId, channel, stagedAt, artifacts)
+ *     - metadata.json (sanitized title, description, tags, storyboardId, channel, stagedAt, optional attributions, artifacts)
  *
  * Strictly validates <channel> and <storyboardId> against path traversal (.., /, \, null bytes)
  * and enforces directory containment within output/ready_to_publish/.
@@ -15,6 +15,7 @@ const fs = require('fs');
 const path = require('path');
 const config = require('./config');
 const lifecycle = require('./lifecycle');
+const { collectAttributionsFromDir } = require('./providers/open_media');
 
 const SECRET_REDACT_PATTERNS = [
   /(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi,
@@ -241,6 +242,76 @@ function writeThumbnailJpg({ sourceImage, videoPath, destJpgPath, extractFallbac
   }
 }
 
+function sanitizeAttributionRecord(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const source = sanitizeMetadataText(raw.source);
+  const assetId = sanitizeMetadataText(raw.asset_id);
+  const license = sanitizeMetadataText(raw.license);
+  if (!source && !assetId && !license) return null;
+  const out = {
+    ...(raw.shot_id ? { shot_id: sanitizeMetadataText(raw.shot_id) } : {}),
+    provider: sanitizeMetadataText(raw.provider || 'open-media') || 'open-media',
+    source,
+    asset_id: assetId,
+    title: sanitizeMetadataText(raw.title),
+    creator: sanitizeMetadataText(raw.creator),
+    license,
+    license_url: sanitizeMetadataText(raw.license_url),
+    source_url: sanitizeMetadataText(raw.source_url),
+    media_type: sanitizeMetadataText(raw.media_type),
+    fetched_at: sanitizeMetadataText(raw.fetched_at)
+  };
+  return out;
+}
+
+function collectStagedAttributions({ attributions = null, storyboard = {}, storyboardId = null, rendersDir = config.RENDERS_DIR } = {}) {
+  const combined = [];
+  const seen = new Set();
+
+  const pushRecord = (raw) => {
+    const clean = sanitizeAttributionRecord(raw);
+    if (!clean) return;
+    const key = `${clean.shot_id || ''}|${clean.source}|${clean.asset_id}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    combined.push(clean);
+  };
+
+  if (Array.isArray(attributions)) {
+    for (const item of attributions) {
+      pushRecord(item);
+    }
+    return combined;
+  }
+
+  if (rendersDir && fs.existsSync(rendersDir)) {
+    const sb = storyboard || {};
+    const candidateIds = [];
+    const addId = (raw) => {
+      if (!raw || typeof raw !== 'string') return;
+      const safe = config.sanitizeIdentifier(raw, '');
+      if (safe && !candidateIds.includes(safe)) candidateIds.push(safe);
+    };
+    addId(sb.series_id);
+    addId(sb.project && sb.project.id);
+    addId(sb.project_name);
+    addId(storyboardId);
+
+    for (const dirId of candidateIds) {
+      const epRenderDir = path.resolve(rendersDir, dirId);
+      if (!config.isPathContained(rendersDir, epRenderDir) || epRenderDir === path.resolve(rendersDir)) continue;
+      if (!fs.existsSync(epRenderDir)) continue;
+      const found = collectAttributionsFromDir(epRenderDir, sb.shots || [], { storyboard: sb });
+      for (const rec of found) {
+        pushRecord(rec);
+      }
+      break;
+    }
+  }
+
+  return combined;
+}
+
 /**
  * Stage a publish-ready bundle (`video.mp4`, optional `thumbnail.jpg`, and sanitized `metadata.json`)
  * under `output/ready_to_publish/<channel>/<storyboardId>/` without calling any platform uploader.
@@ -258,6 +329,8 @@ function writeThumbnailJpg({ sourceImage, videoPath, destJpgPath, extractFallbac
  * @param {string|null} [options.schedule] - Optional schedule string
  * @param {number|null} [options.durationSec] - Optional duration in seconds
  * @param {string|null} [options.artifactHash] - Optional SHA-256 hash of master video
+ * @param {object[]|null} [options.attributions] - Optional open-media attribution records
+ * @param {string} [options.rendersDir] - Override renders directory for attribution sidecar discovery
  * @param {string} [options.outputDir] - Override base output directory (defaults to config.OUTPUT_DIR)
  * @param {string} [options.projectDir] - Override project root (defaults to config.PROJECT_DIR)
  * @param {boolean} [options.extractFallbackThumbnail=true] - Extract frame from video if no thumbnail exists
@@ -277,6 +350,8 @@ function stagePublishBundle(options = {}) {
     schedule = undefined,
     durationSec = null,
     artifactHash = null,
+    attributions = null,
+    rendersDir = config.RENDERS_DIR,
     outputDir = config.OUTPUT_DIR,
     projectDir = config.PROJECT_DIR,
     extractFallbackThumbnail = true
@@ -355,6 +430,13 @@ function stagePublishBundle(options = {}) {
     ? (schedule ? sanitizeMetadataText(schedule) : null)
     : ((ytMeta.schedule || sb.schedule) ? sanitizeMetadataText(ytMeta.schedule || sb.schedule) : null);
 
+  const stagedAttributions = collectStagedAttributions({
+    attributions,
+    storyboard: sb,
+    storyboardId: safeStoryboardId,
+    rendersDir
+  });
+
   const metadata = {
     storyboardId: safeStoryboardId,
     channel: safeChannel,
@@ -366,6 +448,7 @@ function stagePublishBundle(options = {}) {
     durationSec: (typeof durationSec === 'number' && Number.isFinite(durationSec)) ? Number(durationSec.toFixed(3)) : null,
     artifactHash: artifactHash ? sanitizeMetadataText(artifactHash) : null,
     stagedAt: new Date().toISOString(),
+    ...(stagedAttributions.length > 0 ? { attributions: stagedAttributions } : {}),
     artifacts: {
       video: 'video.mp4',
       thumbnail: stagedThumb ? 'thumbnail.jpg' : null,
@@ -388,5 +471,6 @@ function stagePublishBundle(options = {}) {
 module.exports = {
   validateStagePathSegment,
   sanitizeMetadataText,
+  collectStagedAttributions,
   stagePublishBundle
 };

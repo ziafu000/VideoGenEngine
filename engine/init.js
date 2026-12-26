@@ -16,7 +16,7 @@ const lifecycle = require('./lifecycle');
 const { lintStoryboard } = require('./storyboard_validator');
 
 const ALLOWED_LANGS = Object.freeze(['en', 'vi', 'multi']);
-const ALLOWED_VISUALS = Object.freeze(['gemini', 'gateway', 'google-flow', 'offline']);
+const ALLOWED_VISUALS = Object.freeze(['gemini', 'gateway', 'open-media', 'google-flow', 'offline']);
 const ALLOWED_TTS = Object.freeze([
   'auto', 'chatterbox', 'vieneu', 'omnivoice', 'qwen3-tts', 'kokoro', 'f5-tts', 'elevenlabs', 'none'
 ]);
@@ -132,6 +132,15 @@ function buildVisualsBlock(visual, presetVisuals = {}) {
       provider: 'gateway',
       model: presetVisuals.provider === 'gateway' && presetVisuals.model ? presetVisuals.model : 'openai/sora-2',
       image_model: presetVisuals.provider === 'gateway' && presetVisuals.image_model ? presetVisuals.image_model : 'gpt-image-1',
+      pacing: 'motion_video',
+      style: baseStyle
+    };
+  }
+  if (visual === 'open-media') {
+    return {
+      provider: 'open-media',
+      model: presetVisuals.provider === 'open-media' && presetVisuals.model ? presetVisuals.model : 'auto',
+      image_model: presetVisuals.provider === 'open-media' && presetVisuals.image_model ? presetVisuals.image_model : 'auto',
       pacing: 'motion_video',
       style: baseStyle
     };

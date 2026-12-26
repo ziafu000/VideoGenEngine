@@ -32,8 +32,8 @@ Ask **one** message proposing hardware- and language-aware `(Recommended)` defau
 
 | Domain | Condition | `(Recommended)` | Alternatives |
 | :--- | :--- | :--- | :--- |
-| **Visual** | Headless API key set or cloud API wanted | **`gemini`** *(headless API, zero Chrome)* | `gateway`, `offline`, optional `google-flow` CDP |
-| **Visual** | Zero API keys configured yet | **`offline`** *(smoke test)* or **`gemini`** after setting `GEMINI_API_KEY` | `gateway`, optional `google-flow` CDP |
+| **Visual** | Headless API key set or cloud API wanted | **`gemini`** *(headless API, zero Chrome)* | `gateway`, `open-media`, `offline`, optional `google-flow` CDP |
+| **Visual** | Zero API keys configured yet | **`open-media`** *($0 keyless PD/CC0/CC-BY stock: NASA / Wikimedia / Archive)* or **`offline`** *(smoke test)* | `gemini`, `gateway`, optional `google-flow` CDP |
 | **Voice/TTS** | Vietnamese (`vi`) | **`vieneu`** *(local 48 kHz CUDA `requirements/vieneu.txt` or torch-free CPU ONNX `requirements/vieneu-onnx.txt`)* | `omnivoice`, `auto`, `none`, optional `elevenlabs` CDP |
 | **Voice/TTS** | English (`en`) + CUDA (`gpu_low`/`gpu_mid`/`gpu_high`) | **`chatterbox`** *(MIT Chatterbox-Turbo, ~1.5–2.2 GB VRAM, paralinguistic tags; opt-in `requirements/chatterbox.txt`)* | `kokoro`, `qwen3-tts`, `omnivoice`, `f5-tts`, `auto`, `none` |
 | **Voice/TTS** | Multilingual / 600+ langs or Voice Design (`multi`) | **`omnivoice`** *(Apache-2.0 `k2-fsa/OmniVoice`, 600+ langs zero-shot + Voice Design)* or **`qwen3-tts`** *(Voice Design / CustomVoice)* | `kokoro`, `chatterbox`, `vieneu`, `auto`, `none` |
@@ -42,7 +42,7 @@ Ask **one** message proposing hardware- and language-aware `(Recommended)` defau
 
 **1-Turn Prompt:**
 > Detected `<platform>`, `<hardware.tier>`, `ffmpeg` ready. Reply "defaults" or pick:
-> 1. **Visual:** `<Recommended>` (`gemini` / `gateway` / `offline` / optional `google-flow` CDP)
+> 1. **Visual:** `<Recommended>` (`gemini` / `gateway` / `open-media` / `offline` / optional `google-flow` CDP)
 > 2. **Language & TTS:** `<lang>` + `<Recommended>` (opt-in local TTS or `none`)
 > 3. **Aspect & Publish:** `<9:16 | 16:9>`, **`--stage-only`** *(Recommended)* or live CDP (`youtube,facebook,tiktok`)
 > 4. **Channel Preset (optional):** `assets/channels/<name>.json`
@@ -102,5 +102,6 @@ ffmpeg -y -f lavfi -i color=c=#8C4A1C:s=1280x720:d=1 -frames:v 1 renders/hello_w
 | `missing_dep` / `TTS_MISSING_DEP` | With user consent: run reported `install_cmd` (`pip install -r requirements/<engine>.txt`) + set `env_var` (`VIDEOGEN_TTS_PYTHON`); CPU fallback: `--tts kokoro` (0-VRAM CPU), `--tts vieneu` (`backend: "onnx"`), or `--tts none` (`"tts": false`). |
 | `FILE_EXISTS` on `init` | Pick a new `--slug` or pass `--force`. |
 | `QC_FAILED` (black / frozen / silent / invalid container) | Inspect with `./videogen qc <video.mp4> --storyboard <sb> --json`, fix broken shot/audio and re-run `./videogen assemble`, or pass `--skip-qc` to override intentionally. |
-| `MAX_PAID_CALLS_EXCEEDED` / `budget_exceeded` | Raise `--max-paid-calls <N>` (or `VIDEOGEN_MAX_PAID_CALLS`), reuse cached renders, or switch to `--provider offline`. |
+| `MAX_PAID_CALLS_EXCEEDED` / `budget_exceeded` | Raise `--max-paid-calls <N>` (or `VIDEOGEN_MAX_PAID_CALLS`), reuse cached renders, or switch to `--provider open-media` / `--provider offline`. |
+| `OPEN_MEDIA_NO_LICENSED_MATCH` | Refine the shot prompt keywords, set `model: "auto"` (NASA/Wikimedia/Archive), or pin a verified PD/CC0/CC-BY asset via `shots[].open_media_id` (`nasa:<id>`, `wikimedia:File:<name>`, `archive:<identifier>`). |
 | `cdp_offline` / CDP isolation error | Prefer headless `gemini`/`gateway` + `--stage-only`; for CDP, separate `CDP_RENDER_*` and `CDP_PUBLISH_*` ports/profiles. |

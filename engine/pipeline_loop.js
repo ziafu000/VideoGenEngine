@@ -340,6 +340,7 @@ async function runPipelineForStoryboard(sbPath, options = {}) {
 
   // 1. RENDER VISUALS VIA UNIFIED PROVIDER REGISTRY (skips valid cached shots unless --force)
   const renderResults = [];
+  let renderAttributions = null;
 
   if (!effectiveSkipRender && shots.length > 0) {
     console.log(`\n[-] [1/4] Kiểm tra & render cảnh quay qua Unified Provider Registry [${resolution.toUpperCase()}]...`);
@@ -358,6 +359,9 @@ async function runPipelineForStoryboard(sbPath, options = {}) {
       sleepFn,
       env
     });
+    renderAttributions = Array.isArray(renderSummary && renderSummary.attributions)
+      ? renderSummary.attributions
+      : [];
     const summaryByShot = new Map(
       Array.isArray(renderSummary && renderSummary.results)
         ? renderSummary.results.map(r => [r.shotId, r])
@@ -523,7 +527,9 @@ async function runPipelineForStoryboard(sbPath, options = {}) {
       visibility: (!draft && !visibility && ytSchedule) ? 'scheduled' : ytVisibility,
       schedule: ytSchedule,
       durationSec: masterDuration,
-      artifactHash
+      artifactHash,
+      attributions: renderAttributions,
+      rendersDir: config.RENDERS_DIR
     });
     console.log(`    [✓] Đã xuất gói staging tại: ${stagedBundle.dir}`);
   } else if (!noUpload) {

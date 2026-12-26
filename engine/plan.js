@@ -385,8 +385,8 @@ async function planStoryboard(input, options = {}) {
         ok: false,
         status: 'invalid_config',
         detail: `Visual provider "${pid}" is not registered (known: ${knownList}, offline).`,
-        fix_command: 'Set visuals.provider to "gemini", "gateway", "google-flow", or "offline"',
-        fallback_suggestion: 'Pass --provider gemini, --provider gateway, or set visuals.provider to "offline" (or scaffold via ./videogen init --visual offline).'
+        fix_command: 'Set visuals.provider to "gemini", "gateway", "open-media", "google-flow", or "offline"',
+        fallback_suggestion: 'Pass --provider gemini, --provider gateway, --provider open-media, or set visuals.provider to "offline" (or scaffold via ./videogen init --visual offline).'
       });
       continue;
     }
@@ -429,6 +429,16 @@ async function planStoryboard(input, options = {}) {
             ? 'Set a valid https:// (or loopback http://127.0.0.1) VIDEOGEN_GATEWAY_URL in .env'
             : 'Set VIDEOGEN_GATEWAY_URL=https://YOUR_GATEWAY_HOST in .env'),
         fallback_suggestion: 'Use --provider gemini (GEMINI_API_KEY) or offline mode.'
+      });
+    } else if (pid === 'open-media') {
+      pushReq({
+        id: 'visual:open-media',
+        domain: 'video',
+        ok: true,
+        status: 'ready',
+        detail: 'Zero-config keyless open media ready (NASA / Wikimedia Commons / Internet Archive; $0, 0 paid calls)',
+        fix_command: null,
+        fallback_suggestion: 'Use --provider offline for local stills or --provider gemini for AI generation.'
       });
     } else if (pid === 'google-flow') {
       pushReq({

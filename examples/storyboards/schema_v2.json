@@ -551,6 +551,11 @@
         "strip_audio": { "type": "boolean" },
         "extend_from": { "type": ["string", "null"] },
         "previous_interaction_id": { "type": ["string", "null"] },
+        "open_media_id": {
+          "type": ["string", "null"],
+          "minLength": 1,
+          "description": "Optional pinned keyless open-media asset selector (e.g. nasa:<id>, wikimedia:File:<name>, archive:<identifier>)."
+        },
         "source_video": { "type": ["string", "null"] },
         "video": { "type": ["string", "null"] },
         "characters": {

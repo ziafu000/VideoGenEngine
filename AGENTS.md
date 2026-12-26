@@ -24,7 +24,7 @@ Compact deterministic contract for coding agents (including small local/MoE mode
 2. **Interview (1 turn):** Use `skills/agent-onboarding.md` to confirm Visual, Voice/TTS, Language, Aspect, and Publish (`--stage-only` default vs multi-platform CDP).
 3. **Optional Offline Smoke Test:** Generate 2 frames into `renders/hello_world_offline/shot_01.png` & `shot_02.png`, then `./videogen validate examples/storyboards/hello_world_offline.json --json && ./videogen assemble examples/storyboards/hello_world_offline.json`.
 4. **Scaffold (`.env` only if absent + canonical v2 storyboard):**
-   `./videogen init --slug <slug> --lang <en|vi|multi> --visual <gemini|gateway|google-flow|offline> --tts <auto|chatterbox|vieneu|f5-tts|none|...> --aspect <9:16|16:9|1:1> --platforms <csv> [--channel-preset assets/channels/<name>.json] --json`
+   `./videogen init --slug <slug> --lang <en|vi|multi> --visual <gemini|gateway|open-media|google-flow|offline> --tts <auto|chatterbox|vieneu|f5-tts|none|...> --aspect <9:16|16:9|1:1> --platforms <csv> [--channel-preset assets/channels/<name>.json] --json`
 5. **Edit & Preflight (0 API/render spend):** Edit `storyboards/<slug>.json` (`id`, `duration_sec`, `prompt`, optional `voice: { speaker, text, voice_delay_sec }`), then `./videogen validate storyboards/<slug>.json --json && ./videogen plan storyboards/<slug>.json --stage-only --json`.
 6. **Produce, QC & Optional Publish:** `./videogen run storyboards/<slug>.json --stage-only [--max-paid-calls <N>]` and `./videogen qc <video.mp4> --storyboard storyboards/<slug>.json --json` (optional live CDP upload only with consent, auto-gated by QC unless `--skip-qc`: `./videogen upload|facebook|tiktok storyboards/<slug>.json`).
 
@@ -46,7 +46,7 @@ Compact deterministic contract for coding agents (including small local/MoE mode
   1. **Geometry:** `aspect_ratio` (`9:16`, `16:9`, `1:1`, `4:5`) & `resolution` (`1080p` Cloud Super-Res vs. `720p` Direct CDN).
   2. **Timeline:** `shots_count` × `duration_per_shot_sec` (4s, 6s, 8s, 10s) for video clips, or variable per-cut durations for static image-cut sequences.
   3. **Voice & Calibration:** `provider` (`auto`, `vieneu`, `chatterbox`, `omnivoice`, `qwen3-tts`, `kokoro`, `f5-tts`, `elevenlabs`, `none`), provider-specific voice config (`assets/voice_profiles.json` for `vieneu`, optional `ref_audio`/`voice_design`/`instruct`/`speaker`/`voice` for local engines, inline `storyboard.voice_profiles` for `elevenlabs`), `target_density_wps`, and engine parameters (`model`, `backend`, `device`, `temperature`, `watermark`, `speed`, `studio_eq`).
-  4. **Visuals & Guardrails:** `provider` (`google-flow`, `gateway`, `gemini`), `model` / `image_model` (defaults: `Omni 1.2 Flash` / `Nano Banana 3`, backward-compatible with `Omni 1.1 Flash`, `Nano Banana Pro`, `Veo 3.1`), optional `@Character` ingredient chips (`flow_mode: "ingredients"`), and prompt cleanliness guardrails.
+  4. **Visuals & Guardrails:** `provider` (`google-flow`, `gateway`, `gemini`, `open-media`), `model` / `image_model` (defaults: `Omni 1.2 Flash` / `Nano Banana 3`, backward-compatible with `Omni 1.1 Flash`, `Nano Banana Pro`, `Veo 3.1`; `open-media` fetches $0 keyless PD/CC0/CC-BY stock from NASA/Wikimedia/Internet Archive with sidecar & staged attribution), optional `@Character` ingredient chips (`flow_mode: "ingredients"`), and prompt cleanliness guardrails.
   5. **Subtitles & Typography:** `hardsub` (`true` vs. `false`) and presets (`clean`, `bouncy_neon`, `dual_zone_cinema`), or data-driven HyperFrames overlays via `./videogen podcast-short`.
   6. **Audio Mixing Bus:** 3-channel independent gain matrix (`voice_volume`, `sfx_volume`, `bgm_path`, `bgm_volume`; set `bgm_volume: 0` to omit BGM).
 
@@ -68,7 +68,7 @@ VideoGen/
 │   ├── plan.js               # Zero-side-effect execution planner & dependency preflight
 │   ├── storyboard_validator.js # Zero-dependency runtime validator & JSON-Pointer linter matching schema_v2.json
 │   ├── lifecycle.js          # Signal cleanup, atomic storyboard lockfiles, bounded timeouts, atomic I/O
-│   ├── providers/            # Unified Provider Registry (catalog, helpers, index, gemini, gateway, google_flow)
+│   ├── providers/            # Unified Provider Registry (catalog, helpers, index, gemini, gateway, open_media, google_flow)
 │   ├── cdp.js                # Unified CDP WebSocket/HTTP client, connection pool & screenshots
 │   ├── bridge.js             # Chrome remote debugging & WSL2 proxy verification
 │   ├── cdp_proxy.js          # Loopback/WSL-restricted TCP proxy (9223 -> 9222)

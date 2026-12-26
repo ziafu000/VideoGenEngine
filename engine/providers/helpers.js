@@ -427,6 +427,15 @@ function computeShotContentHash(shot = {}, options = {}) {
     parts.push(`previous_interaction_id=${String(rawPrevInteractionId).trim()}`);
   }
 
+  const rawOpenMediaId = pickDefined(
+    options.openMediaId,
+    options.open_media_id,
+    shot.open_media_id
+  );
+  if (rawOpenMediaId !== null && rawOpenMediaId !== undefined && String(rawOpenMediaId).trim() !== '') {
+    parts.push(`open_media_id=${String(rawOpenMediaId).trim()}`);
+  }
+
   return crypto.createHash('md5').update(parts.join(':')).digest('hex');
 }
 
