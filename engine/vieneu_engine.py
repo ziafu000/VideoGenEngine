@@ -2,6 +2,7 @@ import argparse
 import inspect
 import json
 import os
+import re
 import shutil
 import sys
 import subprocess
@@ -244,6 +245,11 @@ def _ensure_onnx_symlink_compat():
 
 def get_engine(backend: str = "auto"):
     effective_backend, device, vieneu_backend = resolve_backend(backend)
+    backend_install_cmd = (
+        "pip install -r requirements/vieneu-onnx.txt"
+        if effective_backend == "onnx"
+        else "pip install -r requirements/vieneu.txt"
+    )
     try:
         from vieneu import Vieneu
     except ModuleNotFoundError as exc:
@@ -252,7 +258,7 @@ def get_engine(backend: str = "auto"):
             "TTS_MISSING_DEP",
             f"Missing required Python package '{missing_pkg}' for VieNeu-TTS v3 Turbo.",
             missing_package=missing_pkg,
-            install_cmd="pip install -r requirements/vieneu.txt",
+            install_cmd=backend_install_cmd,
             fallback_suggestion='Set "tts": false (silent-cinema) or switch voice.provider.',
         )
         sys.exit(2)
@@ -264,15 +270,19 @@ def get_engine(backend: str = "auto"):
     try:
         return Vieneu(mode="v3turbo", device=device, backend=vieneu_backend)
     except TypeError:
-        # Backward compatibility for older vieneu builds or lightweight unit-test stubs without a backend kwarg
         return Vieneu(mode="v3turbo", device=device)
     except ModuleNotFoundError as exc:
         missing_pkg = getattr(exc, "name", None) or ("onnxruntime" if effective_backend == "onnx" else "torch")
+        install_cmd = (
+            "pip install -r requirements/vieneu-onnx.txt"
+            if (effective_backend == "onnx" or missing_pkg == "onnxruntime")
+            else "pip install -r requirements/vieneu.txt"
+        )
         emit_structured_error(
             "TTS_MISSING_DEP",
             f"VieNeu-TTS ({effective_backend} backend) requires missing Python package '{missing_pkg}'.",
             missing_package=missing_pkg,
-            install_cmd="pip install -r requirements/vieneu.txt",
+            install_cmd=install_cmd,
             fallback_suggestion="Install onnxruntime for CPU ONNX synthesis or switch --backend.",
         )
         sys.exit(2)
@@ -334,6 +344,7 @@ def main():
                 pass
 
     profile_name = args.profile or "default"
+    explicit_ref_audio = bool(args.ref_audio)
     temperature = args.temperature
     apply_watermark = args.apply_watermark
     region = args.region
@@ -344,9 +355,11 @@ def main():
         resolved = profiles[profile_name]
         if resolved.get("mode") == "preset":
             args.voice = resolved.get("voice", args.voice)
-            args.ref_audio = None
+            if not explicit_ref_audio:
+                args.ref_audio = None
         elif resolved.get("mode") == "clone" and resolved.get("ref_audio"):
-            args.ref_audio = resolved.get("ref_audio")
+            if not explicit_ref_audio:
+                args.ref_audio = resolved.get("ref_audio")
         if region is None and "region" in resolved:
             region = resolved["region"]
         if gender is None and "gender" in resolved:
@@ -361,6 +374,11 @@ def main():
         resolved = profiles["default"]
         if resolved.get("mode") == "preset":
             args.voice = resolved.get("voice", args.voice)
+            if not explicit_ref_audio:
+                args.ref_audio = None
+        elif resolved.get("mode") == "clone" and resolved.get("ref_audio"):
+            if not explicit_ref_audio:
+                args.ref_audio = resolved.get("ref_audio")
         if temperature is None and "temperature" in resolved:
             temperature = float(resolved["temperature"])
         if apply_watermark is None and "apply_watermark" in resolved:
@@ -378,10 +396,17 @@ def main():
     # Always validate backend upfront (fail-closed if --backend cuda without GPU)
     resolve_backend(backend)
 
-    if args.ref_audio and not os.path.exists(args.ref_audio):
-        candidate_ref = project_dir / args.ref_audio
-        if candidate_ref.exists():
-            args.ref_audio = str(candidate_ref.resolve())
+    if args.ref_audio:
+        if "\x00" in args.ref_audio or re.search(r"(?:^|[\\/])\.\.(?:$|[\\/])", args.ref_audio):
+            emit_structured_error(
+                "TTS_INVALID_ARGUMENT",
+                f"Unsafe reference audio path rejected (path traversal detected): {args.ref_audio}",
+            )
+            sys.exit(1)
+        if not os.path.exists(args.ref_audio):
+            candidate_ref = project_dir / args.ref_audio
+            if candidate_ref.exists():
+                args.ref_audio = str(candidate_ref.resolve())
 
     # Preserve compatibility with unit tests that monkeypatch get_engine = lambda: FakeEngine()
     try:

@@ -216,45 +216,11 @@ function getTtsEngineSpec(providerId) {
 }
 
 function probeTtsEngineStatus(spec, options = {}) {
-  const env = (options && options.env) || process.env;
-  if (spec.id === 'none') {
-    return { status: 'ready', installed: true, python_bin: null };
-  }
-  if (spec.id === 'elevenlabs') {
-    const renderOnline = Boolean(options && options.renderCdpOnline);
-    return {
-      status: renderOnline ? 'ready' : 'cdp_offline',
-      installed: true,
-      python_bin: null
-    };
-  }
-  const pyBin = config.resolveTtsPython(spec.id, { env });
-  if (!spec.implemented) {
-    return {
-      status: 'planned',
-      installed: false,
-      python_bin: maskPathValue(pyBin)
-    };
-  }
-  if (options && options.skipPythonProbe) {
-    return {
-      status: 'missing_dep',
-      installed: false,
-      python_bin: maskPathValue(pyBin)
-    };
-  }
-  const importsToTry = [spec.import_name, ...(spec.alt_import_names || [])].filter(Boolean);
-  let found = false;
-  for (const mod of importsToTry) {
-    if (checkPythonPackage(pyBin, mod, options)) {
-      found = true;
-      break;
-    }
-  }
+  const res = ttsProviders.checkTtsPythonAvailability(spec.id, options);
   return {
-    status: found ? 'ready' : 'missing_dep',
-    installed: found,
-    python_bin: maskPathValue(pyBin)
+    status: res.status,
+    installed: spec.requiresBridge ? true : Boolean(res.ok),
+    python_bin: res.python_bin !== undefined ? res.python_bin : null
   };
 }
 

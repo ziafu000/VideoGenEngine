@@ -19,7 +19,7 @@ const ALLOWED_DEVICES = Object.freeze(['auto', 'cuda', 'cpu']);
 
 const METADATA = Object.freeze({
   id: 'chatterbox',
-  aliases: ['chatterbox-turbo', 'chatterbox_turbo'],
+  aliases: [],
   name: 'Chatterbox-Turbo (English Expressive GPU)',
   mode: 'local-gpu',
   hardware: 'CUDA >=2 GB VRAM FP16 (CPU fallback)',
@@ -48,15 +48,11 @@ const METADATA = Object.freeze({
 });
 
 function resolveChatterboxDevice(voiceConfig = {}, env = process.env) {
-  const raw = (voiceConfig.settings && (voiceConfig.settings.device || voiceConfig.settings.backend))
+  const raw = (voiceConfig.settings && voiceConfig.settings.device)
     || voiceConfig.device
-    || voiceConfig.backend
     || (env && env.CHATTERBOX_DEVICE)
     || 'auto';
   const norm = String(raw || 'auto').trim().toLowerCase();
-  if (norm === 'onnx') {
-    throw new Error('Unsupported Chatterbox device "onnx". Allowed devices: auto, cuda, cpu.');
-  }
   if (!ALLOWED_DEVICES.includes(norm)) {
     throw new Error(`Unsupported Chatterbox device "${raw}". Allowed devices: ${ALLOWED_DEVICES.join(', ')}.`);
   }
@@ -64,12 +60,7 @@ function resolveChatterboxDevice(voiceConfig = {}, env = process.env) {
 }
 
 function resolveOptionalRefAudio(rawRef, projectDir = config.PROJECT_DIR) {
-  if (!rawRef || typeof rawRef !== 'string' || !rawRef.trim()) return null;
-  const trimmed = rawRef.trim();
-  if (trimmed.includes('\0') || /(?:^|[\\/])\.\.(?:$|[\\/])/.test(trimmed)) {
-    throw new Error(`Unsafe Chatterbox ref_audio path rejected: "${trimmed}"`);
-  }
-  return path.isAbsolute(trimmed) ? path.resolve(trimmed) : path.resolve(projectDir, trimmed);
+  return helpers.resolveSafeRefAudio(rawRef, projectDir, 'Chatterbox');
 }
 
 async function generateAllVoicesChatterbox(storyboardData, targetShotIds = null, sbPath = null, options = {}) {
@@ -93,8 +84,6 @@ async function generateAllVoicesChatterbox(storyboardData, targetShotIds = null,
     return null;
   };
   const temperature = pickNum(settings.temperature, voiceConfig.temperature);
-  const exaggeration = pickNum(settings.exaggeration, voiceConfig.exaggeration);
-  const cfgWeight = pickNum(settings.cfg_weight, voiceConfig.cfg_weight);
   const seed = pickNum(settings.seed, voiceConfig.seed);
 
   const force = Boolean(options && options.force);
@@ -144,8 +133,6 @@ async function generateAllVoicesChatterbox(storyboardData, targetShotIds = null,
       : refAudio;
     const shotRefFp = shotRef ? helpers.computeRefAudioFingerprint(shotRef) : refAudioFingerprint;
     const shotTemp = pickNum(s.voice && s.voice.temperature, temperature);
-    const shotExag = pickNum(s.voice && s.voice.exaggeration, exaggeration);
-    const shotCfg = pickNum(s.voice && s.voice.cfg_weight, cfgWeight);
     const shotSeed = pickNum(s.voice && s.voice.seed, seed);
 
     const contentHash = helpers.computeTtsShotHash({
@@ -157,8 +144,6 @@ async function generateAllVoicesChatterbox(storyboardData, targetShotIds = null,
       profile: (s.voice && s.voice.profile) || voiceConfig.profile || '',
       speed: null,
       temperature: shotTemp,
-      exaggeration: shotExag,
-      cfgWeight: shotCfg,
       seed: shotSeed,
       refAudioFingerprint: shotRefFp,
       refText: '',
@@ -195,14 +180,12 @@ async function generateAllVoicesChatterbox(storyboardData, targetShotIds = null,
       output: destFile,
       ...(shotRef && shotRef !== refAudio ? { ref_audio: shotRef } : {}),
       ...(shotTemp !== null ? { temperature: shotTemp } : {}),
-      ...(shotExag !== null ? { exaggeration: shotExag } : {}),
-      ...(shotCfg !== null ? { cfg_weight: shotCfg } : {}),
       ...(shotSeed !== null ? { seed: shotSeed } : {})
     });
   }
 
+  const generatedPending = [];
   if (pendingItems.length > 0) {
-    // Fast fail-closed missing-dependency check before spawning Python (skipped when execFn is mocked without checkPythonPkg)
     if (!hasCustomExec || typeof options.checkPythonPkg === 'function') {
       const probe = helpers.checkPythonModuleAvailable(pythonBin, [METADATA.import_name], options);
       if (!probe.ok) {
@@ -217,6 +200,12 @@ async function generateAllVoicesChatterbox(storyboardData, targetShotIds = null,
       }
     }
 
+    for (const item of pendingItems) {
+      try {
+        if (fs.existsSync(item.hashFile)) fs.unlinkSync(item.hashFile);
+      } catch {}
+    }
+
     const batchJsonPath = path.join(outDir, `chatterbox_batch_${process.pid}_${Date.now()}.json`);
     const batchPayload = pendingItems.map(item => ({
       shotId: item.shotId,
@@ -225,8 +214,6 @@ async function generateAllVoicesChatterbox(storyboardData, targetShotIds = null,
       force: true,
       ...(item.ref_audio ? { ref_audio: item.ref_audio } : {}),
       ...(item.temperature !== undefined ? { temperature: item.temperature } : {}),
-      ...(item.exaggeration !== undefined ? { exaggeration: item.exaggeration } : {}),
-      ...(item.cfg_weight !== undefined ? { cfg_weight: item.cfg_weight } : {}),
       ...(item.seed !== undefined ? { seed: item.seed } : {})
     }));
     lifecycle.writeFileAtomically(batchJsonPath, JSON.stringify(batchPayload, null, 2), 'utf8');
@@ -234,29 +221,24 @@ async function generateAllVoicesChatterbox(storyboardData, targetShotIds = null,
     const pyArgs = [
       runnerScript,
       '--batch-json', batchJsonPath,
-      '--model', model,
       '--device', device,
       '--force'
     ];
     if (refAudio) pyArgs.push('--ref-audio', refAudio);
     if (temperature !== null) pyArgs.push('--temperature', String(temperature));
-    if (exaggeration !== null) pyArgs.push('--exaggeration', String(exaggeration));
-    if (cfgWeight !== null) pyArgs.push('--cfg-weight', String(cfgWeight));
     if (seed !== null) pyArgs.push('--seed', String(seed));
 
     console.log(`\n>>> [Batch Chatterbox-Turbo] Synthesizing ${pendingItems.length} shot(s) (${model} · ${device})...`);
     try {
-      execFn(pythonBin, pyArgs, { stdio: 'inherit', timeout: lifecycle.getTtsTimeoutMs() });
+      execFn(pythonBin, pyArgs, {
+        stdio: ['ignore', 'inherit', 'pipe'],
+        maxBuffer: 10 * 1024 * 1024,
+        timeout: lifecycle.getTtsTimeoutMs()
+      });
       const missingOutputs = [];
       for (const item of pendingItems) {
         if (fs.existsSync(item.output) && fs.statSync(item.output).size > 2000) {
-          try { lifecycle.writeFileAtomically(item.hashFile, item.contentHash, 'utf8'); } catch {}
-          if (item.clauseFile) {
-            try {
-              lifecycle.writeFileAtomically(item.clauseFile, fs.readFileSync(item.output));
-              if (item.clauseHashFile) lifecycle.writeFileAtomically(item.clauseHashFile, item.contentHash, 'utf8');
-            } catch {}
-          }
+          generatedPending.push(item);
         } else {
           missingOutputs.push(item.shotId);
         }
@@ -269,6 +251,7 @@ async function generateAllVoicesChatterbox(storyboardData, targetShotIds = null,
     } catch (err) {
       const structured = helpers.parseStructuredPythonTtsError(err, METADATA, pythonBin);
       if (structured) throw structured;
+      helpers.forwardSubprocessStderr(err);
       console.error(`    [!] Chatterbox-Turbo batch synthesis error:`, err.message);
       throw err;
     } finally {
@@ -278,9 +261,19 @@ async function generateAllVoicesChatterbox(storyboardData, targetShotIds = null,
     }
   }
 
-  // Anti-voice-doubling MD5 uniqueness guard across all synthesized/cached shots in this storyboard
-  if (allShotAudioEntries.length > 1) {
-    helpers.assertUniqueAudioHashes(allShotAudioEntries, new Set(), 'Chatterbox-Turbo');
+  const seenHashes = helpers.collectOtherShotAudioHashes(shots, allShotAudioEntries, outDir);
+  if (allShotAudioEntries.length > 1 || (allShotAudioEntries.length > 0 && seenHashes.size > 0)) {
+    helpers.assertUniqueAudioHashes(allShotAudioEntries, seenHashes, 'Chatterbox-Turbo');
+  }
+
+  for (const item of generatedPending) {
+    try { lifecycle.writeFileAtomically(item.hashFile, item.contentHash, 'utf8'); } catch {}
+    if (item.clauseFile) {
+      try {
+        lifecycle.writeFileAtomically(item.clauseFile, fs.readFileSync(item.output));
+        if (item.clauseHashFile) lifecycle.writeFileAtomically(item.clauseHashFile, item.contentHash, 'utf8');
+      } catch {}
+    }
   }
 
   const masterResult = helpers.buildMasterClauseAudio(storyboardData, outDir, sbPath, options);

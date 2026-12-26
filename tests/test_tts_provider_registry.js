@@ -19,6 +19,8 @@ const capabilities = require('../engine/capabilities');
 const planMod = require('../engine/plan');
 const validator = require('../engine/storyboard_validator');
 const compositor = require('../engine/compositor');
+const initMod = require('../engine/init');
+const chatterboxProvider = require('../engine/tts_providers/chatterbox');
 const doctor = require('../engine/doctor');
 
 const PROJECT_DIR = config.PROJECT_DIR;
@@ -72,9 +74,14 @@ function runCli(args, envOverrides = {}) {
     }
 
     assert.strictEqual(ttsProviders.getTtsProvider('chatterbox').implemented, true);
-    assert.strictEqual(ttsProviders.getTtsProvider('chatterbox-turbo').id, 'chatterbox');
     assert.strictEqual(ttsProviders.getTtsProvider('f5').id, 'f5-tts');
-    assert.strictEqual(ttsProviders.getTtsProvider('vieneu-tts').id, 'vieneu');
+    assert.strictEqual(ttsProviders.getTtsProvider('f5tts').id, 'f5-tts');
+    for (const removedAlias of [
+      'chatterbox-turbo', 'chatterbox_turbo', 'vieneu-tts', 'vieneu_tts',
+      'eleven', 'eleven-labs', 'qwen3_tts', 'silent'
+    ]) {
+      assert.strictEqual(ttsProviders.getTtsProvider(removedAlias), null, `Unrequested alias "${removedAlias}" must not be registered`);
+    }
     assert.strictEqual(ttsProviders.getTtsProvider('omnivoice').implemented, false);
     assert.strictEqual(ttsProviders.getTtsProvider('qwen3-tts').implemented, false);
     assert.strictEqual(ttsProviders.getTtsProvider('kokoro').implemented, false);
@@ -109,6 +116,19 @@ function runCli(args, envOverrides = {}) {
       assert.strictEqual(ttsProviders.getTtsProvider(`${customId}-alias`).id, customId);
       assert.strictEqual(tts.resolveTtsProvider({ voice: { provider: customId } }, {}), customId);
 
+      // Custom registered TTS provider validates, lints, plans, and reports status=ready in capabilities
+      const customSb = {
+        version: '2.0',
+        project_name: 'custom_tts_ep',
+        visuals: { provider: 'offline' },
+        voice: { provider: customId, language: 'en' },
+        shots: [{ id: 'shot_01', duration_sec: 5, prompt: 'Test. CLEAN FOOTAGE ONLY. AUDIO: SFX ONLY.', voice: { text: 'Hello custom TTS.' } }]
+      };
+      const customVal = validator.validateStoryboard(customSb);
+      assert.strictEqual(customVal.valid, true, `Custom registered TTS provider must pass validateStoryboard: ${customVal.errors.join('; ')}`);
+      const customPlan = await planMod.planStoryboard(customSb, { projectDir: PROJECT_DIR, env: {} });
+      assert.strictEqual(customPlan.readiness, 'ready', 'Custom registered TTS provider must plan as ready');
+
       const provReport = await capabilities.buildProvidersReport({
         env: {},
         skipGpuProbe: true,
@@ -117,6 +137,7 @@ function runCli(args, envOverrides = {}) {
       });
       const customInProviders = provReport.domains.tts.find(t => t.id === customId);
       assert.ok(customInProviders && customInProviders.name === 'Custom Synthetic TTS', 'capabilities.buildProvidersReport must consume custom registered TTS provider');
+      assert.strictEqual(customInProviders.status, 'ready', 'Custom TTS provider with import_name: null must report status=ready, not missing_dep');
 
       const out = await tts.generateAllVoices({ voice: { provider: customId }, shots: [] }, null, null, { audioDir: tmpDir });
       assert.strictEqual(customSynthCalled, 1);
@@ -125,6 +146,56 @@ function runCli(args, envOverrides = {}) {
       assert.strictEqual(ttsProviders.unregisterTtsProvider(customId), true);
       assert.strictEqual(ttsProviders.getTtsProvider(customId), null);
     }
+
+    // Custom bridge-backed TTS provider reports cdp_offline / ready accurately via capabilities
+    const customBridgeId = `custom-bridge-tts-${process.pid}`;
+    ttsProviders.registerTtsProvider({
+      id: customBridgeId,
+      name: 'Custom Bridge TTS',
+      requiresBridge: true,
+      implemented: true,
+      async synthesizeStoryboard() { return null; }
+    });
+    try {
+      const bridgeProbeOff = capabilities.probeTtsEngineStatus(ttsProviders.getTtsProvider(customBridgeId), { renderCdpOnline: false });
+      const bridgeProbeOn = capabilities.probeTtsEngineStatus(ttsProviders.getTtsProvider(customBridgeId), { renderCdpOnline: true });
+      assert.strictEqual(bridgeProbeOff.status, 'cdp_offline');
+      assert.strictEqual(bridgeProbeOn.status, 'ready');
+    } finally {
+      ttsProviders.unregisterTtsProvider(customBridgeId);
+    }
+
+    // Typo in env.TTS_PROVIDER must emit invalid_config in plan (never PLAN_READY)
+    const typoEnvTtsPlan = await planMod.planStoryboard({
+      version: '2.0',
+      project_name: 'typo_env_tts',
+      visuals: { provider: 'offline' },
+      shots: [{ id: 'shot_01', duration_sec: 5, prompt: 'Test. CLEAN FOOTAGE ONLY. AUDIO: SFX ONLY.', voice: { text: 'Spoken line.' } }]
+    }, { projectDir: PROJECT_DIR, env: { TTS_PROVIDER: 'nonexistent_tts_typo' } });
+    assert.strictEqual(typoEnvTtsPlan.readiness, 'needs_setup');
+    assert.strictEqual(typoEnvTtsPlan.code, 'PLAN_NEEDS_SETUP');
+    assert.ok(typoEnvTtsPlan.requirements.some(r => r.id === 'tts:nonexistent_tts_typo' && r.status === 'invalid_config' && r.ok === false));
+
+    // TTS_PROVIDER=none and voice.provider="none" execute cleanly as a no-op
+    const noneEnvOut = await tts.generateAllVoices(
+      { project_name: 'none_tts_ep', shots: [{ id: 'shot_01', voice: { text: 'Silent.' } }] },
+      null, null,
+      { env: { TTS_PROVIDER: 'none' }, audioDir: tmpDir }
+    );
+    assert.strictEqual(noneEnvOut, null);
+    const noneSbOut = await tts.generateAllVoices(
+      { project_name: 'none_tts_ep', voice: { provider: 'none' }, shots: [{ id: 'shot_01', voice: { text: 'Silent.' } }] },
+      null, null,
+      { audioDir: tmpDir }
+    );
+    assert.strictEqual(noneSbOut, null);
+
+    // init --tts chatterbox emits device: "auto" (no backend alias) and resolveChatterboxDevice ignores backend
+    const cbInit = initMod.buildStarterStoryboard({ slug: 'cb_init_check', lang: 'en', visual: 'gemini', tts: 'chatterbox', aspect: '9:16' });
+    assert.strictEqual(cbInit.storyboard.voice.settings.device, 'auto');
+    assert.strictEqual(cbInit.storyboard.voice.settings.backend, undefined);
+    assert.strictEqual(chatterboxProvider.resolveChatterboxDevice({ settings: { device: 'cpu' } }, {}), 'cpu');
+    assert.strictEqual(chatterboxProvider.resolveChatterboxDevice({ settings: { backend: 'cpu' } }, {}), 'auto');
     console.log('  [PASS] TTS provider registry & single-source integration verified.\n');
 
     // =========================================================================
@@ -280,6 +351,105 @@ function runCli(args, envOverrides = {}) {
       assert.ok(jsonObj.install_cmd.includes(tc.expectedReq));
       assert.ok(typeof jsonObj.fallback_suggestion === 'string' && jsonObj.fallback_suggestion.length > 0);
     }
+
+    // VieNeu ONNX missing dependency points to torch-free requirements/vieneu-onnx.txt (runtime + plan)
+    let vnOnnxMiss = null;
+    try {
+      await tts.generateAllVoices({
+        project_name: 'missing_dep_vieneu_onnx',
+        voice: { provider: 'vieneu', language: 'vi', settings: { backend: 'onnx' } },
+        shots: [{ id: 'shot_01', duration_sec: 4, voice: { text: 'Xin chào ONNX.' } }]
+      }, null, null, {
+        audioDir: tmpDir,
+        checkPythonPkg: () => false,
+        execFn: () => { throw new Error('Should never spawn Python when pre-check fails'); }
+      });
+    } catch (err) {
+      vnOnnxMiss = err;
+    }
+    assert.ok(vnOnnxMiss && tts.isTtsMissingDepError(vnOnnxMiss));
+    assert.strictEqual(vnOnnxMiss.install_cmd, 'pip install -r requirements/vieneu-onnx.txt');
+
+    const vnOnnxPlan = await planMod.planStoryboard({
+      version: '2.0',
+      project_name: 'plan_vn_onnx',
+      visuals: { provider: 'offline' },
+      voice: { provider: 'vieneu', language: 'vi', settings: { backend: 'onnx' } },
+      shots: [{ id: 'shot_01', duration_sec: 4, prompt: 'Test. CLEAN FOOTAGE ONLY. AUDIO: SFX ONLY.', voice: { text: 'Xin chào ONNX.' } }]
+    }, { projectDir: PROJECT_DIR, env: {}, checkPythonPkg: () => false });
+    const vnOnnxReq = vnOnnxPlan.requirements.find(r => r.id === 'tts:vieneu');
+    assert.strictEqual(vnOnnxReq && vnOnnxReq.install_cmd, 'pip install -r requirements/vieneu-onnx.txt');
+
+    // Validation & linter cover voice.settings.ref_audio and per-shot voice fields
+    const badVoiceFieldsSb = {
+      version: '2.0',
+      project_name: 'bad_voice_fields',
+      visuals: { provider: 'offline' },
+      voice: {
+        provider: 'chatterbox',
+        settings: { ref_audio: '../../evil_settings.wav' }
+      },
+      shots: [{
+        id: 'shot_01',
+        duration_sec: 4,
+        prompt: 'Test. CLEAN FOOTAGE ONLY. AUDIO: SFX ONLY.',
+        voice: {
+          text: 'Hello.',
+          ref_audio: '../evil_shot.wav',
+          voice: 123,
+          profile: 456,
+          temperature: 9.5,
+          seed: 1.5
+        }
+      }]
+    };
+    const badVoiceRes = validator.validateStoryboard(badVoiceFieldsSb);
+    assert.strictEqual(badVoiceRes.valid, false);
+    for (const expectedPtr of [
+      '$.voice.settings.ref_audio',
+      '$.shots[0].voice.ref_audio',
+      '$.shots[0].voice.voice',
+      '$.shots[0].voice.profile',
+      '$.shots[0].voice.temperature',
+      '$.shots[0].voice.seed'
+    ]) {
+      assert.ok(badVoiceRes.errors.some(e => e.includes(expectedPtr)), `validateStoryboard must flag ${expectedPtr}: ${badVoiceRes.errors.join('; ')}`);
+    }
+
+    const missingRefLint = validator.lintStoryboard({
+      version: '2.0',
+      project_name: 'missing_ref_lint',
+      visuals: { provider: 'offline' },
+      voice: {
+        provider: 'chatterbox',
+        settings: { ref_audio: 'assets/voices/missing_settings_ref.wav' }
+      },
+      shots: [{
+        id: 'shot_01',
+        duration_sec: 4,
+        prompt: 'Test. CLEAN FOOTAGE ONLY. AUDIO: SFX ONLY.',
+        voice: { text: 'Hello.', ref_audio: 'assets/voices/missing_shot_ref.wav' }
+      }]
+    }, { projectDir: PROJECT_DIR });
+    assert.strictEqual(missingRefLint.ok, false);
+    const missingRefPaths = missingRefLint.errors.map(e => `${e.code}@${e.path}`);
+    assert.ok(missingRefPaths.includes('MISSING_ASSET_FILE@/voice/settings/ref_audio'));
+    assert.ok(missingRefPaths.includes('MISSING_ASSET_FILE@/shots/0/voice/ref_audio'));
+
+    // Runtime adapters (vieneu, f5-tts, chatterbox) all reject path traversal & null bytes in ref_audio
+    for (const badRef of ['../../etc/passwd', 'voice\0.wav']) {
+      for (const prov of ['chatterbox', 'vieneu', 'f5-tts']) {
+        await assert.rejects(
+          () => tts.generateAllVoices({
+            project_name: `unsafe_ref_${prov.replace(/[^a-z0-9]/g, '_')}`,
+            voice: { provider: prov, ref_audio: badRef },
+            shots: [{ id: 'shot_01', duration_sec: 4, voice: { text: 'Hello.' } }]
+          }, null, null, { audioDir: tmpDir, execFn: () => { throw new Error('must not exec'); } }),
+          /Unsafe .*ref_audio path rejected/i,
+          `${prov} must reject unsafe ref_audio "${badRef}"`
+        );
+      }
+    }
     console.log('  [PASS] Structured JSON-serializable TTS_MISSING_DEP errors verified.\n');
 
     // =========================================================================
@@ -310,16 +480,16 @@ function runCli(args, envOverrides = {}) {
       temperature: 0.8,
       preserveTags: true
     });
-    const chatterboxStdHash = tts.computeTtsShotHash({
+    const chatterboxCpuHash = tts.computeTtsShotHash({
       provider: 'chatterbox',
-      model: 'standard',
-      backend: 'cuda',
+      model: 'turbo',
+      backend: 'cpu',
       text: 'Hello [chuckle] world.',
       temperature: 0.8,
       preserveTags: true
     });
     assert.notStrictEqual(baseHash, onnxHash, 'Switching VieNeu backend cuda <-> onnx must invalidate cache hash');
-    assert.notStrictEqual(chatterboxHash, chatterboxStdHash, 'Switching Chatterbox model turbo <-> standard must invalidate cache hash');
+    assert.notStrictEqual(chatterboxHash, chatterboxCpuHash, 'Switching Chatterbox device cuda <-> cpu must invalidate cache hash');
 
     // VieNeu adapter passes --backend and invalidates cache when backend switches cuda <-> onnx
     const vnAudioRoot = path.join(tmpDir, 'vn_cache_audio');
@@ -379,28 +549,55 @@ function runCli(args, envOverrides = {}) {
     await tts.generateAllVoices(cbSb, null, null, { audioDir: cbAudioRoot, execFn: mockCbExec });
     assert.strictEqual(cbCallCount, 1, 'Unchanged Chatterbox storyboard must hit cache');
 
-    // Anti-doubling MD5 guard catches byte-identical audio across distinct shots
-    const dupSb = {
-      project_name: 'cb_dup_guard',
-      voice: { provider: 'chatterbox', language: 'en', settings: { model: 'turbo', device: 'cpu' } },
-      shots: [
-        { id: 'shot_01', duration_sec: 4, voice: { text: 'Line one [chuckle].' } },
-        { id: 'shot_02', duration_sec: 4, voice: { text: 'Line two [laugh].' } }
-      ]
-    };
+    // Anti-doubling MD5 guard catches byte-identical audio BEFORE writing .hash sidecars (no cache poisoning)
     const dupSample = path.join(tmpDir, 'identical.mp3');
     createSyntheticMp3(dupSample, 1.1, 440);
-    await assert.rejects(
-      () => tts.generateAllVoices(dupSb, null, null, {
-        audioDir: cbAudioRoot,
-        execFn: (pyBin, args) => {
-          const items = JSON.parse(fs.readFileSync(args[args.indexOf('--batch-json') + 1], 'utf8'));
-          for (const item of items) fs.copyFileSync(dupSample, item.output);
-        }
-      }),
-      (err) => err && err.code === 'TTS_DUPLICATE_AUDIO',
-      'Chatterbox adapter must fail closed on duplicate audio MD5 across distinct shots'
-    );
+    for (const [prov, slug, lang] of [
+      ['chatterbox', 'cb_dup_guard', 'en'],
+      ['vieneu', 'vn_dup_guard', 'vi']
+    ]) {
+      const dupSb = {
+        project_name: slug,
+        voice: { provider: prov, language: lang },
+        shots: [
+          { id: 'shot_01', clause_id: 'clause_001', duration_sec: 4, voice: { text: 'Line one [chuckle].' } },
+          { id: 'shot_02', clause_id: 'clause_002', duration_sec: 4, voice: { text: 'Line two [laugh].' } }
+        ]
+      };
+      await assert.rejects(
+        () => tts.generateAllVoices(dupSb, null, null, {
+          audioDir: cbAudioRoot,
+          execFn: (pyBin, args) => {
+            const items = JSON.parse(fs.readFileSync(args[args.indexOf('--batch-json') + 1], 'utf8'));
+            for (const item of items) fs.copyFileSync(dupSample, item.output);
+          }
+        }),
+        (err) => err && err.code === 'TTS_DUPLICATE_AUDIO',
+        `${prov} adapter must fail closed on duplicate audio MD5 across distinct shots`
+      );
+      const dupOutDir = path.join(cbAudioRoot, slug);
+      assert.strictEqual(fs.existsSync(path.join(dupOutDir, '.voice_shot_01.hash')), false, `${prov} must not persist .hash sidecar on duplicate audio`);
+      assert.strictEqual(fs.existsSync(path.join(dupOutDir, '.voice_shot_02.hash')), false, `${prov} must not persist .hash sidecar on duplicate audio`);
+      assert.strictEqual(fs.existsSync(path.join(dupOutDir, 'voice_clause_001.mp3')), false, `${prov} must not persist clause copy on duplicate audio`);
+
+      // Single-shot targetShotIds retry must still catch duplicate against existing non-target shot audio
+      const singleDupSlug = `${slug}_single`;
+      const singleOutDir = path.join(cbAudioRoot, singleDupSlug);
+      fs.mkdirSync(singleOutDir, { recursive: true });
+      fs.copyFileSync(dupSample, path.join(singleOutDir, 'voice_shot_01.mp3'));
+      await assert.rejects(
+        () => tts.generateAllVoices({ ...dupSb, project_name: singleDupSlug }, ['shot_02'], null, {
+          audioDir: cbAudioRoot,
+          execFn: (pyBin, args) => {
+            const items = JSON.parse(fs.readFileSync(args[args.indexOf('--batch-json') + 1], 'utf8'));
+            for (const item of items) fs.copyFileSync(dupSample, item.output);
+          }
+        }),
+        (err) => err && err.code === 'TTS_DUPLICATE_AUDIO',
+        `${prov} single-shot targetShotIds retry must fail closed when audio duplicates existing non-target shot`
+      );
+      assert.strictEqual(fs.existsSync(path.join(singleOutDir, '.voice_shot_02.hash')), false, `${prov} single-shot retry must not poison .hash on duplicate`);
+    }
     console.log('  [PASS] Cache key hardening, tag preservation & anti-doubling MD5 guard verified.\n');
 
     // =========================================================================
@@ -414,10 +611,11 @@ function runCli(args, envOverrides = {}) {
     // 5a. py_compile syntax verification
     execFileSync(PY_CMD, ['-m', 'py_compile', chatterboxPy, vieneuPy], { stdio: 'pipe' });
 
-    // 5b. --help works with zero heavy packages installed
+    // 5b. --help works with zero heavy packages installed (and omits removed standard-mode flags)
     const cbHelp = spawnSync(PY_CMD, [chatterboxPy, '--help'], { encoding: 'utf8' });
     assert.strictEqual(cbHelp.status, 0, `chatterbox_engine.py --help failed: ${cbHelp.stderr}`);
     assert.ok(cbHelp.stdout.includes('--batch-json') && cbHelp.stdout.includes('--ref-audio') && cbHelp.stdout.includes('--device'));
+    assert.ok(!cbHelp.stdout.includes('--exaggeration') && !cbHelp.stdout.includes('--cfg-weight') && !cbHelp.stdout.includes('--model'));
 
     const vnHelp = spawnSync(PY_CMD, [vieneuPy, '--help'], { encoding: 'utf8' });
     assert.strictEqual(vnHelp.status, 0, `vieneu_engine.py --help failed: ${vnHelp.stderr}`);
@@ -454,7 +652,8 @@ function runCli(args, envOverrides = {}) {
     assert.ok(parsedCbErr && tts.isTtsMissingDepError(parsedCbErr), 'parseStructuredPythonTtsError must decode chatterbox structured JSON');
     assert.strictEqual(parsedCbErr.missing_package, 'chatterbox-tts');
 
-    // 5e. chatterbox_engine.py fails closed on --device cuda when CUDA is unavailable
+    // 5e. chatterbox_engine.py fails closed on --device cuda when CUDA is unavailable,
+    //     and JS adapters capture real subprocess stderr so structured errors propagate end-to-end
     const cbNoCudaRes = spawnSync(PY_CMD, [
       chatterboxPy, '--text', 'Hello', '--output', path.join(tmpDir, 'nocuda.wav'), '--device', 'cuda'
     ], {
@@ -463,6 +662,55 @@ function runCli(args, envOverrides = {}) {
     });
     assert.strictEqual(cbNoCudaRes.status, 1);
     assert.ok(cbNoCudaRes.stderr.includes('TTS_DEVICE_UNAVAILABLE'));
+
+    const prevPyPath = process.env.PYTHONPATH;
+    process.env.PYTHONPATH = missingCbStubDir;
+    try {
+      await assert.rejects(
+        () => tts.generateAllVoices({
+          project_name: 'cb_stderr_capture',
+          voice: { provider: 'chatterbox', language: 'en', settings: { device: 'cpu' } },
+          shots: [{ id: 'shot_01', duration_sec: 4, voice: { text: 'Test stderr capture.' } }]
+        }, null, null, { audioDir: tmpDir, pythonBin: PY_CMD, checkPythonPkg: () => true }),
+        (err) => err && err.code === 'TTS_MISSING_DEP' && err.missing_package === 'chatterbox-tts',
+        'chatterbox.js must capture real Python stderr and propagate TTS_MISSING_DEP'
+      );
+
+      await assert.rejects(
+        () => tts.generateAllVoices({
+          project_name: 'cb_nocuda_capture',
+          voice: { provider: 'chatterbox', language: 'en', settings: { device: 'cuda' } },
+          shots: [{ id: 'shot_01', duration_sec: 4, voice: { text: 'Test cuda error capture.' } }]
+        }, null, null, { audioDir: tmpDir, pythonBin: PY_CMD, checkPythonPkg: () => true }),
+        (err) => err && err.code === 'TTS_DEVICE_UNAVAILABLE',
+        'chatterbox.js must capture real Python stderr and propagate TTS_DEVICE_UNAVAILABLE'
+      );
+    } finally {
+      if (prevPyPath === undefined) delete process.env.PYTHONPATH; else process.env.PYTHONPATH = prevPyPath;
+    }
+
+    // f5.js batch captures real subprocess stderr (ModuleNotFoundError -> TTS_MISSING_DEP without N per-shot retries)
+    const missingF5StubDir = path.join(tmpDir, 'missing_f5_stub');
+    fs.mkdirSync(missingF5StubDir, { recursive: true });
+    fs.writeFileSync(path.join(missingF5StubDir, 'torch.py'), 'raise ModuleNotFoundError("No module named \'torch\'", name="torch")\n', 'utf8');
+    const prevPyPathF5 = process.env.PYTHONPATH;
+    process.env.PYTHONPATH = missingF5StubDir;
+    try {
+      await assert.rejects(
+        () => tts.generateAllVoices({
+          project_name: 'f5_stderr_capture',
+          voice: { provider: 'f5-tts', language: 'en' },
+          shots: [
+            { id: 'shot_01', duration_sec: 4, voice: { text: 'First shot line.' } },
+            { id: 'shot_02', duration_sec: 4, voice: { text: 'Second shot line.' } }
+          ]
+        }, null, null, { audioDir: tmpDir, pythonBin: PY_CMD, checkPythonPkg: () => true }),
+        (err) => err && err.code === 'TTS_MISSING_DEP' && err.missing_package === 'torch',
+        'f5.js batch must capture real Python stderr and rethrow TTS_MISSING_DEP immediately'
+      );
+    } finally {
+      if (prevPyPathF5 === undefined) delete process.env.PYTHONPATH; else process.env.PYTHONPATH = prevPyPathF5;
+    }
 
     // 5f. chatterbox_engine.py full mock execution (WAV + MP3 + ref_audio + paralinguistic tag preservation)
     const cbStubDir = path.join(tmpDir, 'cb_stubs');
@@ -533,20 +781,25 @@ function runCli(args, envOverrides = {}) {
     assert.strictEqual(loggedCalls[0].audio_prompt_path, refWav);
     assert.strictEqual(loggedCalls[0].temperature, 0.75);
 
-    // 5g. vieneu_engine.py --backend cuda|onnx|auto (torch-free ONNX + fail-closed CUDA without GPU)
+    // 5g. vieneu_engine.py --backend cuda|onnx|auto (torch-free ONNX, --ref-audio preserved over default profile,
+    //     missing onnxruntime points to requirements/vieneu-onnx.txt, and fail-closed CUDA without GPU)
     const vnOnnxStubDir = path.join(tmpDir, 'vn_onnx_stubs');
     fs.mkdirSync(path.join(vnOnnxStubDir, 'vieneu'), { recursive: true });
     const vnLogPath = path.join(tmpDir, 'vn_calls.jsonl');
+    const vnInferLogPath = path.join(tmpDir, 'vn_infer.jsonl');
     // Deliberately make `import torch` fail with ModuleNotFoundError to prove torch-free ONNX CPU synthesis!
     fs.writeFileSync(path.join(vnOnnxStubDir, 'torch.py'), 'raise ModuleNotFoundError("No module named \'torch\'", name="torch")\n', 'utf8');
     fs.writeFileSync(path.join(vnOnnxStubDir, 'vieneu', '__init__.py'), [
       'import json, math, struct, wave',
       `VN_LOG = ${JSON.stringify(vnLogPath)}`,
+      `VN_INFER_LOG = ${JSON.stringify(vnInferLogPath)}`,
       'class Vieneu:',
       '    def __init__(self, mode="v3turbo", device="cpu", backend="auto"):',
       '        with open(VN_LOG, "a", encoding="utf-8") as f:',
       '            f.write(json.dumps({"mode": mode, "device": device, "backend": backend}) + "\\n")',
       '    def infer(self, **kwargs):',
+      '        with open(VN_INFER_LOG, "a", encoding="utf-8") as f:',
+      '            f.write(json.dumps({"ref_audio": kwargs.get("ref_audio"), "voice": kwargs.get("voice")}) + "\\n")',
       '        return [0.2 * math.sin(2 * math.pi * 440 * i / 48000) for i in range(12000)]',
       '    def save(self, audio, filepath):',
       '        with wave.open(filepath, "wb") as wf:',
@@ -575,9 +828,49 @@ function runCli(args, envOverrides = {}) {
     });
     assert.strictEqual(vnAutoRes.status, 0, `vieneu_engine.py --backend auto (torch-free) failed: ${vnAutoRes.stderr}`);
 
+    // Explicit --ref-audio alongside --profile default must NOT be clobbered to None by default preset profile
+    const vnRefOut = path.join(tmpDir, 'vn_ref_clone.wav');
+    const vnRefRes = spawnSync(PY_CMD, [
+      vieneuPy, '--text', 'Clone test.', '--output', vnRefOut, '--profile', 'default', '--ref-audio', refWav, '--backend', 'onnx'
+    ], {
+      encoding: 'utf8',
+      env: { ...process.env, PYTHONPATH: vnOnnxStubDir }
+    });
+    assert.strictEqual(vnRefRes.status, 0, `vieneu_engine.py --profile default --ref-audio failed: ${vnRefRes.stderr}`);
+    const vnInfers = fs.readFileSync(vnInferLogPath, 'utf8').trim().split('\n').map(l => JSON.parse(l));
+    assert.strictEqual(vnInfers[2].ref_audio, refWav, 'vieneu_engine.py must preserve explicit --ref-audio over default preset profile');
+    assert.strictEqual(vnInfers[2].voice, null, 'vieneu_engine.py must invoke clone ref_audio instead of preset voice when --ref-audio is passed');
+
     const vnLogged = fs.readFileSync(vnLogPath, 'utf8').trim().split('\n').map(l => JSON.parse(l));
     assert.deepStrictEqual(vnLogged[0], { mode: 'v3turbo', device: 'cpu', backend: 'onnx' });
     assert.deepStrictEqual(vnLogged[1], { mode: 'v3turbo', device: 'cpu', backend: 'onnx' });
+
+    // Missing onnxruntime under --backend onnx emits install_cmd: pip install -r requirements/vieneu-onnx.txt
+    // and vieneu.js captures real subprocess stderr to propagate it as TTS_MISSING_DEP
+    const vnMissingOrtDir = path.join(tmpDir, 'vn_missing_ort');
+    fs.mkdirSync(path.join(vnMissingOrtDir, 'vieneu'), { recursive: true });
+    fs.writeFileSync(path.join(vnMissingOrtDir, 'torch.py'), 'raise ModuleNotFoundError("No module named \'torch\'", name="torch")\n', 'utf8');
+    fs.writeFileSync(path.join(vnMissingOrtDir, 'vieneu', '__init__.py'), [
+      'class Vieneu:',
+      '    def __init__(self, **kwargs):',
+      '        raise ModuleNotFoundError("No module named \'onnxruntime\'", name="onnxruntime")'
+    ].join('\n') + '\n', 'utf8');
+
+    const prevPyPathVn = process.env.PYTHONPATH;
+    process.env.PYTHONPATH = vnMissingOrtDir;
+    try {
+      await assert.rejects(
+        () => tts.generateAllVoices({
+          project_name: 'vn_ort_stderr_capture',
+          voice: { provider: 'vieneu', language: 'vi', settings: { backend: 'onnx' } },
+          shots: [{ id: 'shot_01', duration_sec: 4, voice: { text: 'Xin chào.' } }]
+        }, null, null, { audioDir: tmpDir, pythonBin: PY_CMD, checkPythonPkg: () => true }),
+        (err) => err && err.code === 'TTS_MISSING_DEP' && err.missing_package === 'onnxruntime' && err.install_cmd === 'pip install -r requirements/vieneu-onnx.txt',
+        'vieneu.js must capture real Python stderr and report requirements/vieneu-onnx.txt when onnxruntime is missing'
+      );
+    } finally {
+      if (prevPyPathVn === undefined) delete process.env.PYTHONPATH; else process.env.PYTHONPATH = prevPyPathVn;
+    }
 
     // --backend cuda without CUDA must fail closed with TTS_BACKEND_UNAVAILABLE
     const vnCudaFail = spawnSync(PY_CMD, [

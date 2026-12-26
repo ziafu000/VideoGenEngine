@@ -34,7 +34,7 @@ const PLANNED_TTS_PROVIDERS = Object.freeze([
   }),
   Object.freeze({
     id: 'qwen3-tts',
-    aliases: ['qwen3_tts'],
+    aliases: [],
     name: 'Qwen3-TTS (Voice Design)',
     mode: 'local-gpu',
     hardware: 'CUDA >=8 GB VRAM',
@@ -82,7 +82,7 @@ const PLANNED_TTS_PROVIDERS = Object.freeze([
 
 const NONE_TTS_PROVIDER = Object.freeze({
   id: 'none',
-  aliases: ['silent'],
+  aliases: [],
   name: 'Silent-Cinema (No TTS)',
   mode: 'offline',
   hardware: 'CPU only',
@@ -101,7 +101,11 @@ const NONE_TTS_PROVIDER = Object.freeze({
   capabilities: { tts: false, voice_cloning: false, paralinguistic_tags: false, batch: false, onnx_cpu: false },
   setup_hint: 'Set "tts": false or "mode": "cinema_silent".',
   fix_command: null,
-  fallback_suggestion: null
+  fallback_suggestion: null,
+  async synthesizeStoryboard() {
+    console.log('[-] TTS provider set to "none" (silent-cinema) -> Skipping voice synthesis.');
+    return null;
+  }
 });
 
 module.exports = {

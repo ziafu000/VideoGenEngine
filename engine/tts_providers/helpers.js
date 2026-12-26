@@ -188,9 +188,26 @@ function computeRefAudioFingerprint(refAudioPath) {
   }
 }
 
+function resolveSafeRefAudio(rawRef, projectDir = config.PROJECT_DIR, providerLabel = 'TTS') {
+  if (!rawRef || typeof rawRef !== 'string' || !rawRef.trim()) return null;
+  const trimmed = rawRef.trim();
+  if (trimmed.includes('\0') || /(?:^|[\\/])\.\.(?:$|[\\/])/.test(trimmed)) {
+    throw new Error(`Unsafe ${providerLabel} ref_audio path rejected: "${trimmed}"`);
+  }
+  return path.isAbsolute(trimmed) ? path.resolve(trimmed) : path.resolve(projectDir, trimmed);
+}
+
+function forwardSubprocessStderr(err) {
+  if (!err || !err.stderr) return;
+  const text = Buffer.isBuffer(err.stderr) ? err.stderr.toString('utf8') : String(err.stderr);
+  if (text.trim()) {
+    process.stderr.write(text.endsWith('\n') ? text : `${text}\n`);
+  }
+}
+
 /**
  * Compute deterministic SHA-256 content hash for a TTS shot across provider, model, backend,
- * text, voice/profile, speed/temperature/exaggeration/cfgWeight, reference audio/text, and studio EQ.
+ * text, voice/profile, speed/temperature/seed, reference audio/text, and studio EQ.
  */
 function computeTtsShotHash({
   provider = '',
@@ -201,8 +218,6 @@ function computeTtsShotHash({
   profile = '',
   speed = null,
   temperature = null,
-  exaggeration = null,
-  cfgWeight = null,
   seed = null,
   refAudioFingerprint = '',
   refText = '',
@@ -224,8 +239,6 @@ function computeTtsShotHash({
     profile: profile ? String(profile).trim() : '',
     speed: normNum(speed),
     temperature: normNum(temperature),
-    exaggeration: normNum(exaggeration),
-    cfgWeight: normNum(cfgWeight),
     seed: normNum(seed),
     refAudioFingerprint: refAudioFingerprint ? String(refAudioFingerprint) : '',
     refText: refText ? String(refText).trim() : '',
@@ -258,6 +271,24 @@ function shouldSkipCachedTts(destFile, hashFile, contentHash) {
 
 function hashFileMd5(filePath) {
   return crypto.createHash('md5').update(fs.readFileSync(filePath)).digest('hex');
+}
+
+function collectOtherShotAudioHashes(shots = [], includedEntries = [], outDir) {
+  const seenHashes = new Set();
+  if (!Array.isArray(shots) || !outDir) return seenHashes;
+  const includedIds = new Set(includedEntries.map(e => e && e.shotId).filter(Boolean));
+  for (let i = 0; i < shots.length; i++) {
+    const s = shots[i];
+    if (!s || isContinuationSubCut(s, i, shots)) continue;
+    const rawSId = s.id || `shot_${String(i + 1).padStart(2, '0')}`;
+    const sId = config.sanitizeIdentifier(String(rawSId), `shot_${String(i + 1).padStart(2, '0')}`);
+    if (includedIds.has(sId)) continue;
+    const existingFile = resolveSafeAudioFile(outDir, `voice_${sId}.mp3`);
+    if (fs.existsSync(existingFile) && fs.statSync(existingFile).size > 2000) {
+      seenHashes.add(hashFileMd5(existingFile));
+    }
+  }
+  return seenHashes;
 }
 
 /**
@@ -650,12 +681,15 @@ module.exports = {
   getShotVoiceoverText,
   isNonSpokenMarker,
   resolveSafeAudioFile,
+  resolveSafeRefAudio,
+  forwardSubprocessStderr,
   resolveEpisodeAudioDir,
   probeAudioDuration,
   computeRefAudioFingerprint,
   computeTtsShotHash,
   shouldSkipCachedTts,
   hashFileMd5,
+  collectOtherShotAudioHashes,
   assertUniqueAudioHashes,
   buildMissingTtsDepError,
   isTtsMissingDepError,

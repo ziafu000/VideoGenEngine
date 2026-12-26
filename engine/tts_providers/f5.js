@@ -56,8 +56,8 @@ async function generateAllVoicesF5(storyboardData, targetShotIds = null, sbPath 
   const settings = (voiceConfig.settings && typeof voiceConfig.settings === 'object') ? voiceConfig.settings : {};
   const defaultSpeed = parseFloat((env && env.F5_SPEED) || '0.90');
   const speed = voiceConfig.speed || settings.speed || defaultSpeed;
-  const rawRef = voiceConfig.ref_audio || (env && env.F5_REF_AUDIO) || DEFAULT_F5_REF_AUDIO;
-  const refAudio = path.isAbsolute(rawRef) ? rawRef : path.resolve(config.PROJECT_DIR, rawRef);
+  const rawRef = voiceConfig.ref_audio || settings.ref_audio || (env && env.F5_REF_AUDIO) || DEFAULT_F5_REF_AUDIO;
+  const refAudio = helpers.resolveSafeRefAudio(rawRef, (options && options.projectDir) || config.PROJECT_DIR, 'F5-TTS');
   const refText = voiceConfig.ref_text || (env && env.F5_REF_TEXT) || DEFAULT_F5_REF_TEXT;
   const studioEq = voiceConfig.studio_eq !== false;
   const model = String(settings.model || voiceConfig.model || 'F5TTS_v1_Base').trim() || 'F5TTS_v1_Base';
@@ -157,7 +157,11 @@ async function generateAllVoicesF5(storyboardData, targetShotIds = null, sbPath 
     if (!studioEq) cmdArgs.push('--no-studio-eq');
     let batchSucceeded = false;
     try {
-      execFn(pythonBin, cmdArgs, { stdio: 'inherit', timeout: lifecycle.getTtsTimeoutMs() });
+      execFn(pythonBin, cmdArgs, {
+        stdio: ['ignore', 'inherit', 'pipe'],
+        maxBuffer: 10 * 1024 * 1024,
+        timeout: lifecycle.getTtsTimeoutMs()
+      });
       const missingBatchOutputs = [];
       for (const item of pendingItems) {
         if (fs.existsSync(item.output) && fs.statSync(item.output).size > 2000) {
@@ -178,9 +182,10 @@ async function generateAllVoicesF5(storyboardData, targetShotIds = null, sbPath 
       batchSucceeded = true;
     } catch (err) {
       const structured = helpers.parseStructuredPythonTtsError(err, METADATA, pythonBin);
-      if (structured && helpers.isTtsMissingDepError(structured)) {
+      if (structured) {
         throw structured;
       }
+      helpers.forwardSubprocessStderr(err);
       console.error(`    [!] Batch F5-TTS failed, falling back to per-shot synthesis:`, err.message);
     } finally {
       try {
@@ -272,7 +277,11 @@ async function generateAllVoicesF5(storyboardData, targetShotIds = null, sbPath 
     }
 
     try {
-      execFn(pythonBin, cmdArgs, { stdio: 'inherit', timeout: lifecycle.getTtsTimeoutMs() });
+      execFn(pythonBin, cmdArgs, {
+        stdio: ['ignore', 'inherit', 'pipe'],
+        maxBuffer: 10 * 1024 * 1024,
+        timeout: lifecycle.getTtsTimeoutMs()
+      });
       if (fs.existsSync(destFile) && fs.statSync(destFile).size > 2000) {
         try { lifecycle.writeFileAtomically(hashFile, contentHash, 'utf8'); } catch {}
         if (clauseFile) {
@@ -288,6 +297,7 @@ async function generateAllVoicesF5(storyboardData, targetShotIds = null, sbPath 
     } catch (err) {
       const structured = helpers.parseStructuredPythonTtsError(err, METADATA, pythonBin);
       if (structured) throw structured;
+      helpers.forwardSubprocessStderr(err);
       console.error(`    [!] Lỗi khi sinh voice cho ${shotId}:`, err.message);
       throw new Error(`[F5-TTS Error] Sinh voice thất bại cho ${shotId}: ${err.message}`);
     }

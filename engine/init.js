@@ -325,7 +325,7 @@ function buildStarterStoryboard(options = {}) {
     if (tts === 'chatterbox') {
       voiceObj.settings = {
         model: 'turbo',
-        backend: 'auto',
+        device: 'auto',
         temperature: 0.8
       };
     }

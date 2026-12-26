@@ -220,8 +220,8 @@ def resolve_device(requested_device: str, torch_mod) -> str:
     return "cuda" if has_cuda else "cpu"
 
 
-def load_chatterbox_model(model_name: str = "turbo", device: str = "auto"):
-    """Lazy-load torch and Chatterbox-Turbo (or standard ChatterboxTTS) with structured missing-dep reporting."""
+def load_chatterbox_model(device: str = "auto"):
+    """Lazy-load torch and Chatterbox-Turbo with structured missing-dep reporting."""
     try:
         import torch
     except ModuleNotFoundError:
@@ -234,30 +234,12 @@ def load_chatterbox_model(model_name: str = "turbo", device: str = "auto"):
         sys.exit(2)
 
     resolved_device = resolve_device(device, torch)
-    norm_model = (model_name or "turbo").strip().lower()
 
-    model_cls = None
     try:
-        if norm_model in ("turbo", "chatterbox-turbo", "chatterbox_turbo"):
-            try:
-                from chatterbox.tts_turbo import ChatterboxTurboTTS
-                model_cls = ChatterboxTurboTTS
-            except ImportError:
-                from chatterbox.tts import ChatterboxTTS
-                model_cls = ChatterboxTTS
-        elif norm_model in ("standard", "chatterbox", "default"):
-            from chatterbox.tts import ChatterboxTTS
-            model_cls = ChatterboxTTS
-        else:
-            try:
-                from chatterbox.tts_turbo import ChatterboxTurboTTS
-                model_cls = ChatterboxTurboTTS
-            except ImportError:
-                from chatterbox.tts import ChatterboxTTS
-                model_cls = ChatterboxTTS
+        from chatterbox.tts_turbo import ChatterboxTurboTTS
     except ModuleNotFoundError as exc:
         missing_pkg = getattr(exc, "name", None) or "chatterbox-tts"
-        if missing_pkg == "chatterbox":
+        if missing_pkg == "chatterbox" or missing_pkg.startswith("chatterbox."):
             missing_pkg = "chatterbox-tts"
         emit_structured_error(
             "TTS_MISSING_DEP",
@@ -268,13 +250,13 @@ def load_chatterbox_model(model_name: str = "turbo", device: str = "auto"):
         sys.exit(2)
 
     try:
-        sig = inspect.signature(model_cls.from_pretrained)
+        sig = inspect.signature(ChatterboxTurboTTS.from_pretrained)
         if "device" in sig.parameters:
-            engine = model_cls.from_pretrained(device=resolved_device)
+            engine = ChatterboxTurboTTS.from_pretrained(device=resolved_device)
         else:
-            engine = model_cls.from_pretrained(resolved_device)
+            engine = ChatterboxTurboTTS.from_pretrained(resolved_device)
     except TypeError:
-        engine = model_cls.from_pretrained(resolved_device)
+        engine = ChatterboxTurboTTS.from_pretrained(resolved_device)
 
     return engine, resolved_device, torch
 
@@ -323,7 +305,7 @@ def estimate_waveform_samples(wav) -> int:
         return 0
 
 
-def build_generate_kwargs(engine, ref_audio=None, temperature=None, exaggeration=None, cfg_weight=None) -> dict:
+def build_generate_kwargs(engine, ref_audio=None, temperature=None) -> dict:
     """Forward only supported optional kwargs to model.generate()."""
     kwargs = {}
     try:
@@ -341,10 +323,6 @@ def build_generate_kwargs(engine, ref_audio=None, temperature=None, exaggeration
         kwargs["audio_prompt_path"] = ref_audio
     if temperature is not None and allow("temperature"):
         kwargs["temperature"] = float(temperature)
-    if exaggeration is not None and allow("exaggeration"):
-        kwargs["exaggeration"] = float(exaggeration)
-    if cfg_weight is not None and allow("cfg_weight"):
-        kwargs["cfg_weight"] = float(cfg_weight)
     return kwargs
 
 
@@ -357,14 +335,9 @@ def main():
     parser.add_argument(
         "--batch-json",
         default=None,
-        help="JSON file containing list of {text, output, ref_audio?, temperature?, exaggeration?, cfg_weight?, seed?} items",
+        help="JSON file containing list of {text, output, ref_audio?, temperature?, seed?} items",
     )
     parser.add_argument("--ref-audio", default=None, help="Optional 5s+ reference WAV/audio for zero-shot voice cloning")
-    parser.add_argument(
-        "--model",
-        default=os.environ.get("CHATTERBOX_MODEL", "turbo"),
-        help="Model variant (default: turbo; optional: standard)",
-    )
     parser.add_argument(
         "--device",
         choices=["auto", "cuda", "cpu"],
@@ -372,8 +345,6 @@ def main():
         help="Inference device: auto, cuda, or cpu (default: auto)",
     )
     parser.add_argument("--temperature", type=float, default=None, help="Sampling temperature (optional)")
-    parser.add_argument("--exaggeration", type=float, default=None, help="Expressiveness exaggeration (standard model)")
-    parser.add_argument("--cfg-weight", type=float, default=None, help="CFG weight (standard model)")
     parser.add_argument("--seed", type=int, default=None, help="Optional deterministic RNG seed")
     parser.add_argument("--force", action="store_true", default=False, help="Overwrite existing output audio files")
 
@@ -402,9 +373,9 @@ def main():
         if item.get("ref_audio"):
             validate_safe_ref_audio(item["ref_audio"], project_dir)
 
-    engine, resolved_device, torch_mod = load_chatterbox_model(model_name=args.model, device=args.device)
+    engine, resolved_device, torch_mod = load_chatterbox_model(device=args.device)
     sample_rate = int(getattr(engine, "sr", 24000) or 24000)
-    print(f"[Chatterbox-Turbo] Ready (model={args.model}, device={resolved_device}, sr={sample_rate})")
+    print(f"[Chatterbox-Turbo] Ready (model=turbo, device={resolved_device}, sr={sample_rate})")
 
     for idx, item in enumerate(items):
         raw_text = item["text"]
@@ -422,8 +393,6 @@ def main():
 
         item_ref = validate_safe_ref_audio(item["ref_audio"], project_dir) if item.get("ref_audio") else global_ref_audio
         item_temp = item["temperature"] if item.get("temperature") is not None else args.temperature
-        item_exag = item["exaggeration"] if item.get("exaggeration") is not None else args.exaggeration
-        item_cfg = item["cfg_weight"] if item.get("cfg_weight") is not None else args.cfg_weight
         item_seed = item["seed"] if item.get("seed") is not None else args.seed
 
         if item_seed is not None:
@@ -436,8 +405,6 @@ def main():
             engine,
             ref_audio=item_ref,
             temperature=item_temp,
-            exaggeration=item_exag,
-            cfg_weight=item_cfg,
         )
         wav = engine.generate(norm_text, **gen_kwargs)
 

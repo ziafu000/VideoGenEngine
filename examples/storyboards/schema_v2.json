@@ -208,8 +208,6 @@
         "ref_text": { "type": ["string", "null"] },
         "speed": { "type": "number", "exclusiveMinimum": 0, "maximum": 4 },
         "temperature": { "type": "number", "minimum": 0, "maximum": 2 },
-        "exaggeration": { "type": "number", "minimum": 0, "maximum": 2 },
-        "cfg_weight": { "type": "number", "minimum": 0, "maximum": 2 },
         "seed": { "type": "integer" },
         "watermark": { "type": "boolean" },
         "apply_watermark": { "type": "boolean" },
@@ -225,9 +223,8 @@
             "model": { "type": "string" },
             "backend": { "type": "string", "enum": ["auto", "cuda", "onnx"] },
             "device": { "type": "string", "enum": ["auto", "cuda", "cpu"] },
+            "ref_audio": { "type": ["string", "null"] },
             "temperature": { "type": "number", "minimum": 0, "maximum": 2 },
-            "exaggeration": { "type": "number", "minimum": 0, "maximum": 2 },
-            "cfg_weight": { "type": "number", "minimum": 0, "maximum": 2 },
             "seed": { "type": "integer" },
             "watermark": { "type": "boolean" },
             "apply_watermark": { "type": "boolean" },
@@ -463,7 +460,7 @@
     },
     "ttsProvider": {
       "type": "string",
-      "enum": ["auto", "vieneu", "f5-tts", "f5", "f5tts", "kokoro", "chatterbox", "omnivoice", "qwen3-tts", "elevenlabs"]
+      "enum": ["auto", "vieneu", "f5-tts", "f5", "f5tts", "kokoro", "chatterbox", "omnivoice", "qwen3-tts", "elevenlabs", "none"]
     },
     "volumeGain": {
       "type": "number",
@@ -578,7 +575,11 @@
           "properties": {
             "speaker": { "type": "string" },
             "voice": { "type": "string" },
+            "profile": { "type": "string" },
             "voice_model": { "type": "string" },
+            "ref_audio": { "type": ["string", "null"] },
+            "temperature": { "type": "number", "minimum": 0, "maximum": 2 },
+            "seed": { "type": "integer" },
             "text": { "type": ["string", "null"] },
             "voice_delay_sec": { "type": "number", "minimum": 0 }
           }

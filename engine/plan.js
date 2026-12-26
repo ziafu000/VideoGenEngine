@@ -447,7 +447,18 @@ async function planStoryboard(input, options = {}) {
   }
 
   // TTS dependency check (read-only bounded probe via single TTS registry metadata)
-  if (!isSilent && totalWords > 0 && ttsSpec) {
+  if (!isSilent && !ttsSpec) {
+    const knownTts = ttsProviders.listTtsProviders({ includePlanned: false, includeNone: true }).map(p => p.id).join(', ');
+    pushReq({
+      id: `tts:${rawTts}`,
+      domain: 'tts',
+      ok: false,
+      status: 'invalid_config',
+      detail: `TTS provider "${rawTts}" is not registered (known: ${knownTts}, auto).`,
+      fix_command: 'Set voice.provider or TTS_PROVIDER in .env to "chatterbox", "vieneu", "f5-tts", "auto", "elevenlabs", or "none"',
+      fallback_suggestion: 'Set "tts": false (silent-cinema) or switch voice.provider to an implemented engine.'
+    });
+  } else if (!isSilent && totalWords > 0 && ttsSpec) {
     if (!ttsSpec.implemented) {
       pushReq({
         id: `tts:${ttsSpec.id}`,
@@ -462,7 +473,18 @@ async function planStoryboard(input, options = {}) {
       const pyBin = config.resolveTtsPython(ttsSpec.id, { env });
       const imports = [ttsSpec.import_name, ...(ttsSpec.alt_import_names || [])];
       const installed = imports.some(mod => capabilities.checkPythonPackage(pyBin, mod, options));
-      const installCmd = ttsSpec.fix_command || `pip install -r ${ttsSpec.requirements_file}`;
+      let installCmd = ttsSpec.fix_command || `pip install -r ${ttsSpec.requirements_file}`;
+      if (ttsSpec.id === 'vieneu') {
+        const rawVnBackend = String(
+          (sb.voice && sb.voice.settings && sb.voice.settings.backend)
+          || (sb.voice && sb.voice.backend)
+          || (env && env.VIENEU_BACKEND)
+          || 'auto'
+        ).trim().toLowerCase();
+        if (rawVnBackend === 'onnx') {
+          installCmd = 'pip install -r requirements/vieneu-onnx.txt';
+        }
+      }
       pushReq({
         id: `tts:${ttsSpec.id}`,
         domain: 'tts',

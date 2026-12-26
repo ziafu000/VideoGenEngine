@@ -19,7 +19,7 @@ const ALLOWED_BACKENDS = Object.freeze(['auto', 'cuda', 'onnx']);
 
 const METADATA = Object.freeze({
   id: 'vieneu',
-  aliases: ['vieneu-tts', 'vieneu_tts'],
+  aliases: [],
   name: 'VieNeu-TTS v3 Turbo (48 kHz CUDA/ONNX)',
   mode: 'local-gpu',
   hardware: 'CUDA GPU or CPU (torch-free ONNX)',
@@ -42,7 +42,7 @@ const METADATA = Object.freeze({
     batch: true,
     onnx_cpu: true
   },
-  setup_hint: 'Opt-in: pip install -r requirements/vieneu.txt; set VIENEU_PYTHON or VIDEOGEN_TTS_PYTHON (supports --backend cuda|onnx|auto).',
+  setup_hint: 'Opt-in: pip install -r requirements/vieneu.txt (CUDA) or requirements/vieneu-onnx.txt (torch-free CPU ONNX); set VIENEU_PYTHON or VIDEOGEN_TTS_PYTHON.',
   fix_command: 'pip install -r requirements/vieneu.txt',
   fallback_suggestion: '--tts none (silent-cinema) or --tts elevenlabs (optional CDP)'
 });
@@ -73,9 +73,7 @@ async function generateAllVoicesVieNeu(storyboardData, targetShotIds = null, sbP
   const backend = resolveVieNeuBackend(storyboardData, env);
   const model = String(settings.model || voiceConfig.model || 'v3turbo').trim() || 'v3turbo';
   const rawRef = voiceConfig.ref_audio || settings.ref_audio || null;
-  const refAudio = rawRef
-    ? (path.isAbsolute(rawRef) ? path.resolve(rawRef) : path.resolve((options && options.projectDir) || config.PROJECT_DIR, rawRef))
-    : null;
+  const refAudio = helpers.resolveSafeRefAudio(rawRef, (options && options.projectDir) || config.PROJECT_DIR, 'VieNeu-TTS');
   const refAudioFingerprint = refAudio ? helpers.computeRefAudioFingerprint(refAudio) : '';
 
   const force = Boolean(options && options.force);
@@ -167,7 +165,13 @@ async function generateAllVoicesVieNeu(storyboardData, targetShotIds = null, sbP
     });
   }
 
+  const generatedPending = [];
   if (pendingItems.length > 0) {
+    const backendInstallCmd = backend === 'onnx'
+      ? 'pip install -r requirements/vieneu-onnx.txt'
+      : METADATA.fix_command;
+    const backendMeta = { ...METADATA, fix_command: backendInstallCmd };
+
     if (!hasCustomExec || typeof options.checkPythonPkg === 'function') {
       const imports = [METADATA.import_name, ...(METADATA.alt_import_names || [])];
       const probe = helpers.checkPythonModuleAvailable(pythonBin, imports, options);
@@ -175,12 +179,18 @@ async function generateAllVoicesVieNeu(storyboardData, targetShotIds = null, sbP
         throw helpers.buildMissingTtsDepError({
           provider: METADATA.id,
           missing_package: probe.pythonMissing ? 'python' : METADATA.missing_package,
-          install_cmd: METADATA.fix_command,
+          install_cmd: backendInstallCmd,
           env_var: METADATA.python_env_key,
           fallback_suggestion: METADATA.fallback_suggestion,
           python_bin: pythonBin
         });
       }
+    }
+
+    for (const item of pendingItems) {
+      try {
+        if (fs.existsSync(item.hashFile)) fs.unlinkSync(item.hashFile);
+      } catch {}
     }
 
     const batchJsonPath = path.join(outDir, `vieneu_batch_${process.pid}_${Date.now()}.json`);
@@ -203,17 +213,15 @@ async function generateAllVoicesVieNeu(storyboardData, targetShotIds = null, sbP
     if (refAudio) pyArgs.push('--ref-audio', refAudio);
     if (voiceTemp !== null) pyArgs.push('--temperature', String(voiceTemp));
     try {
-      execFn(pythonBin, pyArgs, { stdio: 'inherit', timeout: lifecycle.getTtsTimeoutMs() });
+      execFn(pythonBin, pyArgs, {
+        stdio: ['ignore', 'inherit', 'pipe'],
+        maxBuffer: 10 * 1024 * 1024,
+        timeout: lifecycle.getTtsTimeoutMs()
+      });
       const missingOutputs = [];
       for (const item of pendingItems) {
         if (fs.existsSync(item.output) && fs.statSync(item.output).size > 2000) {
-          try { lifecycle.writeFileAtomically(item.hashFile, item.contentHash, 'utf8'); } catch {}
-          if (item.clauseFile) {
-            try {
-              lifecycle.writeFileAtomically(item.clauseFile, fs.readFileSync(item.output));
-              if (item.clauseHashFile) lifecycle.writeFileAtomically(item.clauseHashFile, item.contentHash, 'utf8');
-            } catch {}
-          }
+          generatedPending.push(item);
         } else {
           missingOutputs.push(item.shotId);
         }
@@ -224,8 +232,9 @@ async function generateAllVoicesVieNeu(storyboardData, targetShotIds = null, sbP
         );
       }
     } catch (err) {
-      const structured = helpers.parseStructuredPythonTtsError(err, METADATA, pythonBin);
+      const structured = helpers.parseStructuredPythonTtsError(err, backendMeta, pythonBin);
       if (structured) throw structured;
+      helpers.forwardSubprocessStderr(err);
       console.error(`    [!] Lỗi khi sinh voice batch VieNeu:`, err.message);
       throw err;
     } finally {
@@ -235,8 +244,19 @@ async function generateAllVoicesVieNeu(storyboardData, targetShotIds = null, sbP
     }
   }
 
-  if (allShotAudioEntries.length > 1) {
-    helpers.assertUniqueAudioHashes(allShotAudioEntries, new Set(), 'VieNeu-TTS');
+  const seenHashes = helpers.collectOtherShotAudioHashes(shots, allShotAudioEntries, outDir);
+  if (allShotAudioEntries.length > 1 || (allShotAudioEntries.length > 0 && seenHashes.size > 0)) {
+    helpers.assertUniqueAudioHashes(allShotAudioEntries, seenHashes, 'VieNeu-TTS');
+  }
+
+  for (const item of generatedPending) {
+    try { lifecycle.writeFileAtomically(item.hashFile, item.contentHash, 'utf8'); } catch {}
+    if (item.clauseFile) {
+      try {
+        lifecycle.writeFileAtomically(item.clauseFile, fs.readFileSync(item.output));
+        if (item.clauseHashFile) lifecycle.writeFileAtomically(item.clauseHashFile, item.contentHash, 'utf8');
+      } catch {}
+    }
   }
 
   const masterResult = helpers.buildMasterClauseAudio(storyboardData, outDir, sbPath, options);

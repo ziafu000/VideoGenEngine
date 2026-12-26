@@ -34,9 +34,9 @@ Ask **one** message proposing hardware- and language-aware `(Recommended)` defau
 | :--- | :--- | :--- | :--- |
 | **Visual** | Headless API key set or cloud API wanted | **`gemini`** *(headless API, zero Chrome)* | `gateway`, `offline`, optional `google-flow` CDP |
 | **Visual** | Zero API keys configured yet | **`offline`** *(smoke test)* or **`gemini`** after setting `GEMINI_API_KEY` | `gateway`, optional `google-flow` CDP |
-| **Voice/TTS** | Vietnamese (`vi`) | **`vieneu`** *(local 48 kHz CUDA or torch-free CPU ONNX; opt-in `requirements/vieneu.txt`)* | `auto`, `none`, optional `elevenlabs` CDP |
+| **Voice/TTS** | Vietnamese (`vi`) | **`vieneu`** *(local 48 kHz CUDA `requirements/vieneu.txt` or torch-free CPU ONNX `requirements/vieneu-onnx.txt`)* | `auto`, `none`, optional `elevenlabs` CDP |
 | **Voice/TTS** | English (`en`) + CUDA (`gpu_low`/`gpu_mid`/`gpu_high`) | **`chatterbox`** *(MIT Chatterbox-Turbo, ~1.5–2.2 GB VRAM, paralinguistic tags; opt-in `requirements/chatterbox.txt`)* | `f5-tts`, `auto`, `vieneu`, `none`, optional `elevenlabs` CDP |
-| **Voice/TTS** | `cpu_only` or zero-Python install | **`none`** *(silent-cinema, 0 Python deps)* or **`vieneu`** *(CPU ONNX via `--backend onnx`)* | `auto`, optional `elevenlabs` CDP |
+| **Voice/TTS** | `cpu_only` or zero-Python install | **`none`** *(silent-cinema, 0 Python deps)* or **`vieneu`** *(CPU ONNX via `--backend onnx`, `requirements/vieneu-onnx.txt`)* | `auto`, optional `elevenlabs` CDP |
 | **Publish** | Default for all users | **`--stage-only`** *(local bundle)* | Multi-platform CDP (`youtube`, `facebook`, `tiktok` via isolated `CDP_PUBLISH_*`) |
 
 **1-Turn Prompt:**
@@ -54,7 +54,7 @@ Ask **one** message proposing hardware- and language-aware `(Recommended)` defau
 | Engine | Install Command | `.env` Python Override (falls back to `VIDEOGEN_TTS_PYTHON`) |
 | :--- | :--- | :--- |
 | `chatterbox` | `pip install -r requirements/chatterbox.txt` | `CHATTERBOX_PYTHON` (+ optional `CHATTERBOX_REF_AUDIO`, `CHATTERBOX_DEVICE`) |
-| `vieneu` | `pip install -r requirements/vieneu.txt` | `VIENEU_PYTHON` (+ optional `VIENEU_BACKEND=auto\|cuda\|onnx`) |
+| `vieneu` | `pip install -r requirements/vieneu.txt` *(CUDA)* or `pip install -r requirements/vieneu-onnx.txt` *(CPU ONNX)* | `VIENEU_PYTHON` (+ optional `VIENEU_BACKEND=auto\|cuda\|onnx`) |
 | `f5-tts` | `pip install -r requirements/f5-tts.txt` | `F5_PYTHON` (+ `F5_REF_AUDIO`, `F5_REF_TEXT`) |
 | `omnivoice` *(upcoming, not runnable yet)* | `requirements/omnivoice.txt` | `OMNIVOICE_PYTHON` |
 | `qwen3-tts` *(upcoming, not runnable yet)* | `requirements/qwen3-tts.txt` | `QWEN3_TTS_PYTHON` |

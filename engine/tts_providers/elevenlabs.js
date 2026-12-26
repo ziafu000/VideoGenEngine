@@ -19,7 +19,7 @@ const helpers = require('./helpers');
 
 const METADATA = Object.freeze({
   id: 'elevenlabs',
-  aliases: ['eleven', 'eleven-labs'],
+  aliases: [],
   name: 'ElevenLabs (Optional CDP)',
   mode: 'cdp-browser',
   hardware: 'Browser CDP',

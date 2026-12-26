@@ -1,0 +1,12 @@
+# VideoGenEngine — Opt-In Local TTS: VieNeu-TTS v3 Turbo (Torch-Free CPU ONNX)
+# License: Apache-2.0 / Open-Weight (see upstream repository)
+# Hardware: CPU only (zero PyTorch / zero CUDA GPU required)
+#
+# Install into an isolated virtualenv:
+#   python -m venv .venv-vieneu-onnx && .venv-vieneu-onnx/bin/pip install -r requirements/vieneu-onnx.txt
+# Then set VIENEU_PYTHON (or VIDEOGEN_TTS_PYTHON) and VIENEU_BACKEND=onnx in .env.
+
+onnxruntime>=1.18.0
+soundfile>=0.12.1
+numpy>=1.24.0
+git+https://github.com/pnnbao97/VieNeu-TTS.git

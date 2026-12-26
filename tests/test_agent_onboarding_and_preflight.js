@@ -57,7 +57,7 @@ function runCli(args, envOverrides = {}) {
       .filter(l => l && !l.startsWith('#'));
 
     const pipSpecRegex = /^(?:[A-Za-z0-9][A-Za-z0-9._-]*(?:\[[A-Za-z0-9,._-]+\])?(?:[<>=!~]{1,2}[^\s;]+)?|git\+https?:\/\/[^\s]+)$/;
-    const reqEngines = ['vieneu', 'chatterbox', 'omnivoice', 'qwen3-tts', 'kokoro', 'f5-tts'];
+    const reqEngines = ['vieneu', 'vieneu-onnx', 'chatterbox', 'omnivoice', 'qwen3-tts', 'kokoro', 'f5-tts'];
     for (const eng of reqEngines) {
       const reqFile = path.join(PROJECT_DIR, 'requirements', `${eng}.txt`);
       assert.ok(fs.existsSync(reqFile), `requirements/${eng}.txt must exist`);
@@ -65,6 +65,10 @@ function runCli(args, envOverrides = {}) {
       assert.ok(activeSpecs.length >= 1, `requirements/${eng}.txt must declare at least one active package requirement`);
       for (const spec of activeSpecs) {
         assert.match(spec, pipSpecRegex, `Invalid pip requirement specifier "${spec}" in requirements/${eng}.txt`);
+      }
+      if (eng === 'vieneu-onnx') {
+        assert.ok(activeSpecs.some(s => /^onnxruntime(?:[<>=!~]|$)/i.test(s)), 'requirements/vieneu-onnx.txt must declare onnxruntime');
+        assert.ok(!activeSpecs.some(s => /^torch(?:audio)?(?:[<>=!~]|$)/i.test(s)), 'requirements/vieneu-onnx.txt must remain torch-free');
       }
     }
 

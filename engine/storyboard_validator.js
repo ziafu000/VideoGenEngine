@@ -18,9 +18,18 @@ const ttsProviders = require('./tts_providers');
 
 const ALLOWED_ASPECT_RATIOS = Object.freeze(['16:9', '9:16', '1:1', '4:5']);
 const ALLOWED_RESOLUTIONS = Object.freeze(['360p', '720p', '1080p', '4k']);
-const ALLOWED_TTS_PROVIDERS = Object.freeze([
-  'auto', 'vieneu', 'f5-tts', 'f5', 'f5tts', 'kokoro', 'chatterbox', 'omnivoice', 'qwen3-tts', 'elevenlabs'
-]);
+function getAllowedTtsProviders() {
+  const allowed = new Set(['auto', 'kokoro']);
+  for (const p of ttsProviders.listTtsProviders({ includePlanned: true, includeNone: true })) {
+    allowed.add(p.id);
+    for (const alias of (p.aliases || [])) {
+      allowed.add(alias);
+    }
+  }
+  return Array.from(allowed);
+}
+
+const ALLOWED_TTS_PROVIDERS = Object.freeze(getAllowedTtsProviders());
 const PLANNED_TTS_PROVIDERS = Object.freeze(ttsProviders.getPlannedTtsProviderIds());
 const ALLOWED_TTS_BACKENDS = Object.freeze(['auto', 'cuda', 'onnx']);
 const ALLOWED_TTS_DEVICES = Object.freeze(['auto', 'cuda', 'cpu']);
@@ -141,6 +150,20 @@ function validateStoryboard(sb, options = {}) {
     if (!ok) {
       pushErr(jsonPath, `${label} "${val}" (expected one of: ${allowed.join(', ')})`);
     }
+  }
+
+  function checkTtsProvider(val, jsonPath) {
+    if (val === undefined || val === null) return;
+    if (typeof val !== 'string') {
+      pushErr(jsonPath, `must be a string (expected one of: ${getAllowedTtsProviders().join(', ')})`);
+      return;
+    }
+    if (allowPlaceholders && isPlaceholder(val)) return;
+    const candidate = val.trim().toLowerCase();
+    if (candidate === 'auto' || candidate === 'kokoro' || Boolean(ttsProviders.getTtsProvider(candidate))) {
+      return;
+    }
+    pushErr(jsonPath, `unsupported TTS provider "${val}" (expected one of: ${getAllowedTtsProviders().join(', ')})`);
   }
 
   function checkNumberRange(val, jsonPath, { min = -Infinity, max = Infinity, exclusiveMin = false, integer = false } = {}) {
@@ -280,7 +303,7 @@ function validateStoryboard(sb, options = {}) {
   checkEnum(sb.aspect_ratio, ALLOWED_ASPECT_RATIOS, '$.aspect_ratio');
   checkEnum(sb.ratio, ALLOWED_ASPECT_RATIOS, '$.ratio');
   checkEnum(sb.resolution, ALLOWED_RESOLUTIONS, '$.resolution', true);
-  checkEnum(sb.tts_provider, ALLOWED_TTS_PROVIDERS, '$.tts_provider', true, 'unsupported TTS provider');
+  checkTtsProvider(sb.tts_provider, '$.tts_provider');
   checkEnum(sb.render_mode, ALLOWED_RENDER_MODES, '$.render_mode', true);
   checkEnum(sb.pacing, ALLOWED_PACING, '$.pacing', true);
   checkEnum(sb.flow_mode, ALLOWED_FLOW_MODES, '$.flow_mode', true);
@@ -325,14 +348,14 @@ function validateStoryboard(sb, options = {}) {
   }
 
   if (isPlainObject(sb.voice)) {
-    checkEnum(sb.voice.provider, ALLOWED_TTS_PROVIDERS, '$.voice.provider', true, 'unsupported TTS provider');
+    checkTtsProvider(sb.voice.provider, '$.voice.provider');
     checkString(sb.voice.model, '$.voice.model');
+    checkString(sb.voice.profile, '$.voice.profile');
+    checkString(sb.voice.voice, '$.voice.voice');
     checkEnum(sb.voice.backend, ALLOWED_TTS_BACKENDS, '$.voice.backend', true, 'unsupported TTS backend');
     checkEnum(sb.voice.device, ALLOWED_TTS_DEVICES, '$.voice.device', true, 'unsupported TTS device');
     checkNumberRange(sb.voice.speed, '$.voice.speed', { min: 0, max: 4, exclusiveMin: true });
     checkNumberRange(sb.voice.temperature, '$.voice.temperature', { min: 0, max: 2 });
-    checkNumberRange(sb.voice.exaggeration, '$.voice.exaggeration', { min: 0, max: 2 });
-    checkNumberRange(sb.voice.cfg_weight, '$.voice.cfg_weight', { min: 0, max: 2 });
     checkNumberRange(sb.voice.seed, '$.voice.seed', { integer: true });
     checkNumberRange(sb.voice.target_density_wps, '$.voice.target_density_wps', { min: 0, exclusiveMin: true });
     checkBoolean(sb.voice.watermark, '$.voice.watermark');
@@ -346,10 +369,9 @@ function validateStoryboard(sb, options = {}) {
         checkString(sb.voice.settings.model, '$.voice.settings.model');
         checkEnum(sb.voice.settings.backend, ALLOWED_TTS_BACKENDS, '$.voice.settings.backend', true, 'unsupported TTS backend');
         checkEnum(sb.voice.settings.device, ALLOWED_TTS_DEVICES, '$.voice.settings.device', true, 'unsupported TTS device');
+        checkFilePath(sb.voice.settings.ref_audio, '$.voice.settings.ref_audio');
         checkNumberRange(sb.voice.settings.speed, '$.voice.settings.speed', { min: 0, max: 4, exclusiveMin: true });
         checkNumberRange(sb.voice.settings.temperature, '$.voice.settings.temperature', { min: 0, max: 2 });
-        checkNumberRange(sb.voice.settings.exaggeration, '$.voice.settings.exaggeration', { min: 0, max: 2 });
-        checkNumberRange(sb.voice.settings.cfg_weight, '$.voice.settings.cfg_weight', { min: 0, max: 2 });
         checkNumberRange(sb.voice.settings.seed, '$.voice.settings.seed', { integer: true });
         checkBoolean(sb.voice.settings.watermark, '$.voice.settings.watermark');
         checkBoolean(sb.voice.settings.apply_watermark, '$.voice.settings.apply_watermark');
@@ -557,6 +579,11 @@ function validateStoryboard(sb, options = {}) {
         } else {
           checkString(shot.voice.text, `${sPath}.voice.text`);
           checkString(shot.voice.speaker, `${sPath}.voice.speaker`);
+          checkString(shot.voice.voice, `${sPath}.voice.voice`);
+          checkString(shot.voice.profile, `${sPath}.voice.profile`);
+          checkFilePath(shot.voice.ref_audio, `${sPath}.voice.ref_audio`);
+          checkNumberRange(shot.voice.temperature, `${sPath}.voice.temperature`, { min: 0, max: 2 });
+          checkNumberRange(shot.voice.seed, `${sPath}.voice.seed`, { integer: true });
           checkNumberRange(shot.voice.voice_delay_sec, `${sPath}.voice.voice_delay_sec`, { min: 0 });
         }
       }
@@ -677,7 +704,7 @@ function parseLegacyFinding(rawMessage, severity) {
     fixHint = `Use a safe relative path or alphanumeric/underscore/hyphen identifier without "..", "/", "\\\\", or null bytes at ${pointer || '/'}.`;
   } else if (/unsupported TTS provider/i.test(message)) {
     code = 'UNSUPPORTED_TTS_PROVIDER';
-    fixHint = `Set ${pointer || '/voice/provider'} to one of: ${ALLOWED_TTS_PROVIDERS.join(', ')}.`;
+    fixHint = `Set ${pointer || '/voice/provider'} to one of: ${getAllowedTtsProviders().join(', ')}.`;
   } else if (/duplicate shot id/i.test(message)) {
     code = 'DUPLICATE_SHOT_ID';
     fixHint = `Assign a unique "id" to each item in /shots (e.g. shot_01, shot_02).`;
@@ -838,6 +865,12 @@ function lintStoryboard(sb, options = {}) {
         fixHint: `Place a 5-15s WAV voice sample at "${sb.voice.ref_audio}" or update /voice/ref_audio (or set F5_REF_AUDIO in .env).`
       });
     }
+    if (sb.voice && isPlainObject(sb.voice.settings) && typeof sb.voice.settings.ref_audio === 'string' && sb.voice.settings.ref_audio.trim()) {
+      checkAssetRef(sb.voice.settings.ref_audio, '/voice/settings/ref_audio', '$.voice.settings.ref_audio', {
+        required: true,
+        fixHint: `Place a 5-15s WAV voice sample at "${sb.voice.settings.ref_audio}" or update /voice/settings/ref_audio.`
+      });
+    }
     if (sb.title_card && isPlainObject(sb.title_card)) {
       checkAssetRef(sb.title_card.logo_path, '/title_card/logo_path', '$.title_card.logo_path', { required: true });
       checkAssetRef(sb.title_card.logoPath, '/title_card/logoPath', '$.title_card.logoPath', { required: true });
@@ -863,13 +896,15 @@ function lintStoryboard(sb, options = {}) {
   const rawTtsProvider = (sb.voice && sb.voice.provider) || sb.tts_provider || null;
   if (!isSilent && typeof rawTtsProvider === 'string' && rawTtsProvider.trim() && !PLACEHOLDER_REGEX.test(rawTtsProvider)) {
     const normTts = rawTtsProvider.trim().toLowerCase();
-    if (PLANNED_TTS_PROVIDERS.includes(normTts)) {
+    const matchedTts = ttsProviders.getTtsProvider(normTts);
+    if (matchedTts && !matchedTts.implemented) {
       const ptr = (sb.voice && sb.voice.provider) ? '/voice/provider' : '/tts_provider';
+      const reqHint = matchedTts.requirements_file ? ` (upcoming opt-in: ${matchedTts.requirements_file})` : '';
       pushFinding(warnings, {
         code: 'PLANNED_TTS_PROVIDER',
         severity: 'warning',
         path: ptr,
-        message: `TTS "${normTts}" does not have a native runtime adapter yet (upcoming opt-in: requirements/${normTts}.txt).`,
+        message: `TTS "${matchedTts.id}" does not have a native runtime adapter yet${reqHint}.`,
         fix_hint: `Switch ${ptr} to an implemented backend ("chatterbox", "vieneu", "f5-tts", or "auto"), or set "tts": false.`
       });
     }
@@ -928,6 +963,18 @@ function lintStoryboard(sb, options = {}) {
             path: `/shots/${i}/reference_video`,
             message: `File not found: "${shot.reference_video}"`,
             fix_hint: `Use "auto" with --with-previz, or place "${shot.reference_video}" on disk.`
+          });
+        }
+      }
+      if (shot.voice && isPlainObject(shot.voice) && typeof shot.voice.ref_audio === 'string' && shot.voice.ref_audio.trim() && !PLACEHOLDER_REGEX.test(shot.voice.ref_audio)) {
+        const res = resolveSafeLocalAsset(shot.voice.ref_audio, projectDir, sbDir);
+        if (!res.skipped && !res.ok && !res.unsafe) {
+          pushFinding(errors, {
+            code: 'MISSING_ASSET_FILE',
+            severity: 'error',
+            path: `/shots/${i}/voice/ref_audio`,
+            message: `File not found: "${shot.voice.ref_audio}"`,
+            fix_hint: `Place a 5-15s WAV voice sample at "${shot.voice.ref_audio}" or remove /shots/${i}/voice/ref_audio.`
           });
         }
       }
