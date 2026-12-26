@@ -148,7 +148,6 @@ function buildVisualsBlock(visual, presetVisuals = {}) {
   // offline
   return {
     provider: 'offline',
-    pacing: 'static_cuts',
     style: baseStyle
   };
 }
@@ -198,6 +197,7 @@ function buildStarterShots({ lang, visual, tts, aspect, shotsCount, shotDuration
   const bank = lang === 'vi' ? templatesVi : templatesEn;
   const count = Math.max(1, Math.min(12, Number(shotsCount) || 3));
   const dur = Number(shotDuration) > 0 ? Number(shotDuration) : (visual === 'offline' ? 3 : 6);
+  const offlineEffects = ['zoom_in', 'pan_right', 'zoom_out', 'pan_left'];
   const shots = [];
 
   for (let i = 0; i < count; i++) {
@@ -205,6 +205,7 @@ function buildStarterShots({ lang, visual, tts, aspect, shotsCount, shotDuration
     const shot = {
       id: `shot_${String(i + 1).padStart(2, '0')}`,
       duration_sec: dur,
+      ...(visual === 'offline' ? { motion_effect: offlineEffects[i % offlineEffects.length] } : {}),
       hook_type: tpl.hook_type,
       prompt: tpl.prompt
     };
@@ -284,7 +285,7 @@ function buildStarterStoryboard(options = {}) {
     : (visual === 'offline' ? 3 : 6);
 
   const isSilent = tts === 'none' || visual === 'offline';
-  const titleText = options.title || slug.replace(/[_-]+/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
+  const titleText = slug.replace(/[_-]+/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
 
   const storyboard = {
     $schema: SCHEMA_ID,
@@ -410,7 +411,6 @@ function initProject(options = {}) {
 
   const { storyboard, resolved } = buildStarterStoryboard({
     slug: options.slug,
-    title: options.title,
     lang: options.lang,
     visual: options.visual,
     tts: options.tts,

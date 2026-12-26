@@ -13,13 +13,14 @@
 const fs = require('fs');
 const path = require('path');
 const config = require('./config');
+const catalog = require('./providers/catalog');
 
 const ALLOWED_ASPECT_RATIOS = Object.freeze(['16:9', '9:16', '1:1', '4:5']);
 const ALLOWED_RESOLUTIONS = Object.freeze(['360p', '720p', '1080p', '4k']);
 const ALLOWED_TTS_PROVIDERS = Object.freeze([
   'vieneu', 'f5-tts', 'f5', 'f5tts', 'kokoro', 'chatterbox', 'omnivoice', 'qwen3-tts', 'elevenlabs'
 ]);
-const PLANNED_TTS_PROVIDERS = Object.freeze(['chatterbox', 'omnivoice', 'qwen3-tts']);
+const PLANNED_TTS_PROVIDERS = Object.freeze(['chatterbox', 'omnivoice', 'qwen3-tts', 'kokoro']);
 const ALLOWED_VISIBILITIES = Object.freeze(['public', 'unlisted', 'private', 'scheduled']);
 const ALLOWED_RENDER_MODES = Object.freeze(['video', 'image']);
 const ALLOWED_PACING = Object.freeze(['motion_video', 'static_cuts', 'hard_cuts']);
@@ -683,42 +684,22 @@ function resolveSafeLocalAsset(rawPath, baseDir, sbDir) {
   return { ok: false, unsafe: false, resolved: candidates[0] || trimmed };
 }
 
-function isShotImageModality(shot, sb) {
-  if (shot && shot.modality) return String(shot.modality).trim().toLowerCase() === 'image';
-  if (shot && shot.type && String(shot.type).trim().toLowerCase() === 'image') return true;
-  const visuals = (sb && sb.visuals) || {};
-  const isImageEngine = (v) => {
-    const s = String(v || '').trim().toLowerCase();
-    return s === 'image_mode' || s === 'nano_banana_pro' || s === 'image';
-  };
-  if (
-    (sb && sb.render_mode === 'image') ||
-    (sb && sb.format === 'minimalist_explainer') ||
-    isImageEngine(sb && sb.engine) ||
-    isImageEngine(sb && sb.visual_engine) ||
-    visuals.mode === 'image' ||
-    visuals.render_mode === 'image' ||
-    isImageEngine(visuals.engine)
-  ) {
-    return true;
-  }
-  if (shot && !shot.flow_prompt && !shot.prompt && shot.image_prompt) return true;
-  return false;
-}
-
 function extractShotNarration(shot) {
   if (!shot || typeof shot !== 'object') return { text: '', pointerSuffix: '/voice/text' };
-  if (shot.voice && typeof shot.voice === 'object' && typeof shot.voice.text === 'string' && shot.voice.text.trim()) {
-    return { text: shot.voice.text.trim(), pointerSuffix: '/voice/text' };
-  }
-  if (typeof shot.dialogue === 'string' && shot.dialogue.trim()) {
-    return { text: shot.dialogue.trim(), pointerSuffix: '/dialogue' };
-  }
-  if (shot.audio && typeof shot.audio === 'object' && typeof shot.audio.voiceover === 'string' && shot.audio.voiceover.trim()) {
-    return { text: shot.audio.voiceover.trim(), pointerSuffix: '/audio/voiceover' };
-  }
-  if (typeof shot.text === 'string' && shot.text.trim()) {
-    return { text: shot.text.trim(), pointerSuffix: '/text' };
+  const candidates = [
+    { val: shot.voice && typeof shot.voice === 'object' ? shot.voice.text : null, pointerSuffix: '/voice/text' },
+    { val: shot.dialogue, pointerSuffix: '/dialogue' },
+    { val: shot.audio && typeof shot.audio === 'object' ? shot.audio.voiceover : null, pointerSuffix: '/audio/voiceover' },
+    { val: shot.text, pointerSuffix: '/text' }
+  ];
+  for (const c of candidates) {
+    if (typeof c.val === 'string' && c.val.trim()) {
+      const trimmed = c.val.trim();
+      if (/^\[(?:SILENCE|NONE|SFX|MUSIC)\]$/i.test(trimmed)) {
+        return { text: '', pointerSuffix: c.pointerSuffix };
+      }
+      return { text: trimmed, pointerSuffix: c.pointerSuffix };
+    }
   }
   return { text: '', pointerSuffix: '/voice/text' };
 }
@@ -848,13 +829,12 @@ function lintStoryboard(sb, options = {}) {
     const normTts = rawTtsProvider.trim().toLowerCase();
     if (PLANNED_TTS_PROVIDERS.includes(normTts)) {
       const ptr = (sb.voice && sb.voice.provider) ? '/voice/provider' : '/tts_provider';
-      const legacy = (sb.voice && sb.voice.provider) ? '$.voice.provider' : '$.tts_provider';
       pushFinding(warnings, {
         code: 'PLANNED_TTS_PROVIDER',
         severity: 'warning',
         path: ptr,
-        message: `TTS "${normTts}" is an upcoming opt-in adapter (requirements/${normTts}.txt).`,
-        fix_hint: `Use "vieneu", "f5-tts", or "tts": false now.`
+        message: `TTS "${normTts}" does not have a native runtime adapter yet (upcoming opt-in: requirements/${normTts}.txt).`,
+        fix_hint: `Switch ${ptr} to an implemented backend ("vieneu" or "f5-tts"), or set "tts": false.`
       });
     }
   }
@@ -956,7 +936,7 @@ function lintStoryboard(sb, options = {}) {
     const shotDur = Number(shot.duration_sec || shot.duration_seconds || shot.duration || defaultShotDur);
     if (!isSilent && Number.isFinite(shotDur) && shotDur > 0) {
       const { text, pointerSuffix } = extractShotNarration(shot);
-      if (text && !PLACEHOLDER_REGEX.test(text) && !/^\[(?:SILENCE|NONE|SFX|MUSIC)\]$/i.test(text)) {
+      if (text && !PLACEHOLDER_REGEX.test(text)) {
         const words = countWords(text);
         const wps = Number((words / shotDur).toFixed(2));
         if (wps > wpsLimit) {
@@ -977,7 +957,7 @@ function lintStoryboard(sb, options = {}) {
     }
 
     // 3c. Video prompt guardrails (CLEAN FOOTAGE ONLY & AUDIO: SFX ONLY)
-    const isImage = isShotImageModality(shot, sb);
+    const isImage = catalog.inferModality(shot, sb) === 'image';
     const shotProvider = String(shot.provider || effectiveVisualProvider || '').trim().toLowerCase();
     const promptField = (typeof shot.prompt === 'string' && shot.prompt.trim())
       ? { key: 'prompt', val: shot.prompt }
@@ -1017,7 +997,6 @@ function lintStoryboard(sb, options = {}) {
         const ptr = (sb.youtube && sb.youtube.channel)
           ? '/youtube/channel'
           : ((sb.youtube && sb.youtube.channel_id) ? '/youtube/channel_id' : '/channel');
-        const legacy = ptr === '/channel' ? '$.channel' : `$.youtube.${ptr.split('/')[2]}`;
         pushFinding(warnings, {
           code: 'UNCONFIGURED_CHANNEL_ALIAS',
           severity: 'warning',
@@ -1057,6 +1036,7 @@ module.exports = {
   assertValidStoryboard,
   lintStoryboard,
   toJsonPointer,
+  extractShotNarration,
   countWords,
   ALLOWED_ASPECT_RATIOS,
   ALLOWED_RESOLUTIONS,

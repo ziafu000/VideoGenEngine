@@ -144,26 +144,11 @@ function resolveStoryboard(storyboardPath, options = {}) {
   }
 
   const rawPath = String(storyboardPath || '').trim();
-  const candidates = [
-    path.resolve(rawPath),
-    path.join(config.PROJECT_DIR, rawPath),
-    path.join(config.STORYBOARDS_DIR, rawPath),
-    path.join(config.STORYBOARDS_DIR, path.basename(rawPath)),
-    path.join(config.PROJECT_DIR, 'examples', 'storyboards', path.basename(rawPath)),
-    path.join(config.PROJECT_DIR, 'examples', 'storyboards', rawPath)
-  ];
-
-  for (const c of candidates) {
-    if (fs.existsSync(c) && !fs.statSync(c).isDirectory()) {
-      const data = JSON.parse(fs.readFileSync(c, 'utf8'));
-      assertValidStoryboard(data, c, options);
-      return { path: c, data };
-    }
-    if (fs.existsSync(c + '.json') && !fs.statSync(c + '.json').isDirectory()) {
-      const data = JSON.parse(fs.readFileSync(c + '.json', 'utf8'));
-      assertValidStoryboard(data, c + '.json', options);
-      return { path: c + '.json', data };
-    }
+  const resolved = config.resolveStoryboardFile(rawPath);
+  if (resolved) {
+    const data = JSON.parse(fs.readFileSync(resolved, 'utf8'));
+    assertValidStoryboard(data, resolved, options);
+    return { path: resolved, data };
   }
 
   throw new Error(`Không tìm thấy file kịch bản storyboard tại: ${storyboardPath}`);
@@ -284,6 +269,9 @@ async function runPipelineForStoryboard(sbPath, options = {}) {
   console.log(`   Chế độ: ${isSilentCinema ? 'SILENT CINEMA (Không TTS)' : 'STANDARD'} | Độ phân giải: ${resolution.toUpperCase()} | Upload: ${uploadModeLabel}`);
   console.log(`============================================================`);
 
+  const shots = sb.shots || [];
+  const effectiveSkipRender = Boolean(skipRender || config.isOfflineVisualStoryboard(sb, provider));
+
   // Ensure bridge connection ONLY when a browser-backed step is actually required
   const renderBridgeOpts = {
     provider,
@@ -291,7 +279,7 @@ async function runPipelineForStoryboard(sbPath, options = {}) {
     imageModel,
     skipCharacters
   };
-  const renderNeedsBridge = !skipRender && providers.storyboardRequiresBridge(sb, renderBridgeOpts);
+  const renderNeedsBridge = !effectiveSkipRender && providers.storyboardRequiresBridge(sb, renderBridgeOpts);
   const voiceNeedsBridge = !effectiveSkipVoice && tts.ttsProviderRequiresBridge(sb);
 
   if (!noUpload && !stageOnly) {
@@ -322,7 +310,7 @@ async function runPipelineForStoryboard(sbPath, options = {}) {
   const activeCircuitBreaker = circuitBreaker || new flow.FlowCircuitBreaker({ env });
 
   // 0. OPTIONAL CHARACTER ASSETS CREATION (if storyboard.characters is defined)
-  if (!skipRender && !skipCharacters && Array.isArray(sb.characters) && sb.characters.length > 0) {
+  if (!effectiveSkipRender && !skipCharacters && Array.isArray(sb.characters) && sb.characters.length > 0) {
     console.log(`\n[-] [0/4] Kiểm tra & tạo tài sản nhân vật (${sb.characters.length} nhân vật) qua Unified Provider Registry...`);
     await providers.createCharacterAssets(sb, {
       force,
@@ -338,10 +326,9 @@ async function runPipelineForStoryboard(sbPath, options = {}) {
   }
 
   // 1. RENDER VISUALS VIA UNIFIED PROVIDER REGISTRY (skips valid cached shots unless --force)
-  const shots = sb.shots || [];
   const renderResults = [];
 
-  if (!skipRender && shots.length > 0) {
+  if (!effectiveSkipRender && shots.length > 0) {
     console.log(`\n[-] [1/4] Kiểm tra & render cảnh quay qua Unified Provider Registry [${resolution.toUpperCase()}]...`);
     const renderSummary = await providers.renderStoryboard(sb, {
       resolution,

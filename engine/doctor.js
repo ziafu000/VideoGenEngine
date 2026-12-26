@@ -3,6 +3,7 @@ const path = require('path');
 const config = require('./config');
 const lifecycle = require('./lifecycle');
 const capabilities = require('./capabilities');
+const { maskUrlValue, maskPathValue } = capabilities;
 const { listPages, verifyCdpIsolation, resolveCdpUrl } = require('./cdp');
 
 /**
@@ -115,7 +116,7 @@ async function collectDoctorReport(options = {}) {
     'ready',
     `Hardware tier: ${hwDesc}`,
     null,
-    hardware.gpu.available ? null : 'CPU-only detected: prefer headless API (gemini/gateway) and --tts none or lightweight CPU TTS (requirements/kokoro.txt).'
+    hardware.gpu.available ? null : 'CPU-only detected: prefer headless API (gemini/gateway) and --tts none (silent-cinema, zero Python deps) or local CPU vieneu.'
   );
   addCheck(
     'python',
@@ -159,23 +160,33 @@ async function collectDoctorReport(options = {}) {
   const geminiReady = Boolean(providerHealth.gemini && providerHealth.gemini.ready);
   const gatewayReady = Boolean(providerHealth.gateway && providerHealth.gateway.ready);
   const flowReady = Boolean(providerHealth['google-flow'] && providerHealth['google-flow'].ready);
+  const geminiStatus = capabilities.normalizeProviderHealthStatus('gemini', providerHealth.gemini, false);
+  const gatewayStatus = capabilities.normalizeProviderHealthStatus('gateway', providerHealth.gateway, false);
 
   log(`  [✓] Offline Smoke Test: examples/storyboards/hello_world_offline.json (zero API keys, zero Chrome)`);
 
   addCheck(
     'provider_gemini',
     true,
-    geminiReady ? 'ready' : 'missing_env',
+    geminiStatus,
     providerHealth.gemini ? providerHealth.gemini.detail : 'Optional headless Gemini API',
-    geminiReady ? null : 'Set GEMINI_API_KEY=<your_key> in .env',
+    geminiStatus === 'ready'
+      ? null
+      : (geminiStatus === 'invalid_config'
+        ? 'Fix GEMINI_API_BASE_URL / GEMINI_API_KEY in .env'
+        : 'Set GEMINI_API_KEY=<your_key> in .env'),
     'Use --visual gateway or --visual offline (examples/storyboards/hello_world_offline.json).'
   );
   addCheck(
     'provider_gateway',
     true,
-    gatewayReady ? 'ready' : 'missing_env',
+    gatewayStatus,
     providerHealth.gateway ? providerHealth.gateway.detail : 'Optional HTTP AI gateway',
-    gatewayReady ? null : 'Set VIDEOGEN_GATEWAY_URL=https://YOUR_GATEWAY_HOST in .env',
+    gatewayStatus === 'ready'
+      ? null
+      : (gatewayStatus === 'invalid_config'
+        ? 'Set a valid https:// (or loopback http://127.0.0.1) VIDEOGEN_GATEWAY_URL in .env'
+        : 'Set VIDEOGEN_GATEWAY_URL=https://YOUR_GATEWAY_HOST in .env'),
     'Use --visual gemini or --visual offline.'
   );
 
@@ -190,7 +201,7 @@ async function collectDoctorReport(options = {}) {
 
   try {
     const bridge = require('./bridge');
-    await bridge.isBridgeRunning({ context: 'render' });
+    await bridge.isBridgeRunning({ context: 'render', env });
     const activeRenderUrl = resolveCdpUrl({ context: 'render', env });
     const res = await fetch(`${activeRenderUrl}/json/version`, { signal: AbortSignal.timeout(2000) });
     if (res.ok) {
@@ -376,9 +387,7 @@ async function collectDoctorReport(options = {}) {
 
   const nextStep = !allOk
     ? 'Resolve the failing check(s) in checks[] where ok === false, then re-run ./videogen doctor --json'
-    : (geminiReady || gatewayReady
-      ? './videogen providers --json'
-      : './videogen providers --json');
+    : './videogen providers --json';
 
   const maskedProviders = {};
   for (const [pid, h] of Object.entries(providerHealth || {})) {
@@ -386,7 +395,7 @@ async function collectDoctorReport(options = {}) {
       id: pid,
       configured: Boolean(h.configured),
       ready: Boolean(h.ready),
-      status: h.ready ? 'ready' : (pid === 'google-flow' ? 'cdp_offline' : 'missing_env'),
+      status: capabilities.normalizeProviderHealthStatus(pid, h, pid === 'google-flow'),
       detail: redactDoctorText(h.detail || '')
     };
   }
@@ -480,26 +489,10 @@ function maskSecretValue(raw) {
   return `${trimmed.slice(0, 4)}...${trimmed.slice(-4)}`;
 }
 
-function isLoopbackHostName(rawHost) {
-  const host = String(rawHost || '').trim().toLowerCase();
-  return host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]';
-}
-
-function maskHostBare(rawHost) {
-  const host = String(rawHost || '').trim();
-  if (!host) return 'Unset';
-  if (isLoopbackHostName(host)) return host;
-  const ipv4Match = host.match(/^(\d{1,3})\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/);
-  if (ipv4Match) {
-    return `${ipv4Match[1]}.${ipv4Match[2]}.*.*`;
-  }
-  return '<redacted-host>';
-}
-
 function maskHostValue(rawHost) {
   const host = String(rawHost || '').trim();
   if (!host) return 'Unset';
-  if (isLoopbackHostName(host)) {
+  if (capabilities.isLoopbackHost(host)) {
     return `${host} (loopback)`;
   }
   const ipv4Match = host.match(/^(\d{1,3})\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/);
@@ -507,34 +500,6 @@ function maskHostValue(rawHost) {
     return `${ipv4Match[1]}.${ipv4Match[2]}.*.* (redacted)`;
   }
   return '<configured>';
-}
-
-function maskUrlValue(rawUrl) {
-  const str = String(rawUrl || '').trim();
-  if (!str) return str;
-  try {
-    const parsed = new URL(str);
-    if (isLoopbackHostName(parsed.hostname)) {
-      return str;
-    }
-    const maskedHost = maskHostBare(parsed.hostname);
-    const portPart = parsed.port ? `:${parsed.port}` : '';
-    const suffix = (parsed.pathname === '/' && !str.endsWith('/') && !parsed.search && !parsed.hash)
-      ? ''
-      : `${parsed.pathname}${parsed.search}${parsed.hash}`;
-    return `${parsed.protocol}//${maskedHost}${portPart}${suffix}`;
-  } catch {
-    return str.replace(/(https?:\/\/)([^/\s:]+)/i, (_, proto, host) => `${proto}${maskHostBare(host)}`);
-  }
-}
-
-function maskPathValue(rawPath) {
-  const str = String(rawPath || '');
-  if (!str) return str;
-  return str.replace(
-    /((?:\/(?:home|Users)\/|\/mnt\/[a-zA-Z]\/Users\/|[a-zA-Z]:(?:\\{1,2}|\/)Users(?:\\{1,2}|\/)))([^\\/\s"'`]+)/gi,
-    '$1<user>'
-  );
 }
 
 function redactDoctorText(rawText) {

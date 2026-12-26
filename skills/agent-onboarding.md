@@ -36,7 +36,7 @@ Ask **one** message proposing hardware- and language-aware `(Recommended)` defau
 | **Visual** | Zero API keys configured yet | **`offline`** *(smoke test)* or **`gemini`** after setting `GEMINI_API_KEY` | `gateway`, optional `google-flow` CDP |
 | **Voice/TTS** | Vietnamese (`vi`) | **`vieneu`** *(local 48 kHz; opt-in `requirements/vieneu.txt`)* | `none`, optional `elevenlabs` CDP |
 | **Voice/TTS** | English (`en`) + CUDA (`gpu_mid`/`gpu_high`) | **`f5-tts`** *(local clone; opt-in `requirements/f5-tts.txt`)* | `vieneu`, `none`, optional `elevenlabs` CDP |
-| **Voice/TTS** | `cpu_only` or zero-Python install | **`none`** *(silent-cinema, 0 Python deps)* | Lightweight CPU (`requirements/kokoro.txt`, opt-in), `elevenlabs` CDP |
+| **Voice/TTS** | `cpu_only` or zero-Python install | **`none`** *(silent-cinema, 0 Python deps)* | Local CPU `vieneu` (slower), optional `elevenlabs` CDP |
 | **Publish** | Default for all users | **`--stage-only`** *(local bundle)* | Multi-platform CDP (`youtube`, `facebook`, `tiktok` via isolated `CDP_PUBLISH_*`) |
 
 **1-Turn Prompt:**
@@ -49,14 +49,16 @@ Ask **one** message proposing hardware- and language-aware `(Recommended)` defau
 ---
 
 ## Opt-In Python TTS Install Lookup (Only With User Consent)
+*Only `vieneu` and `f5-tts` have runnable local Python adapters today; upcoming rows are reserved dependency specs only — switch `voice.provider` to `vieneu`, `f5-tts`, or `tts: false` until implemented.*
+
 | Engine | Install Command | `.env` Python Override (falls back to `VIDEOGEN_TTS_PYTHON`) |
 | :--- | :--- | :--- |
 | `vieneu` | `pip install -r requirements/vieneu.txt` | `VIENEU_PYTHON` |
 | `f5-tts` | `pip install -r requirements/f5-tts.txt` | `F5_PYTHON` (+ `F5_REF_AUDIO`, `F5_REF_TEXT`) |
-| `chatterbox` *(upcoming)* | `pip install -r requirements/chatterbox.txt` | `CHATTERBOX_PYTHON` |
-| `omnivoice` *(upcoming)* | `pip install -r requirements/omnivoice.txt` | `OMNIVOICE_PYTHON` |
-| `qwen3-tts` *(upcoming)* | `pip install -r requirements/qwen3-tts.txt` | `QWEN3_TTS_PYTHON` |
-| `kokoro` *(upcoming)* | `pip install -r requirements/kokoro.txt` | `KOKORO_PYTHON` |
+| `chatterbox` *(upcoming, not runnable yet)* | `requirements/chatterbox.txt` | `CHATTERBOX_PYTHON` |
+| `omnivoice` *(upcoming, not runnable yet)* | `requirements/omnivoice.txt` | `OMNIVOICE_PYTHON` |
+| `qwen3-tts` *(upcoming, not runnable yet)* | `requirements/qwen3-tts.txt` | `QWEN3_TTS_PYTHON` |
+| `kokoro` *(upcoming, not runnable yet)* | `requirements/kokoro.txt` | `KOKORO_PYTHON` |
 
 ---
 

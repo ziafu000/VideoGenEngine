@@ -951,6 +951,42 @@ const FLOW_JITTER_MIN_MS = INITIAL_FLOW_JITTER.minMs;
 const FLOW_JITTER_MAX_MS = INITIAL_FLOW_JITTER.maxMs;
 const FLOW_CIRCUIT_BREAKER_THRESHOLD = getFlowCircuitBreakerThreshold();
 
+function resolveStoryboardFile(storyboardArg, projectDir = null) {
+  const raw = String(storyboardArg || '').trim();
+  if (!raw) return null;
+  const baseProjectDir = projectDir || configExports.PROJECT_DIR;
+  const sbDir = (projectDir && path.resolve(projectDir) !== path.resolve(configExports.PROJECT_DIR))
+    ? path.join(projectDir, 'storyboards')
+    : configExports.STORYBOARDS_DIR;
+
+  const candidates = [
+    path.resolve(raw),
+    path.join(baseProjectDir, raw),
+    path.join(sbDir, raw),
+    path.join(sbDir, path.basename(raw)),
+    path.join(baseProjectDir, 'examples', 'storyboards', path.basename(raw)),
+    path.join(baseProjectDir, 'examples', 'storyboards', raw)
+  ];
+
+  for (const c of candidates) {
+    if (fs.existsSync(c) && !fs.statSync(c).isDirectory()) return c;
+    if (fs.existsSync(c + '.json') && !fs.statSync(c + '.json').isDirectory()) return c + '.json';
+  }
+  return null;
+}
+
+function isOfflineVisualStoryboard(sb = {}, cliProvider = null) {
+  const effective = String(
+    cliProvider || (sb && sb.visuals && sb.visuals.provider) || (sb && sb.provider) || (sb && sb.project && sb.project.provider) || ''
+  ).trim().toLowerCase();
+  if (effective !== 'offline') return false;
+  const shots = Array.isArray(sb && sb.shots) ? sb.shots : [];
+  return !shots.some(s => {
+    const sp = String((s && (s.provider || (s.visuals && s.visuals.provider))) || '').trim().toLowerCase();
+    return sp && sp !== 'offline';
+  });
+}
+
 function defineLazyProperty(obj, key, compute) {
   let computed = false;
   let value;
@@ -1023,6 +1059,8 @@ const configExports = {
   getWslGuestIp,
   toWinPath,
   parseEnvLine,
+  resolveStoryboardFile,
+  isOfflineVisualStoryboard,
   sanitizeIdentifier,
   isPathContained
 };

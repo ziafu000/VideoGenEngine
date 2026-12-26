@@ -116,26 +116,11 @@ function parseAndValidateFlags(cmdName, argList = [], { boolFlags = [], valueFla
 }
 
 function loadStoryboard(storyboardPath, options = {}) {
-  const candidates = [
-    path.resolve(storyboardPath),
-    path.join(config.PROJECT_DIR, storyboardPath),
-    path.join(config.STORYBOARDS_DIR, storyboardPath),
-    path.join(config.STORYBOARDS_DIR, path.basename(storyboardPath)),
-    path.join(config.PROJECT_DIR, 'examples', 'storyboards', path.basename(storyboardPath)),
-    path.join(config.PROJECT_DIR, 'examples', 'storyboards', storyboardPath)
-  ];
-
-  for (const c of candidates) {
-    if (fs.existsSync(c) && !fs.statSync(c).isDirectory()) {
-      const data = JSON.parse(fs.readFileSync(c, 'utf8'));
-      assertValidStoryboard(data, c, options);
-      return { path: c, data };
-    }
-    if (fs.existsSync(c + '.json') && !fs.statSync(c + '.json').isDirectory()) {
-      const data = JSON.parse(fs.readFileSync(c + '.json', 'utf8'));
-      assertValidStoryboard(data, c + '.json', options);
-      return { path: c + '.json', data };
-    }
+  const resolved = config.resolveStoryboardFile(storyboardPath);
+  if (resolved) {
+    const data = JSON.parse(fs.readFileSync(resolved, 'utf8'));
+    assertValidStoryboard(data, resolved, options);
+    return { path: resolved, data };
   }
 
   console.error(`[!] Error: Storyboard file not found: ${storyboardPath}`);
@@ -389,13 +374,12 @@ async function main() {
       case 'init': {
         const parsed = parseAndValidateFlags('init', args.slice(1), {
           boolFlags: ['--force', '--json'],
-          valueFlags: ['--slug', '--title', '--lang', '--visual', '--tts', '--aspect', '--platforms', '--channel-preset', '--out']
+          valueFlags: ['--slug', '--lang', '--visual', '--tts', '--aspect', '--platforms', '--channel-preset', '--out']
         });
         const asJson = parsed.flags.has('--json');
         try {
           const result = initMod.initProject({
             slug: parsed.values['--slug'] || parsed.positional[0] || 'starter_episode',
-            title: parsed.values['--title'] || null,
             lang: parsed.values['--lang'] || null,
             visual: parsed.values['--visual'] || null,
             tts: parsed.values['--tts'] || null,
@@ -462,7 +446,7 @@ async function main() {
           process.exit(1);
         }
 
-        const resolvedPath = planMod.resolveStoryboardFile(sbArg, config.PROJECT_DIR);
+        const resolvedPath = config.resolveStoryboardFile(sbArg, config.PROJECT_DIR);
         if (!resolvedPath) {
           const payload = {
             ok: false,
@@ -814,6 +798,11 @@ async function main() {
               targetShots,
               force
             });
+          }
+
+          if (config.isOfflineVisualStoryboard(sb, provider)) {
+            console.log(`[i] Offline visual mode: skipping remote render (place local stills/clips in renders/${lockId}/, then run ./videogen assemble or ./videogen run --stage-only).`);
+            return;
           }
 
           const renderBridgeOpts = {

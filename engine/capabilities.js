@@ -19,7 +19,7 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 const config = require('./config');
 
-function maskPathSafe(rawPath) {
+function maskPathValue(rawPath) {
   const str = String(rawPath || '');
   if (!str) return str;
   return str.replace(
@@ -33,22 +33,41 @@ function isLoopbackHost(rawHost) {
   return host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]';
 }
 
-function maskUrlSafe(rawUrl) {
+function maskHostBare(rawHost) {
+  const host = String(rawHost || '').trim();
+  if (!host) return 'Unset';
+  if (isLoopbackHost(host)) return host;
+  const ipv4Match = host.match(/^(\d{1,3})\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/);
+  if (ipv4Match) {
+    return `${ipv4Match[1]}.${ipv4Match[2]}.*.*`;
+  }
+  return '<redacted-host>';
+}
+
+function maskUrlValue(rawUrl) {
   const str = String(rawUrl || '').trim();
   if (!str) return str;
   try {
     const parsed = new URL(str);
     if (isLoopbackHost(parsed.hostname)) return str;
-    const ipv4 = parsed.hostname.match(/^(\d{1,3})\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/);
-    const maskedHost = ipv4 ? `${ipv4[1]}.${ipv4[2]}.*.*` : '<redacted-host>';
+    const maskedHost = maskHostBare(parsed.hostname);
     const portPart = parsed.port ? `:${parsed.port}` : '';
     const suffix = (parsed.pathname === '/' && !str.endsWith('/') && !parsed.search && !parsed.hash)
       ? ''
       : `${parsed.pathname}${parsed.search}${parsed.hash}`;
     return `${parsed.protocol}//${maskedHost}${portPart}${suffix}`;
   } catch {
-    return maskPathSafe(str);
+    const replaced = str.replace(/(https?:\/\/)([^/\s:]+)/i, (_, proto, host) => `${proto}${maskHostBare(host)}`);
+    return maskPathValue(replaced);
   }
+}
+
+function normalizeProviderHealthStatus(pid, healthEntry, requiresBridge = false) {
+  if (healthEntry && healthEntry.ready) return 'ready';
+  if (healthEntry && healthEntry.status === 'invalid_config') return 'invalid_config';
+  if (healthEntry && healthEntry.status === 'error') return 'error';
+  if (pid === 'google-flow' || requiresBridge) return 'cdp_offline';
+  return 'missing_env';
 }
 
 function detectPlatformInfo(options = {}) {
@@ -144,10 +163,10 @@ function detectBinaryVersion(bin, args = ['--version'], options = {}) {
     });
     if (res && res.status === 0) {
       const out = String(res.stdout || res.stderr || '').trim().split(/\r?\n/)[0] || '';
-      return { ok: true, bin: maskPathSafe(bin), version: out || 'available' };
+      return { ok: true, bin: maskPathValue(bin), version: out || 'available' };
     }
   } catch {}
-  return { ok: false, bin: maskPathSafe(bin), version: null };
+  return { ok: false, bin: maskPathValue(bin), version: null };
 }
 
 function detectPythonAndUv(options = {}) {
@@ -157,7 +176,7 @@ function detectPythonAndUv(options = {}) {
   const uvProbe = detectBinaryVersion('uv', ['--version'], { ...options, timeout: 1500 });
   return {
     ok: pyProbe.ok,
-    bin: maskPathSafe(pyBin),
+    bin: maskPathValue(pyBin),
     version: pyProbe.version,
     uv: {
       ok: uvProbe.ok,
@@ -222,7 +241,7 @@ const TTS_ENGINE_CATALOG = Object.freeze([
     requirements_file: 'requirements/f5-tts.txt',
     setup_hint: 'Opt-in: pip install -r requirements/f5-tts.txt; set F5_PYTHON, F5_REF_AUDIO, F5_REF_TEXT.',
     fix_command: 'pip install -r requirements/f5-tts.txt',
-    fallback_suggestion: '--tts none or lightweight CPU TTS (requirements/kokoro.txt)'
+    fallback_suggestion: '--tts vieneu or --tts none (silent-cinema, zero Python deps)'
   },
   {
     id: 'chatterbox',
@@ -237,8 +256,8 @@ const TTS_ENGINE_CATALOG = Object.freeze([
     alt_import_names: [],
     python_env_key: 'CHATTERBOX_PYTHON',
     requirements_file: 'requirements/chatterbox.txt',
-    setup_hint: 'Upcoming opt-in adapter; deps in requirements/chatterbox.txt (CHATTERBOX_PYTHON).',
-    fix_command: 'pip install -r requirements/chatterbox.txt',
+    setup_hint: 'Upcoming opt-in adapter (not yet runnable; deps reserved in requirements/chatterbox.txt, CHATTERBOX_PYTHON).',
+    fix_command: 'Switch voice.provider to "vieneu" or "f5-tts", or set "tts": false',
     fallback_suggestion: '--tts f5-tts, --tts vieneu, or --tts none'
   },
   {
@@ -254,8 +273,8 @@ const TTS_ENGINE_CATALOG = Object.freeze([
     alt_import_names: [],
     python_env_key: 'OMNIVOICE_PYTHON',
     requirements_file: 'requirements/omnivoice.txt',
-    setup_hint: 'Upcoming opt-in adapter; deps in requirements/omnivoice.txt (OMNIVOICE_PYTHON).',
-    fix_command: 'pip install -r requirements/omnivoice.txt',
+    setup_hint: 'Upcoming opt-in adapter (not yet runnable; deps reserved in requirements/omnivoice.txt, OMNIVOICE_PYTHON).',
+    fix_command: 'Switch voice.provider to "vieneu" or "f5-tts", or set "tts": false',
     fallback_suggestion: '--tts vieneu, --tts f5-tts, or --tts none'
   },
   {
@@ -271,8 +290,8 @@ const TTS_ENGINE_CATALOG = Object.freeze([
     alt_import_names: [],
     python_env_key: 'QWEN3_TTS_PYTHON',
     requirements_file: 'requirements/qwen3-tts.txt',
-    setup_hint: 'Upcoming opt-in adapter; deps in requirements/qwen3-tts.txt (QWEN3_TTS_PYTHON).',
-    fix_command: 'pip install -r requirements/qwen3-tts.txt',
+    setup_hint: 'Upcoming opt-in adapter (not yet runnable; deps reserved in requirements/qwen3-tts.txt, QWEN3_TTS_PYTHON).',
+    fix_command: 'Switch voice.provider to "vieneu" or "f5-tts", or set "tts": false',
     fallback_suggestion: '--tts f5-tts, --tts vieneu, or --tts none'
   },
   {
@@ -288,8 +307,8 @@ const TTS_ENGINE_CATALOG = Object.freeze([
     alt_import_names: [],
     python_env_key: 'KOKORO_PYTHON',
     requirements_file: 'requirements/kokoro.txt',
-    setup_hint: 'Upcoming native CPU adapter (currently aliases to f5-tts); deps in requirements/kokoro.txt.',
-    fix_command: 'pip install -r requirements/kokoro.txt',
+    setup_hint: 'Upcoming native CPU adapter (not yet runnable; runtime currently aliases to f5-tts; deps reserved in requirements/kokoro.txt).',
+    fix_command: 'Switch voice.provider to "vieneu" or "f5-tts", or set "tts": false',
     fallback_suggestion: '--tts f5-tts, --tts vieneu, or --tts none'
   },
   {
@@ -353,14 +372,14 @@ function probeTtsEngineStatus(spec, options = {}) {
     return {
       status: 'planned',
       installed: false,
-      python_bin: maskPathSafe(pyBin)
+      python_bin: maskPathValue(pyBin)
     };
   }
   if (options && options.skipPythonProbe) {
     return {
       status: 'missing_dep',
       installed: false,
-      python_bin: maskPathSafe(pyBin)
+      python_bin: maskPathValue(pyBin)
     };
   }
   const importsToTry = [spec.import_name, ...(spec.alt_import_names || [])].filter(Boolean);
@@ -374,7 +393,7 @@ function probeTtsEngineStatus(spec, options = {}) {
   return {
     status: found ? 'ready' : 'missing_dep',
     installed: found,
-    python_bin: maskPathSafe(pyBin)
+    python_bin: maskPathValue(pyBin)
   };
 }
 
@@ -440,7 +459,8 @@ async function buildProvidersReport(options = {}) {
       .map(([k]) => k);
 
     if (p.id === 'gemini') {
-      const status = h.ready ? 'ready' : 'missing_env';
+      const status = normalizeProviderHealthStatus('gemini', h, false);
+      const isInvalid = status === 'invalid_config';
       return {
         id: 'gemini',
         name: p.name,
@@ -457,14 +477,19 @@ async function buildProvidersReport(options = {}) {
           : (domain === 'image'
             ? ['gemini-nano-banana-3', 'gemini-nano-banana-2.1', 'gemini-3.1-flash-lite-image']
             : ['gemini-helium', 'gemini-4-neon', 'gemini-4-carbon']),
-        setup_hint: 'Set GEMINI_API_KEY in .env (headless, zero Chrome).',
-        fix_command: status === 'ready' ? null : 'Set GEMINI_API_KEY=<key> in .env',
+        setup_hint: isInvalid
+          ? `Invalid config: ${maskUrlValue(h.detail || 'check GEMINI_API_BASE_URL / GEMINI_API_KEY')}`
+          : 'Set GEMINI_API_KEY in .env (headless, zero Chrome).',
+        fix_command: status === 'ready'
+          ? null
+          : (isInvalid ? 'Fix GEMINI_API_BASE_URL / GEMINI_API_KEY in .env' : 'Set GEMINI_API_KEY=<key> in .env'),
         fallback_suggestion: domain === 'video' ? '--visual gateway or --visual offline' : '--provider gateway or google-flow'
       };
     }
 
     if (p.id === 'gateway') {
-      const status = h.ready ? 'ready' : 'missing_env';
+      const status = normalizeProviderHealthStatus('gateway', h, false);
+      const isInvalid = status === 'invalid_config';
       return {
         id: 'gateway',
         name: p.name,
@@ -479,14 +504,20 @@ async function buildProvidersReport(options = {}) {
         models: domain === 'image'
           ? ['gpt-image-1']
           : (domain === 'llm' ? ['gpt-4o-mini'] : ['<provider-video-model>']),
-        setup_hint: 'Set VIDEOGEN_GATEWAY_URL + VIDEOGEN_GATEWAY_API_KEY in .env.',
-        fix_command: status === 'ready' ? null : 'Set VIDEOGEN_GATEWAY_URL=https://YOUR_GATEWAY_HOST in .env',
+        setup_hint: isInvalid
+          ? `Invalid config: ${maskUrlValue(h.detail || 'check VIDEOGEN_GATEWAY_URL')}`
+          : 'Set VIDEOGEN_GATEWAY_URL + VIDEOGEN_GATEWAY_API_KEY in .env.',
+        fix_command: status === 'ready'
+          ? null
+          : (isInvalid
+            ? 'Set a valid https:// (or loopback http://127.0.0.1) VIDEOGEN_GATEWAY_URL in .env'
+            : 'Set VIDEOGEN_GATEWAY_URL=https://YOUR_GATEWAY_HOST in .env'),
         fallback_suggestion: '--visual gemini or --visual offline'
       };
     }
 
     if (p.id === 'google-flow') {
-      const status = h.ready ? 'ready' : 'cdp_offline';
+      const status = normalizeProviderHealthStatus('google-flow', h, true);
       return {
         id: 'google-flow',
         name: p.name,
@@ -501,14 +532,14 @@ async function buildProvidersReport(options = {}) {
         models: domain === 'video'
           ? ['omni-1.2', 'omni-1.1-flash', 'veo-3.1']
           : ['nano-banana-3', 'nano-banana-pro', 'nano-banana-2.1', 'nano-banana-2-lite'],
-        setup_hint: `Optional CDP (${maskUrlSafe(renderUrl)}); only start if opted in.`,
+        setup_hint: `Optional CDP (${maskUrlValue(renderUrl)}); only start if opted in.`,
         fix_command: status === 'ready' ? null : './videogen bridge',
         fallback_suggestion: '--visual gemini or --visual gateway'
       };
     }
 
     // Custom registered provider
-    const customStatus = h.ready ? 'ready' : (p.requiresBridge ? 'cdp_offline' : 'missing_env');
+    const customStatus = normalizeProviderHealthStatus(p.id, h, p.requiresBridge);
     return {
       id: p.id,
       name: p.name,
@@ -521,7 +552,7 @@ async function buildProvidersReport(options = {}) {
       recommended: 'custom',
       status: customStatus,
       models: [],
-      setup_hint: h.detail || 'Custom registered provider',
+      setup_hint: maskUrlValue(h.detail || 'Custom registered provider'),
       fix_command: null,
       fallback_suggestion: 'Use --visual gemini or --visual offline.'
     };
@@ -639,7 +670,7 @@ async function buildProvidersReport(options = {}) {
       domain: 'publish',
       capabilities: ['publish', 'youtube'],
       mode: 'cdp-browser',
-      hardware: `Publish CDP (${maskUrlSafe(publishUrl)})`,
+      hardware: `Publish CDP (${maskUrlValue(publishUrl)})`,
       languages: ['multi'],
       license: 'User Chrome CDP',
       recommended: 'optional_cdp',
@@ -654,7 +685,7 @@ async function buildProvidersReport(options = {}) {
       domain: 'publish',
       capabilities: ['publish', 'facebook'],
       mode: 'cdp-browser',
-      hardware: `Publish CDP (${maskUrlSafe(publishUrl)})`,
+      hardware: `Publish CDP (${maskUrlValue(publishUrl)})`,
       languages: ['multi'],
       license: 'User Chrome CDP',
       recommended: 'optional_cdp',
@@ -669,7 +700,7 @@ async function buildProvidersReport(options = {}) {
       domain: 'publish',
       capabilities: ['publish', 'tiktok'],
       mode: 'cdp-browser',
-      hardware: `Publish CDP (${maskUrlSafe(publishUrl)})`,
+      hardware: `Publish CDP (${maskUrlValue(publishUrl)})`,
       languages: ['multi'],
       license: 'User Chrome CDP',
       recommended: 'optional_cdp',
@@ -689,9 +720,11 @@ async function buildProvidersReport(options = {}) {
     publish_mode: 'stage_only'
   };
 
-  const headlessReady = videoProviders.some(p => p.mode === 'headless-api' && p.status === 'ready');
-  const nextStep = headlessReady
-    ? './videogen init --slug starter_ep --lang en --visual gemini --tts none --aspect 9:16 --json'
+  const readyHeadless = videoProviders.find(
+    p => p.mode === 'headless-api' && p.status === 'ready' && (p.id === 'gemini' || p.id === 'gateway')
+  );
+  const nextStep = readyHeadless
+    ? `./videogen init --slug starter_ep --lang en --visual ${readyHeadless.id} --tts none --aspect 9:16 --json`
     : './videogen init --slug hello_starter --lang en --visual offline --tts none --aspect 16:9 --json';
 
   const domains = {
@@ -716,8 +749,11 @@ async function buildProvidersReport(options = {}) {
 module.exports = {
   TTS_ENGINE_CATALOG,
   getTtsEngineSpec,
-  maskPathSafe,
-  maskUrlSafe,
+  isLoopbackHost,
+  maskHostBare,
+  maskPathValue,
+  maskUrlValue,
+  normalizeProviderHealthStatus,
   detectPlatformInfo,
   detectHardware,
   detectBinaryVersion,

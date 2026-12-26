@@ -14,43 +14,14 @@ const fs = require('fs');
 const path = require('path');
 const config = require('./config');
 const providers = require('./providers');
-const { lintStoryboard, countWords } = require('./storyboard_validator');
+const { lintStoryboard, extractShotNarration, countWords } = require('./storyboard_validator');
 const capabilities = require('./capabilities');
-
-function resolveStoryboardFile(storyboardArg, projectDir = config.PROJECT_DIR) {
-  const candidates = [
-    path.resolve(storyboardArg),
-    path.join(projectDir, storyboardArg),
-    path.join(projectDir, 'storyboards', storyboardArg),
-    path.join(projectDir, 'storyboards', path.basename(storyboardArg)),
-    path.join(projectDir, 'examples', 'storyboards', path.basename(storyboardArg)),
-    path.join(projectDir, 'examples', 'storyboards', storyboardArg)
-  ];
-
-  for (const c of candidates) {
-    if (fs.existsSync(c) && !fs.statSync(c).isDirectory()) return c;
-    if (fs.existsSync(c + '.json') && !fs.statSync(c + '.json').isDirectory()) return c + '.json';
-  }
-  return null;
-}
 
 function getDisplayPath(filePath, projectDir = config.PROJECT_DIR) {
   if (!filePath) return '<storyboard.json>';
   const rel = path.relative(projectDir, path.resolve(filePath)).replace(/\\/g, '/');
   if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) return rel;
-  return capabilities.maskPathSafe(filePath);
-}
-
-function extractNarrationText(shot) {
-  if (!shot || typeof shot !== 'object') return '';
-  const raw = (shot.voice && shot.voice.text)
-    || shot.dialogue
-    || (shot.audio && shot.audio.voiceover)
-    || shot.text
-    || '';
-  const str = String(raw || '').trim();
-  if (/^\[(?:SILENCE|NONE|SFX|MUSIC)\]$/i.test(str)) return '';
-  return str;
+  return capabilities.maskPathValue(filePath);
 }
 
 /**
@@ -59,6 +30,7 @@ function extractNarrationText(shot) {
 async function planStoryboard(input, options = {}) {
   const projectDir = (options && options.projectDir) || config.PROJECT_DIR;
   const env = (options && options.env) || process.env;
+  const providersMod = (options && options.providersModule) || providers;
   const cliOpts = {
     provider: options.provider || null,
     model: options.model || null,
@@ -70,7 +42,7 @@ async function planStoryboard(input, options = {}) {
   let sbPath = options.storyboardPath || null;
 
   if (typeof input === 'string') {
-    const resolved = resolveStoryboardFile(input, projectDir);
+    const resolved = config.resolveStoryboardFile(input, projectDir);
     if (!resolved) {
       return {
         ok: false,
@@ -160,7 +132,7 @@ async function planStoryboard(input, options = {}) {
   const sbVisualProvider = String(
     cliOpts.provider || (sb.visuals && sb.visuals.provider) || sb.provider || (sb.project && sb.project.provider) || ''
   ).trim().toLowerCase();
-  const isOfflineVisual = sbVisualProvider === 'offline' ||
+  const isOfflineVisual = config.isOfflineVisualStoryboard(sb, cliOpts.provider) ||
     (isSilent && !cliOpts.provider && !(sb.visuals && sb.visuals.provider) && !sb.provider && !(sb.project && sb.project.provider));
 
   const defaultDur = Number(
@@ -185,7 +157,7 @@ async function planStoryboard(input, options = {}) {
     const dur = Number(s.duration_sec || s.duration_seconds || s.duration || defaultDur) || defaultDur;
     totalDurationSec += dur;
 
-    const narrText = isSilent ? '' : extractNarrationText(s);
+    const narrText = isSilent ? '' : extractShotNarration(s).text;
     const words = countWords(narrText);
     const chars = narrText.length;
     totalWords += words;
@@ -207,7 +179,7 @@ async function planStoryboard(input, options = {}) {
       };
     } else {
       try {
-        target = providers.resolveGenerationTarget(s, sb, cliOpts, env);
+        target = providersMod.resolveGenerationTarget(s, sb, cliOpts, env);
       } catch (err) {
         configErrors.push({
           code: 'PROVIDER_CONFIG_ERROR',
@@ -227,7 +199,7 @@ async function planStoryboard(input, options = {}) {
     }
 
     usedVisualProviders.add(target.provider);
-    const providerObj = providers.getProvider(target.provider);
+    const providerObj = providersMod.getProvider(target.provider);
     if (providerObj && providerObj.requiresBridge) {
       requiresCdpRender = true;
     }
@@ -261,21 +233,26 @@ async function planStoryboard(input, options = {}) {
   }
 
   // Step 4: Resolve Publish targets & mode
-  const distMode = (options.stageOnly || (sb.distribution && sb.distribution.mode === 'stage_only'))
+  const normPlatform = options.platform ? String(options.platform).trim().toLowerCase() : null;
+  const sbDistMode = (sb.distribution && typeof sb.distribution.mode === 'string' && sb.distribution.mode.trim())
+    ? sb.distribution.mode.trim().toLowerCase()
+    : null;
+  const distMode = options.stageOnly
     ? 'stage_only'
-    : (options.platform ? 'cdp_upload' : 'stage_only');
+    : (normPlatform
+      ? (normPlatform === 'stage_only' ? 'stage_only' : 'cdp_upload')
+      : (sbDistMode || 'stage_only'));
   const targetsSet = new Set();
-  if (options.platform) {
-    const pNorm = String(options.platform).trim().toLowerCase();
-    if (pNorm === 'all') {
+  if (normPlatform) {
+    if (normPlatform === 'all') {
       targetsSet.add('youtube');
       targetsSet.add('facebook');
       targetsSet.add('tiktok');
-    } else if (pNorm === 'both') {
+    } else if (normPlatform === 'both') {
       targetsSet.add('youtube');
       targetsSet.add('facebook');
     } else {
-      targetsSet.add(pNorm);
+      targetsSet.add(normPlatform);
     }
   } else {
     if (sb.distribution && Array.isArray(sb.distribution.targets)) {
@@ -326,7 +303,13 @@ async function planStoryboard(input, options = {}) {
     });
   }
 
+  const hasRegisteredVisual = Array.from(usedVisualProviders).some(
+    pid => pid !== 'offline' && pid !== 'unknown' && Boolean(providersMod.getProvider(pid))
+  );
+  const providerHealth = hasRegisteredVisual ? await providersMod.healthCheck({ env }) : {};
+
   for (const pid of usedVisualProviders) {
+    if (pid === 'unknown') continue;
     if (pid === 'offline') {
       const ff = (options && options.ffmpegProbe) || capabilities.detectBinaryVersion('ffmpeg', ['-version'], options);
       pushReq({
@@ -338,26 +321,61 @@ async function planStoryboard(input, options = {}) {
         fix_command: ff.ok ? null : 'Install ffmpeg (Linux: sudo apt-get install -y ffmpeg | macOS: brew install ffmpeg | Windows: winget install Gyan.FFmpeg)',
         fallback_suggestion: null
       });
-    } else if (pid === 'gemini') {
-      const hasKey = Boolean(env.GEMINI_API_KEY && String(env.GEMINI_API_KEY).trim());
+      continue;
+    }
+
+    const providerObj = providersMod.getProvider(pid);
+    if (!providerObj) {
+      const knownList = Array.from(providersMod.getKnownProviderIds()).join(', ');
+      pushReq({
+        id: `visual:${pid}`,
+        domain: 'video',
+        ok: false,
+        status: 'invalid_config',
+        detail: `Visual provider "${pid}" is not registered (known: ${knownList}, offline).`,
+        fix_command: 'Set visuals.provider to "gemini", "gateway", "google-flow", or "offline"',
+        fallback_suggestion: 'Pass --provider gemini, --provider gateway, or --visual offline.'
+      });
+      continue;
+    }
+
+    const h = providerHealth[pid] || { ready: false, configured: false, status: 'unconfigured', detail: '' };
+    const status = capabilities.normalizeProviderHealthStatus(pid, h, providerObj.requiresBridge);
+
+    if (pid === 'gemini') {
+      const isInvalid = status === 'invalid_config';
       pushReq({
         id: 'visual:gemini',
         domain: 'video',
-        ok: hasKey,
-        status: hasKey ? 'ready' : 'missing_env',
-        detail: hasKey ? 'GEMINI_API_KEY configured (headless API ready)' : 'GEMINI_API_KEY is not set in .env',
-        fix_command: hasKey ? null : 'Set GEMINI_API_KEY=<your_key> in .env',
+        ok: status === 'ready',
+        status,
+        detail: status === 'ready'
+          ? 'GEMINI_API_KEY configured (headless API ready)'
+          : (isInvalid
+            ? `Invalid Gemini configuration: ${capabilities.maskUrlValue(h.detail || 'check GEMINI_API_BASE_URL / GEMINI_API_KEY')}`
+            : 'GEMINI_API_KEY is not set in .env'),
+        fix_command: status === 'ready'
+          ? null
+          : (isInvalid ? 'Fix GEMINI_API_BASE_URL / GEMINI_API_KEY in .env' : 'Set GEMINI_API_KEY=<your_key> in .env'),
         fallback_suggestion: 'Use --provider gateway (VIDEOGEN_GATEWAY_URL) or run offline smoke test: examples/storyboards/hello_world_offline.json'
       });
     } else if (pid === 'gateway') {
-      const hasUrl = Boolean(env.VIDEOGEN_GATEWAY_URL && String(env.VIDEOGEN_GATEWAY_URL).trim());
+      const isInvalid = status === 'invalid_config';
       pushReq({
         id: 'visual:gateway',
         domain: 'video',
-        ok: hasUrl,
-        status: hasUrl ? 'ready' : 'missing_env',
-        detail: hasUrl ? 'VIDEOGEN_GATEWAY_URL configured' : 'VIDEOGEN_GATEWAY_URL is not set in .env',
-        fix_command: hasUrl ? null : 'Set VIDEOGEN_GATEWAY_URL=https://YOUR_GATEWAY_HOST in .env',
+        ok: status === 'ready',
+        status,
+        detail: status === 'ready'
+          ? 'VIDEOGEN_GATEWAY_URL configured'
+          : (isInvalid
+            ? `Invalid Gateway configuration: ${capabilities.maskUrlValue(h.detail || 'check VIDEOGEN_GATEWAY_URL')}`
+            : 'VIDEOGEN_GATEWAY_URL is not set in .env'),
+        fix_command: status === 'ready'
+          ? null
+          : (isInvalid
+            ? 'Set a valid https:// (or loopback http://127.0.0.1) VIDEOGEN_GATEWAY_URL in .env'
+            : 'Set VIDEOGEN_GATEWAY_URL=https://YOUR_GATEWAY_HOST in .env'),
         fallback_suggestion: 'Use --provider gemini (GEMINI_API_KEY) or offline mode.'
       });
     } else if (pid === 'google-flow') {
@@ -365,10 +383,22 @@ async function planStoryboard(input, options = {}) {
         id: 'visual:google-flow',
         domain: 'video',
         ok: true,
-        status: 'optional_cdp',
-        detail: 'Uses optional Chrome CDP render bridge (run ./videogen bridge before rendering)',
+        status: status === 'ready' ? 'ready' : 'optional_cdp',
+        detail: status === 'ready'
+          ? 'Optional Chrome CDP render bridge is online'
+          : 'Uses optional Chrome CDP render bridge (run ./videogen bridge before rendering)',
         fix_command: null,
         fallback_suggestion: 'Pass --provider gemini to run pure headless without Chrome CDP.'
+      });
+    } else {
+      pushReq({
+        id: `visual:${pid}`,
+        domain: 'video',
+        ok: status === 'ready' || Boolean(providerObj.requiresBridge),
+        status: (providerObj.requiresBridge && status !== 'ready') ? 'optional_cdp' : status,
+        detail: capabilities.maskUrlValue(h.detail || `Custom provider "${pid}"`),
+        fix_command: null,
+        fallback_suggestion: 'Use --provider gemini, --provider gateway, or --visual offline.'
       });
     }
   }
@@ -381,8 +411,8 @@ async function planStoryboard(input, options = {}) {
         domain: 'tts',
         ok: false,
         status: 'planned',
-        detail: `TTS provider "${ttsSpec.id}" is an upcoming opt-in adapter (${ttsSpec.requirements_file}).`,
-        fix_command: ttsSpec.fix_command,
+        detail: `TTS provider "${ttsSpec.id}" does not have a native runtime adapter yet (upcoming opt-in: ${ttsSpec.requirements_file}).`,
+        fix_command: 'Switch voice.provider to "vieneu" or "f5-tts", or set "tts": false',
         fallback_suggestion: 'Switch voice.provider to "vieneu" or "f5-tts", or set "tts": false for zero-install CPU execution.'
       });
     } else if (ttsSpec.import_name) {
@@ -395,10 +425,10 @@ async function planStoryboard(input, options = {}) {
         ok: installed,
         status: installed ? 'ready' : 'missing_dep',
         detail: installed
-          ? `Python package "${ttsSpec.import_name}" available via ${capabilities.maskPathSafe(pyBin)}`
-          : `Python package "${ttsSpec.import_name}" not found in ${capabilities.maskPathSafe(pyBin)}`,
+          ? `Python package "${ttsSpec.import_name}" available via ${capabilities.maskPathValue(pyBin)}`
+          : `Python package "${ttsSpec.import_name}" not found in ${capabilities.maskPathValue(pyBin)}`,
         fix_command: installed ? null : `pip install -r ${ttsSpec.requirements_file}`,
-        fallback_suggestion: 'For CPU-only machines or zero-install testing, use "tts": false (silent-cinema) or install lightweight CPU TTS: pip install -r requirements/kokoro.txt'
+        fallback_suggestion: 'For CPU-only machines or zero-install testing, set "tts": false (silent-cinema, zero Python deps) or use optional ElevenLabs CDP.'
       });
     } else if (ttsSpec.id === 'elevenlabs') {
       pushReq({
@@ -444,9 +474,29 @@ async function planStoryboard(input, options = {}) {
 
   const allReqsOk = requirements.every(r => r.ok);
   const readiness = allReqsOk ? 'ready' : 'needs_setup';
-  const primaryRunCmd = isOfflineVisual
-    ? `./videogen assemble ${displaySb}`
-    : `./videogen run ${displaySb} --stage-only`;
+  const platformFlag = (normPlatform && normPlatform !== 'stage_only') ? ` --platform ${normPlatform}` : '';
+  const primaryRunCmd = isOfflineVisual && distMode !== 'cdp_upload'
+    ? (options.stageOnly ? `./videogen run ${displaySb} --stage-only` : `./videogen assemble ${displaySb}`)
+    : (distMode === 'cdp_upload'
+      ? `./videogen run ${displaySb}${platformFlag}`
+      : `./videogen run ${displaySb} --stage-only`);
+
+  const blockingConfigIssue = requirements.find(r => !r.ok && (r.status === 'planned' || r.status === 'invalid_config'));
+  const rePlanCmd = `./videogen plan ${displaySb}${distMode === 'stage_only' ? ' --stage-only' : platformFlag} --json`;
+  const isShellFixCmd = (cmd) => typeof cmd === 'string' && /^(?:pip\b|\.\/videogen\b|npm\b|node\b)/.test(cmd.trim());
+  let nextStep;
+  if (allReqsOk) {
+    nextStep = primaryRunCmd;
+  } else if (blockingConfigIssue) {
+    const action = blockingConfigIssue.fix_command || blockingConfigIssue.fallback_suggestion || 'Fix storyboard/provider configuration';
+    nextStep = `${action}, then re-run: ${rePlanCmd}`;
+  } else if (fixCommands[0]) {
+    nextStep = isShellFixCmd(fixCommands[0])
+      ? `${fixCommands[0]} && ${primaryRunCmd}`
+      : `${fixCommands[0]}, then run: ${primaryRunCmd}`;
+  } else {
+    nextStep = primaryRunCmd;
+  }
 
   return {
     ok: true,
@@ -482,13 +532,11 @@ async function planStoryboard(input, options = {}) {
     fix_command: fixCommands[0] || null,
     fix_commands: fixCommands,
     fallback_suggestion: fallbacks[0] || null,
-    next_step: allReqsOk
-      ? primaryRunCmd
-      : (fixCommands[0] ? `${fixCommands[0]} && ${primaryRunCmd}` : primaryRunCmd)
+    next_step: nextStep
   };
 }
 
 module.exports = {
-  resolveStoryboardFile,
+  resolveStoryboardFile: config.resolveStoryboardFile,
   planStoryboard
 };

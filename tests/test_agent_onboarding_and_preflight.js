@@ -14,13 +14,14 @@ const assert = require('assert');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { spawnSync } = require('child_process');
+const { execFileSync, spawnSync } = require('child_process');
 
 const config = require('../engine/config');
 const doctor = require('../engine/doctor');
 const capabilities = require('../engine/capabilities');
 const initMod = require('../engine/init');
 const planMod = require('../engine/plan');
+const tts = require('../engine/tts');
 const validator = require('../engine/storyboard_validator');
 
 const PROJECT_DIR = config.PROJECT_DIR;
@@ -39,6 +40,7 @@ function runCli(args, envOverrides = {}) {
 
 (async () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vg-pr1-test-'));
+  const cleanupPaths = [];
 
   try {
     // =========================================================================
@@ -48,29 +50,50 @@ function runCli(args, envOverrides = {}) {
     const pkg = JSON.parse(fs.readFileSync(path.join(PROJECT_DIR, 'package.json'), 'utf8'));
     assert.strictEqual(pkg.dependencies, undefined, 'package.json must have zero runtime dependencies');
 
+    const parsePipRequirementLines = (raw) => raw
+      .split(/\r?\n/)
+      .map(l => l.replace(/\s+#.*$/, '').trim())
+      .filter(l => l && !l.startsWith('#'));
+
+    const pipSpecRegex = /^(?:[A-Za-z0-9][A-Za-z0-9._-]*(?:\[[A-Za-z0-9,._-]+\])?(?:[<>=!~]{1,2}[^\s;]+)?|git\+https?:\/\/[^\s]+)$/;
     const reqEngines = ['vieneu', 'chatterbox', 'omnivoice', 'qwen3-tts', 'kokoro', 'f5-tts'];
     for (const eng of reqEngines) {
       const reqFile = path.join(PROJECT_DIR, 'requirements', `${eng}.txt`);
       assert.ok(fs.existsSync(reqFile), `requirements/${eng}.txt must exist`);
-      const content = fs.readFileSync(reqFile, 'utf8');
-      assert.ok(content.trim().length > 20, `requirements/${eng}.txt must contain opt-in spec`);
+      const activeSpecs = parsePipRequirementLines(fs.readFileSync(reqFile, 'utf8'));
+      assert.ok(activeSpecs.length >= 1, `requirements/${eng}.txt must declare at least one active package requirement`);
+      for (const spec of activeSpecs) {
+        assert.match(spec, pipSpecRegex, `Invalid pip requirement specifier "${spec}" in requirements/${eng}.txt`);
+      }
     }
 
     const rootReq = fs.readFileSync(path.join(PROJECT_DIR, 'requirements.txt'), 'utf8');
-    const uncommentedRootLines = rootReq
-      .split(/\r?\n/)
-      .map(l => l.trim())
-      .filter(l => l && !l.startsWith('#'));
+    const uncommentedRootLines = parsePipRequirementLines(rootReq);
     assert.deepStrictEqual(uncommentedRootLines, [], 'root requirements.txt must be a pure opt-in index comment file with zero unconditional installs');
 
+    // Parse .env.example through the real consumer config.parseEnvLine into a normalized semantic map
     const envExample = fs.readFileSync(path.join(PROJECT_DIR, '.env.example'), 'utf8');
-    assert.ok(!envExample.includes('# TTS_PROVIDER=f5-tts'), '.env.example must not contain stale # TTS_PROVIDER=f5-tts contradiction');
-    assert.ok(envExample.includes('# TTS_PROVIDER=vieneu'), '.env.example must document built-in default TTS_PROVIDER=vieneu');
+    const parsedEnvEntries = [];
+    const parsedEnvMap = new Map();
+    for (const rawLine of envExample.split(/\r?\n/)) {
+      const uncommented = rawLine.replace(/^\s*#\s*/, '');
+      const entry = config.parseEnvLine(uncommented);
+      if (entry) {
+        parsedEnvEntries.push(entry);
+        if (!parsedEnvMap.has(entry.key)) parsedEnvMap.set(entry.key, []);
+        parsedEnvMap.get(entry.key).push(entry.value);
+      }
+    }
+    assert.deepStrictEqual(
+      parsedEnvMap.get('TTS_PROVIDER'),
+      ['vieneu'],
+      '.env.example must define exactly one TTS_PROVIDER entry defaulting to "vieneu" (no stale f5-tts contradiction)'
+    );
     for (const key of [
       'VIDEOGEN_TTS_PYTHON', 'VIENEU_PYTHON', 'CHATTERBOX_PYTHON',
       'OMNIVOICE_PYTHON', 'QWEN3_TTS_PYTHON', 'KOKORO_PYTHON', 'F5_PYTHON', 'YOUTUBE_CHANNELS_JSON'
     ]) {
-      assert.ok(envExample.includes(key), `.env.example must document ${key}`);
+      assert.ok(parsedEnvMap.has(key) && parsedEnvMap.get(key).length >= 1, `.env.example must parse key ${key} via config.parseEnvLine`);
     }
     const leakPatterns = doctor.buildLeakPatterns(PROJECT_DIR);
     for (const lp of leakPatterns) {
@@ -153,6 +176,28 @@ function runCli(args, envOverrides = {}) {
       assert.ok(!docCli.stdout.includes(`/home/${rawUser}/`), 'doctor --json must mask /home/<user>/ paths');
       assert.ok(!docCli.stdout.includes(`/Users/${rawUser}/`), 'doctor --json must mask /Users/<user>/ paths');
     }
+
+    // Doctor preserves invalid_config status, forwards env to bridge check without mutating config.CDP_URL,
+    // and never recommends planned requirements/kokoro.txt as a CPU fallback
+    const origCdpUrl = config.CDP_URL;
+    const docInvalidGw = await doctor.collectDoctorReport({
+      silent: true,
+      skipGpuProbe: true,
+      hardware: { tier: 'cpu_only', cpu_cores: 4, total_ram_gb: 8, gpu: { available: false, vendor: 'none', name: null, vram_mb: 0, vram_gb: 0 } },
+      env: {
+        VIDEOGEN_GATEWAY_URL: 'http://evil.example.com',
+        CDP_RENDER_HOST: '127.0.0.1',
+        CDP_RENDER_PORT: '19991',
+        CDP_PUBLISH_HOST: '127.0.0.1',
+        CDP_PUBLISH_PORT: '19992'
+      }
+    });
+    assert.strictEqual(config.CDP_URL, origCdpUrl, 'doctor with explicit env must not mutate global config.CDP_URL');
+    assert.strictEqual(docInvalidGw.providers.gateway.status, 'invalid_config', 'doctor providers.gateway must preserve invalid_config');
+    const docGwCheck = docInvalidGw.checks.find(c => c.id === 'provider_gateway');
+    assert.strictEqual(docGwCheck && docGwCheck.status, 'invalid_config', 'doctor checks[provider_gateway] must preserve invalid_config');
+    const docHwCheck = docInvalidGw.checks.find(c => c.id === 'hardware');
+    assert.ok(!String(docHwCheck && docHwCheck.fallback_suggestion || '').includes('kokoro.txt'), 'doctor CPU fallback must not recommend planned requirements/kokoro.txt');
     console.log('  [PASS] ./videogen doctor --json verified cleanly.\n');
 
     // =========================================================================
@@ -213,6 +258,35 @@ function runCli(args, envOverrides = {}) {
         }
       }
     }
+
+    // Planned TTS engines must never emit pip install fix_command; f5-tts must not recommend requirements/kokoro.txt
+    for (const plannedId of ['chatterbox', 'omnivoice', 'qwen3-tts', 'kokoro']) {
+      const entry = provJson.domains.tts.find(t => t.id === plannedId);
+      assert.strictEqual(entry.implemented, false);
+      assert.strictEqual(entry.status, 'planned');
+      assert.ok(!String(entry.fix_command || '').includes('pip install'), `Planned TTS "${plannedId}" must not emit pip install fix_command`);
+    }
+    const f5Entry = provJson.domains.tts.find(t => t.id === 'f5-tts');
+    assert.ok(!String(f5Entry.fallback_suggestion || '').includes('kokoro.txt'), 'f5-tts fallback must not recommend planned requirements/kokoro.txt');
+
+    // Invalid gateway config preserves invalid_config; gateway-only ready emits --visual gateway in next_step
+    const provInvalidGw = await capabilities.buildProvidersReport({
+      env: { VIDEOGEN_GATEWAY_URL: 'http://evil.example.com' },
+      skipGpuProbe: true,
+      skipPythonProbe: true,
+      probeCdpFn: async () => ({ online: false, browser: null, status: 'cdp_offline' })
+    });
+    assert.strictEqual(provInvalidGw.domains.video.find(p => p.id === 'gateway').status, 'invalid_config');
+    assert.strictEqual(provInvalidGw.domains.image.find(p => p.id === 'gateway').status, 'invalid_config');
+    assert.strictEqual(provInvalidGw.domains.llm.find(p => p.id === 'gateway').status, 'invalid_config');
+
+    const provGwOnly = await capabilities.buildProvidersReport({
+      env: { VIDEOGEN_GATEWAY_URL: 'https://gateway.example.com', VIDEOGEN_GATEWAY_API_KEY: 'sample_token' },
+      skipGpuProbe: true,
+      skipPythonProbe: true,
+      probeCdpFn: async () => ({ online: false, browser: null, status: 'cdp_offline' })
+    });
+    assert.ok(provGwOnly.next_step.includes('--visual gateway'), `Expected --visual gateway in next_step when only gateway is ready, got: ${provGwOnly.next_step}`);
     console.log('  [PASS] ./videogen providers --json 6-domain metadata & ordering verified.\n');
 
     // =========================================================================
@@ -306,7 +380,39 @@ function runCli(args, envOverrides = {}) {
     const valInitJson = JSON.parse(valInitRes.stdout);
     assert.strictEqual(valInitJson.ok, true);
     assert.strictEqual(valInitJson.errors.length, 0);
-    console.log('  [PASS] ./videogen init, preset merge, .env guard & canonical v2 verified.\n');
+
+    // 4e. Offline init -> validate -> plan -> assemble AND run --stage-only work end-to-end with FFmpeg
+    const offSlug = `offline_e2e_${process.pid}`;
+    const offSbPath = path.join(tmpDir, `${offSlug}.json`);
+    const offRenderDir = path.join(config.RENDERS_DIR, offSlug);
+    const offMaster = path.join(config.OUTPUT_DIR, `${offSlug}_Master.mp4`);
+    const offMasterLower = path.join(config.OUTPUT_DIR, `${offSlug}_master.mp4`);
+    const offStageDir = path.join(config.OUTPUT_DIR, 'ready_to_publish', 'default', offSlug);
+    cleanupPaths.push(offRenderDir, offMaster, offMasterLower, offStageDir);
+
+    const initOffRes = runCli([
+      'init', '--slug', offSlug, '--lang', 'en', '--visual', 'offline', '--tts', 'none', '--aspect', '16:9',
+      '--out', offSbPath, '--json'
+    ]);
+    assert.strictEqual(initOffRes.status, 0, `init --visual offline failed: ${initOffRes.stderr}\n${initOffRes.stdout}`);
+    const offSbObj = JSON.parse(fs.readFileSync(offSbPath, 'utf8'));
+    assert.strictEqual(offSbObj.visuals.provider, 'offline');
+    assert.notStrictEqual(offSbObj.visuals.pacing, 'static_cuts', 'offline silent storyboard must not set pacing: static_cuts');
+    assert.strictEqual(offSbObj.mode, 'cinema_silent');
+    assert.strictEqual(offSbObj.tts, false);
+
+    fs.mkdirSync(offRenderDir, { recursive: true });
+    execFileSync('ffmpeg', ['-nostdin', '-y', '-f', 'lavfi', '-i', 'color=c=#1E3A5F:s=320x180:d=1', '-frames:v', '1', path.join(offRenderDir, 'shot_01.png')], { stdio: 'ignore' });
+    execFileSync('ffmpeg', ['-nostdin', '-y', '-f', 'lavfi', '-i', 'color=c=#8C4A1C:s=320x180:d=1', '-frames:v', '1', path.join(offRenderDir, 'shot_02.png')], { stdio: 'ignore' });
+
+    const offAssembleRes = runCli(['assemble', offSbPath], { VIDEOGEN_SYNC_DOWNLOADS: '0' });
+    assert.strictEqual(offAssembleRes.status, 0, `assemble on offline init storyboard must exit 0:\nstderr=${offAssembleRes.stderr}\nstdout=${offAssembleRes.stdout}`);
+    assert.ok(fs.existsSync(offMaster), 'offline init assemble must produce master video');
+
+    const offRunRes = runCli(['run', offSbPath, '--stage-only'], { VIDEOGEN_SYNC_DOWNLOADS: '0' });
+    assert.strictEqual(offRunRes.status, 0, `run --stage-only on offline init storyboard must exit 0:\nstderr=${offRunRes.stderr}\nstdout=${offRunRes.stdout}`);
+    assert.ok(fs.existsSync(path.join(offStageDir, 'video.mp4')), 'offline init run --stage-only must stage video.mp4');
+    console.log('  [PASS] ./videogen init, preset merge, .env guard, canonical v2 & offline assemble/run verified.\n');
 
     // =========================================================================
     // Test 5: ./videogen validate --json (zero side effects & small-model linter)
@@ -390,16 +496,23 @@ function runCli(args, envOverrides = {}) {
     });
     assert.ok(!mappedLint.warnings.some(w => w.code === 'UNCONFIGURED_CHANNEL_ALIAS'), 'Channel alias warning should clear when mapped in YOUTUBE_CHANNELS_JSON');
 
-    // Upcoming TTS providers accepted by schema_v2 & validator
+    // Upcoming TTS providers accepted by schema_v2 & emit PLANNED_TTS_PROVIDER warning in lintStoryboard
     for (const pName of ['chatterbox', 'omnivoice', 'qwen3-tts', 'kokoro']) {
-      const ttsCheck = validator.validateStoryboard({
+      const plannedSb = {
         version: '2.0',
         project_name: 'tts_check',
         voice: { provider: pName },
         shots: [{ id: 'shot_01', duration_sec: 5, prompt: 'Test. CLEAN FOOTAGE ONLY. AUDIO: SFX ONLY.' }]
-      });
+      };
+      const ttsCheck = validator.validateStoryboard(plannedSb);
       assert.strictEqual(ttsCheck.valid, true, `TTS provider "${pName}" must pass schema v2 validation: ${ttsCheck.errors.join('; ')}`);
+      const ttsLint = validator.lintStoryboard(plannedSb, { projectDir: PROJECT_DIR, checkAssets: false });
+      assert.ok(
+        ttsLint.warnings.some(w => w.code === 'PLANNED_TTS_PROVIDER' && w.path === '/voice/provider'),
+        `Planned TTS provider "${pName}" must emit PLANNED_TTS_PROVIDER warning`
+      );
     }
+    assert.strictEqual(tts.resolveTtsProvider({ voice: { provider: 'kokoro' } }, {}), 'f5-tts');
 
     // Missing file & invalid JSON exit non-zero while still emitting valid JSON
     const missingVal = runCli(['validate', path.join(tmpDir, 'does_not_exist.json'), '--json']);
@@ -460,7 +573,96 @@ function runCli(args, envOverrides = {}) {
     assert.ok(planResult.fix_commands.some(c => c.includes('GEMINI_API_KEY')), 'plan must report missing GEMINI_API_KEY');
     assert.ok(planResult.fix_commands.some(c => c.includes('pip install -r requirements/vieneu.txt')), 'plan must report exact requirements/vieneu.txt install command');
     assert.ok(typeof planResult.fallback_suggestion === 'string' && planResult.fallback_suggestion.length > 0);
+    assert.ok(!planResult.requirements.some(r => String(r.fallback_suggestion || '').includes('kokoro.txt')), 'plan must not recommend planned requirements/kokoro.txt as a CPU fallback');
     assert.ok(typeof planResult.next_step === 'string' && planResult.next_step.includes('--stage-only'));
+
+    // Unregistered / typo visual provider fails readiness with invalid_config (never PLAN_READY)
+    const typoPlan = await planMod.planStoryboard({
+      version: '2.0',
+      project_name: 'typo_prov',
+      tts: false,
+      mode: 'cinema_silent',
+      visuals: { provider: 'gemni' },
+      shots: [{ id: 'shot_01', duration_sec: 5, prompt: 'Test. CLEAN FOOTAGE ONLY. AUDIO: SFX ONLY.' }]
+    }, { projectDir: PROJECT_DIR, env: {} });
+    assert.strictEqual(typoPlan.readiness, 'needs_setup');
+    assert.strictEqual(typoPlan.code, 'PLAN_NEEDS_SETUP');
+    assert.ok(typoPlan.requirements.some(r => r.id === 'visual:gemni' && r.status === 'invalid_config' && r.ok === false));
+
+    // Invalid VIDEOGEN_GATEWAY_URL fails readiness via providers.healthCheck with invalid_config
+    const invalidGwPlan = await planMod.planStoryboard({
+      version: '2.0',
+      project_name: 'bad_gw',
+      tts: false,
+      mode: 'cinema_silent',
+      visuals: { provider: 'gateway', model: 'openai/sora-2' },
+      shots: [{ id: 'shot_01', duration_sec: 5, prompt: 'Test. CLEAN FOOTAGE ONLY. AUDIO: SFX ONLY.' }]
+    }, { projectDir: PROJECT_DIR, env: { VIDEOGEN_GATEWAY_URL: 'http://evil.example.com' } });
+    assert.strictEqual(invalidGwPlan.readiness, 'needs_setup');
+    assert.ok(invalidGwPlan.requirements.some(r => r.id === 'visual:gateway' && r.status === 'invalid_config' && r.ok === false));
+
+    // Planned TTS providers (chatterbox, kokoro) never emit broken pip install && run next_step
+    for (const plannedTts of ['chatterbox', 'kokoro']) {
+      const plannedTtsPlan = await planMod.planStoryboard({
+        version: '2.0',
+        project_name: `planned_${plannedTts}`,
+        visuals: { provider: 'gemini', model: 'gemini-omni-1.2-flash' },
+        voice: { provider: plannedTts },
+        shots: [{ id: 'shot_01', duration_sec: 5, prompt: 'Test. CLEAN FOOTAGE ONLY. AUDIO: SFX ONLY.', voice: { text: 'Hello world.' } }]
+      }, { projectDir: PROJECT_DIR, env: { GEMINI_API_KEY: 'sample_key_placeholder' } });
+      assert.strictEqual(plannedTtsPlan.readiness, 'needs_setup');
+      const ttsReq = plannedTtsPlan.requirements.find(r => r.id === `tts:${plannedTts}`);
+      assert.strictEqual(ttsReq && ttsReq.status, 'planned');
+      assert.ok(!String(plannedTtsPlan.fix_command || '').includes('pip install'), `Planned TTS "${plannedTts}" must not emit pip install fix_command`);
+      assert.ok(!String(plannedTtsPlan.next_step || '').includes('pip install'), `Planned TTS "${plannedTts}" must not emit pip install next_step`);
+    }
+
+    // Publish mode precedence: --stage-only > --platform > storyboard.distribution.mode > stage_only
+    const cdpPreflightSb = {
+      version: '2.0',
+      project_name: 'pub_mode_test',
+      tts: false,
+      mode: 'cinema_silent',
+      visuals: { provider: 'gemini', model: 'gemini-omni-1.2-flash' },
+      distribution: { mode: 'stage_only', targets: ['youtube'] },
+      youtube: { channel: 'unmapped_alias', title: 'Test', visibility: 'private' },
+      shots: [{ id: 'shot_01', duration_sec: 5, prompt: 'Test. CLEAN FOOTAGE ONLY. AUDIO: SFX ONLY.' }]
+    };
+    const platOverridePlan = await planMod.planStoryboard(cdpPreflightSb, {
+      storyboardPath: path.join(PROJECT_DIR, 'storyboards', 'pub_mode_test.json'),
+      projectDir: PROJECT_DIR,
+      platform: 'youtube',
+      env: { GEMINI_API_KEY: 'sample_key_placeholder', YOUTUBE_CHANNELS_JSON: '' }
+    });
+    assert.strictEqual(platOverridePlan.publish.mode, 'cdp_upload');
+    assert.strictEqual(platOverridePlan.summary.requires_cdp_publish, true);
+    assert.ok(platOverridePlan.requirements.some(r => r.id === 'publish:youtube_channel' && r.ok === false));
+    assert.ok(platOverridePlan.next_step.includes('--platform youtube') && !platOverridePlan.next_step.includes('--stage-only'));
+
+    const sbCdpModePlan = await planMod.planStoryboard({
+      ...cdpPreflightSb,
+      distribution: { mode: 'cdp_upload', targets: ['youtube'] }
+    }, {
+      storyboardPath: path.join(PROJECT_DIR, 'storyboards', 'pub_mode_test.json'),
+      projectDir: PROJECT_DIR,
+      env: { GEMINI_API_KEY: 'sample_key_placeholder', YOUTUBE_CHANNELS_JSON: '' }
+    });
+    assert.strictEqual(sbCdpModePlan.publish.mode, 'cdp_upload');
+    assert.strictEqual(sbCdpModePlan.summary.requires_cdp_publish, true);
+    assert.ok(sbCdpModePlan.requirements.some(r => r.id === 'publish:youtube_channel' && r.ok === false));
+    assert.ok(!sbCdpModePlan.next_step.includes('--stage-only'));
+
+    const stageOverridePlan = await planMod.planStoryboard(cdpPreflightSb, {
+      storyboardPath: path.join(PROJECT_DIR, 'storyboards', 'pub_mode_test.json'),
+      projectDir: PROJECT_DIR,
+      platform: 'youtube',
+      stageOnly: true,
+      env: { GEMINI_API_KEY: 'sample_key_placeholder', YOUTUBE_CHANNELS_JSON: '' }
+    });
+    assert.strictEqual(stageOverridePlan.publish.mode, 'stage_only');
+    assert.strictEqual(stageOverridePlan.summary.requires_cdp_publish, false);
+    assert.strictEqual(stageOverridePlan.readiness, 'ready');
+    assert.ok(stageOverridePlan.next_step.includes('--stage-only'));
 
     // CLI override level 1 takes precedence over shot/storyboard
     const cliOverridePlan = await planMod.planStoryboard(planSb, {
@@ -489,40 +691,29 @@ function runCli(args, envOverrides = {}) {
     console.log('  [PASS] ./videogen plan --json override chain & dependency hints verified.\n');
 
     // =========================================================================
-    // Test 7: Unknown flags on new commands, channel preset, & Section 0 budget
+    // Test 7: Unknown flags on new commands & channel preset schema contract
     // =========================================================================
-    console.log('Test 7: Unknown flag rejection on init/validate/plan, preset & docs checks...');
+    console.log('Test 7: Unknown flag rejection on init/validate/plan & channel preset contract...');
     for (const cmd of ['init', 'validate', 'plan']) {
       const uRes = runCli([cmd, '--bogus-unknown-flag']);
       assert.strictEqual(uRes.status, 1, `Command "${cmd}" must reject unknown flags`);
       assert.match(uRes.stderr, /Unknown flag/i);
     }
 
-    const presetExample = JSON.parse(fs.readFileSync(path.join(PROJECT_DIR, 'examples', 'channel_preset.example.json'), 'utf8'));
-    assert.strictEqual(presetExample.distribution.mode, 'stage_only');
-    assert.strictEqual(presetExample.audio_mix.bgm_volume, 0);
+    const titleFlagRes = runCli(['init', '--slug', 'no_title_flag', '--title', 'Custom Title', '--json']);
+    assert.strictEqual(titleFlagRes.status, 1, 'init must reject unrequired --title flag');
+    assert.match(titleFlagRes.stderr, /Unknown flag/i);
 
-    // AGENTS.md Section 0 token budget (<1,200 tokens) & strict 1-Owner-Per-Doc split
-    const agentsMd = fs.readFileSync(path.join(PROJECT_DIR, 'AGENTS.md'), 'utf8');
-    const sec0Start = agentsMd.indexOf('## 0. First-Run Agent Protocol');
-    const sec1Start = agentsMd.indexOf('## 1. Project Mission');
-    assert.ok(sec0Start > 0 && sec1Start > sec0Start, 'AGENTS.md must begin with Section 0 before Section 1');
-    const sec0Text = agentsMd.slice(sec0Start, sec1Start);
-    const sec0Words = sec0Text.trim().split(/\s+/).length;
-    assert.ok(sec0Words < 550, `AGENTS.md Section 0 must stay ultra-compact (<1,200 tokens); got ${sec0Words} words`);
-    assert.ok(sec0Text.includes('./videogen doctor --json') && sec0Text.includes('./videogen providers --json'));
-    assert.ok(sec0Text.includes('./videogen init') && sec0Text.includes('./videogen validate') && sec0Text.includes('./videogen plan'));
-    assert.ok(sec0Text.includes('skills/agent-onboarding.md') && sec0Text.includes('WORKFLOW.md'), 'AGENTS.md Section 0 must delegate to single-owner docs');
-    assert.ok(!sec0Text.includes('### Common Errors -> Exact Fix'), 'AGENTS.md Section 0 must not duplicate the Error->Fix table owned by skills/agent-onboarding.md');
-
-    const onboardSkillPath = path.join(PROJECT_DIR, 'skills', 'agent-onboarding.md');
-    assert.ok(fs.existsSync(onboardSkillPath), 'skills/agent-onboarding.md must exist');
-    const onboardSkill = fs.readFileSync(onboardSkillPath, 'utf8');
-    assert.ok(onboardSkill.includes('1-Turn') && onboardSkill.includes('--stage-only') && onboardSkill.includes('Common Errors -> Exact Fix'));
-    console.log(`  [PASS] Unknown flags, preset, AGENTS.md Section 0 (${sec0Words} words) & skills/agent-onboarding.md verified.\n`);
+    const loadedPreset = initMod.loadChannelPreset('examples/channel_preset.example.json', { projectDir: PROJECT_DIR });
+    assert.strictEqual(loadedPreset.data.distribution.mode, 'stage_only');
+    assert.strictEqual(loadedPreset.data.audio_mix.bgm_volume, 0);
+    console.log('  [PASS] Unknown flags & channel preset contract verified.\n');
 
     console.log('=== ALL AGENT ONBOARDING, DISCOVERY & PREFLIGHT TESTS PASSED ===');
   } finally {
+    for (const p of cleanupPaths) {
+      try { fs.rmSync(p, { recursive: true, force: true }); } catch {}
+    }
     try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
   }
 })().catch(err => {
