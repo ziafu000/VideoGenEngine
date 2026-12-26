@@ -21,9 +21,9 @@
 Run an end-to-end offline production with **no API keys, no Chrome, and no `npm install`** (requires only Node.js `>=20` and `ffmpeg`/`ffprobe`):
 
 ```bash
-# 1. Inspect system readiness, hardware & Zero-Leak guards (npx or cloned repo)
-npx videogen-engine doctor --json
-# (or in a cloned repo: ./videogen doctor --json)
+# 1. Clone and inspect system readiness, hardware & Zero-Leak guards
+git clone https://github.com/ziafu000/VideoGenEngine.git && cd VideoGenEngine
+./videogen doctor --json
 
 # 2. Generate 2 synthetic test frames for the offline demo storyboard
 mkdir -p renders/hello_world_offline
@@ -31,13 +31,13 @@ ffmpeg -y -f lavfi -i color=c=#1E3A5F:s=1280x720:d=1 -frames:v 1 renders/hello_w
 ffmpeg -y -f lavfi -i color=c=#8C4A1C:s=1280x720:d=1 -frames:v 1 renders/hello_world_offline/shot_02.png
 
 # 3. Assemble & stage locally (0 API spend, 0 uploads)
-npx videogen-engine run examples/storyboards/hello_world_offline.json --stage-only
-# (or: ./videogen run examples/storyboards/hello_world_offline.json --stage-only)
+./videogen run examples/storyboards/hello_world_offline.json --stage-only
 
 # 4. Run the deterministic FFmpeg QC gate (black / freeze / silence checks)
-npx videogen-engine qc output/hello_world_offline_Master.mp4 --storyboard examples/storyboards/hello_world_offline.json --json
-# (or: ./videogen qc output/hello_world_offline_Master.mp4 --storyboard examples/storyboards/hello_world_offline.json --json)
+./videogen qc output/hello_world_offline_Master.mp4 --storyboard examples/storyboards/hello_world_offline.json --json
 ```
+
+> **CLI Entrypoints:** On Windows Native (PowerShell/CMD), replace `./videogen` with `node videogen`. You can also invoke the packaged npm binary via `npx videogen-engine <command>` or `npm link` inside a cloned workspace (workspace directories such as `storyboards/`, `renders/`, `audio/`, and `output/` currently resolve relative to the cloned repository/package root rather than an arbitrary external directory).
 
 > 🎥 **25–40s Agent-Native Meta-Demo (Coming Soon):** *[Placeholder slot for the upcoming 25–40s terminal + 1080p render showcase demonstrating a coding agent running `doctor --json` → `providers --json` → `init` → `validate` → `plan` → `run --stage-only` → `qc --json` end-to-end.]*
 
@@ -474,7 +474,7 @@ npm test
 - `tests/test_tts_multilingual_and_cpu.js` — PR-3 headless `OmniVoice` (600+ languages zero-shot & Voice Design), `Qwen3-TTS` (CustomVoice / VoiceDesign / Base checkpoints), and `Kokoro-82M` (0-VRAM CPU fallback replacing the legacy `kokoro -> f5-tts` redirect) adapters, Python CLI/mock execution, cache-key differentiation, `provider: "auto"` CPU & multilingual routing, and `template_multilingual_omnivoice.json` validation.
 - `tests/test_qc_and_paid_safety.js` — Pre-upload FFmpeg QC gate (`engine/qc.js` with synthetic FFmpeg black/freeze/silence/silent-cinema/static-cuts clips, `./videogen qc --json`, automatic upload hooks & `--skip-qc`), hard `--max-paid-calls` / `VIDEOGEN_MAX_PAID_CALLS` budget enforcement (including shared thumbnail & loop budgets and `./videogen plan --json` estimates), and disabled blind multi-retries (`maxRetries: 0`) on paid video-generation POST submissions in `gateway.js` and `gemini.js`.
 - `tests/test_open_media_provider.js` — Keyless open-media stock provider (`engine/providers/open_media.js`): strict fail-closed PD/CC0/CC-BY license classifier, NASA / Wikimedia Commons / Internet Archive search & pinned-ID resolvers, SSRF & redirect guards, FFmpeg video/image codec normalization, attribution sidecars & stale-sidecar cleanup, `--stage-only` metadata propagation, and `providers`/`init`/`plan`/`validate` integration.
-- `tests/test_packaging_and_release_config.js` — Launch packaging & release automation guardrails: `package.json` metadata/bin/allowlist/0-deps, `npm pack --dry-run --json` tarball allowlist & private-file exclusion verification, `.github/workflows/publish-npm.yml` OIDC Trusted Publishing & release-only trigger verification, and contributor onboarding template/docs checks.
+- `tests/test_packaging_and_release_config.js` — Launch packaging & release automation guardrails: `package.json` metadata/bin/allowlist/0-deps & behavioral `prepublishOnly` gating, `npm pack --dry-run --json` tarball allowlist & private-file exclusion verification, `.github/workflows/publish-npm.yml` parsed OIDC Trusted Publishing & executable step verification, and `.github/ISSUE_TEMPLATE/new-provider-adapter.yml` schema checks.
 
 ---
 

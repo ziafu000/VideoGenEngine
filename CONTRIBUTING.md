@@ -90,13 +90,15 @@ Create `engine/providers/<id>.js` exporting a provider descriptor and register i
 // engine/providers/my_provider.js
 'use strict';
 
-async function generateImage({ prompt, outputPath, ratio, model, budget }) {
+async function generateImage({ prompt, outputPath, ratio, resolution, model, modelId, shot, env }) {
   // Use Node 20+ native fetch() (0 npm runtime deps).
+  // PaidCallBudget is enforced centrally by engine/providers/index.js before invocation.
   // Write outputs atomically via engine/lifecycle.js and return { file: outputPath }.
 }
 
-async function generateVideo({ prompt, outputPath, ratio, duration, model, budget }) {
+async function generateVideo({ shotId, prompt, outputPath, ratio, resolution, clipDuration, model, modelId, shot, env }) {
   // Paid video POST submissions MUST disable blind multi-retries (maxRetries: 0).
+  // Write outputs atomically via engine/lifecycle.js and return { file: outputPath }.
 }
 
 module.exports = {
@@ -146,7 +148,7 @@ const METADATA = Object.freeze({
   capabilities: { tts: true, voice_cloning: false, voice_design: false, batch: true, onnx_cpu: false }
 });
 
-async function synthesizeStoryboard(storyboardData, sbPath, targetShotIds = [], options = {}) {
+async function synthesizeStoryboard(storyboardData, targetShotIds = null, sbPath = null, options = {}) {
   // Synthesize shot audio atomically, run MD5 anti-doubling assertions via ./helpers,
   // fail closed with structured TTS_MISSING_DEP if optional Python deps are absent,
   // and return the episode audio output directory.
@@ -157,7 +159,7 @@ module.exports = { ...METADATA, synthesizeStoryboard };
 
 **Wiring checklist:**
 1. Register in `engine/tts_providers/index.js` (`registerTtsProvider(myTtsProvider)`).
-2. If Python-backed, add an opt-in `requirements/<id>.txt` and list it in `requirements.txt` (never auto-install heavy weights).
+2. If Python-backed, add your provider's env var mapping to `TTS_PYTHON_ENV_KEYS` in `engine/config.js` (so `config.resolveTtsPython()`, `doctor`, and `plan` honor `python_env_key`), add an opt-in `requirements/<id>.txt`, and list it in `requirements.txt` (never auto-install heavy weights).
 3. Add offline unit tests in `tests/` (mocking Python/FFmpeg or using synthetic WAVs) and wire into `package.json`.
 
 ### 3. Validate Before Opening a PR

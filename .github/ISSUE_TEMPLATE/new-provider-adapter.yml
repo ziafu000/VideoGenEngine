@@ -6,7 +6,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for proposing a new provider adapter! Please review [VISION.md](../../blob/main/VISION.md) and [CONTRIBUTING.md](../../blob/main/CONTRIBUTING.md) first.
+        Thanks for proposing a new provider adapter! Please review [VISION.md](https://github.com/ziafu000/VideoGenEngine/blob/main/VISION.md) and [CONTRIBUTING.md](https://github.com/ziafu000/VideoGenEngine/blob/main/CONTRIBUTING.md) first.
         Core requirements: **0 npm runtime dependencies**, MIT/Apache-2.0 compatible licensing, opt-in Python dependencies under `requirements/<engine>.txt` (never auto-installed), and strict Zero-Leak hygiene.
 
   - type: dropdown

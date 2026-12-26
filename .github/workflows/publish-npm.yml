@@ -20,7 +20,6 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
-          registry-url: 'https://registry.npmjs.org'
 
       - name: Ensure npm >= 11.5.1 for OIDC Trusted Publishing
         run: |
@@ -78,12 +77,12 @@ jobs:
             const entry = Array.isArray(parsed)
               ? parsed[0]
               : (parsed && Array.isArray(parsed.files) ? parsed : Object.values(parsed || {})[0]);
-            const files = (entry && Array.isArray(entry.files) ? entry.files : []).map(f => f.path);
+            const files = (entry && Array.isArray(entry.files) ? entry.files : []).map(f => String(f.path || "").replace(/\\/g, "/"));
             if (files.length === 0) {
               console.error("npm pack --dry-run --json returned no files.");
               process.exit(1);
             }
-            const forbidden = /^(tests\/|\.env(\.|$)|storyboards\/|assets\/|renders\/|audio\/|output\/|promo\/|\.github\/|\.githooks\/|engine\/voice_profiles\.json$)/;
+            const forbidden = /^(?:(?:tests|storyboards|assets|renders|audio|output|promo|\.github|\.githooks)\/|\.env(?:\.(?!example$)|$)|.+\/\.env(?:\.|$)|(?:.+\/)?[^/]+\.env$|engine\/voice_profiles(?:\.local)?\.json$|engine\/(?:.+\/)?local_[^/]+\.(?:js|py)$|engine\/.+\.local\.[^/]+$|engine\/(?:.+\/)?__pycache__\/|engine\/.+\.pyc$)/;
             const bad = files.filter(p => forbidden.test(p));
             if (bad.length > 0) {
               console.error("Forbidden files in npm tarball:", bad);
