@@ -8,12 +8,13 @@
 # Install ONLY the per-engine requirements file for the local TTS backend you choose:
 #
 #   Vietnamese (48 kHz neural TTS — VieNeu-TTS v3 Turbo):
-#     pip install -r requirements/vieneu.txt
+#     pip install -r requirements/vieneu.txt          # CUDA GPU (PyTorch)
+#     pip install -r requirements/vieneu-onnx.txt     # Torch-free CPU ONNX
 #
 #   English zero-shot voice cloning (F5-TTS):
 #     pip install -r requirements/f5-tts.txt
 #
-#   English & multilingual neural TTS (Chatterbox — opt-in / upcoming adapter):
+#   English expressive GPU TTS (Chatterbox-Turbo, MIT):
 #     pip install -r requirements/chatterbox.txt
 #
 #   Multilingual 600+ languages (OmniVoice — opt-in / upcoming adapter):

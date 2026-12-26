@@ -16,6 +16,7 @@ const config = require('./config');
 const providers = require('./providers');
 const { lintStoryboard, extractShotNarration, countWords } = require('./storyboard_validator');
 const capabilities = require('./capabilities');
+const ttsProviders = require('./tts_providers');
 
 const ALLOWED_PLAN_PLATFORMS = Object.freeze(['youtube', 'facebook', 'tiktok', 'both', 'all', 'stage_only']);
 
@@ -127,9 +128,14 @@ async function planStoryboard(input, options = {}) {
 
   // Step 2: Resolve shots through 5-level override chain
   const shots = Array.isArray(sb.shots) ? sb.shots : [];
+  const defaultTtsProvider = hasExplicitEnv
+    ? (env.TTS_PROVIDER || 'vieneu')
+    : (env.TTS_PROVIDER || config.TTS_PROVIDER || 'vieneu');
+  const requestedTts = String((sb.voice && sb.voice.provider) || sb.tts_provider || defaultTtsProvider).trim().toLowerCase();
   const isSilent = sb.tts === false ||
     (sb.project && sb.project.tts === false) ||
-    String(sb.mode || (sb.project && sb.project.mode) || '').toLowerCase() === 'cinema_silent';
+    String(sb.mode || (sb.project && sb.project.mode) || '').toLowerCase() === 'cinema_silent' ||
+    requestedTts === 'none';
 
   const cliProvLower = typeof cliOpts.provider === 'string' ? cliOpts.provider.trim().toLowerCase() : '';
 
@@ -233,16 +239,32 @@ async function planStoryboard(input, options = {}) {
     ? Array.from(usedVisualProviders).every(p => p === 'offline')
     : providersMod.isOfflineVisualStoryboard(sb, cliOpts, env);
 
-  // Step 3: Resolve TTS engine
-  const defaultTtsProvider = hasExplicitEnv
-    ? (env.TTS_PROVIDER || 'vieneu')
-    : (env.TTS_PROVIDER || config.TTS_PROVIDER || 'vieneu');
-  const rawTts = isSilent
-    ? 'none'
-    : String((sb.voice && sb.voice.provider) || sb.tts_provider || defaultTtsProvider).trim().toLowerCase();
-  const ttsSpec = capabilities.getTtsEngineSpec(rawTts);
-  const effectiveTtsId = ttsSpec ? ttsSpec.id : rawTts;
-  if (effectiveTtsId === 'elevenlabs') {
+  // Step 3: Resolve TTS engine via modular TTS Provider Registry (supports explicit, legacy default, and "auto")
+  const rawTts = isSilent ? 'none' : requestedTts;
+  let ttsResolution = null;
+  let ttsSpec = null;
+  let effectiveTtsId = rawTts;
+
+  if (isSilent) {
+    effectiveTtsId = 'none';
+    ttsSpec = ttsProviders.getTtsEngineSpec('none');
+  } else if (rawTts === 'auto') {
+    ttsResolution = ttsProviders.resolveTtsProviderDetail(sb, env, {
+      hardware: options.hardware,
+      gpuAvailable: options.gpuAvailable,
+      skipGpuProbe: options.skipGpuProbe,
+      skipPythonProbe: options.skipPythonProbe,
+      checkPythonPkg: options.checkPythonPkg,
+      spawnSyncFn: options.spawnSyncFn,
+      renderCdpOnline: options.renderCdpOnline
+    });
+    effectiveTtsId = ttsResolution.provider;
+    ttsSpec = ttsProviders.getTtsEngineSpec(effectiveTtsId);
+  } else {
+    ttsSpec = ttsProviders.getTtsEngineSpec(rawTts);
+    effectiveTtsId = ttsSpec ? ttsSpec.id : rawTts;
+  }
+  if (ttsSpec && ttsSpec.requiresBridge) {
     requiresCdpRender = true;
   }
 
@@ -424,8 +446,19 @@ async function planStoryboard(input, options = {}) {
     }
   }
 
-  // TTS dependency check (read-only bounded probe)
-  if (!isSilent && totalWords > 0 && ttsSpec) {
+  // TTS dependency check (read-only bounded probe via single TTS registry metadata)
+  if (!isSilent && !ttsSpec) {
+    const knownTts = ttsProviders.listTtsProviders({ includePlanned: false, includeNone: true }).map(p => p.id).join(', ');
+    pushReq({
+      id: `tts:${rawTts}`,
+      domain: 'tts',
+      ok: false,
+      status: 'invalid_config',
+      detail: `TTS provider "${rawTts}" is not registered (known: ${knownTts}, auto).`,
+      fix_command: 'Set voice.provider or TTS_PROVIDER in .env to "chatterbox", "vieneu", "f5-tts", "auto", "elevenlabs", or "none"',
+      fallback_suggestion: 'Set "tts": false (silent-cinema) or switch voice.provider to an implemented engine.'
+    });
+  } else if (!isSilent && totalWords > 0 && ttsSpec) {
     if (!ttsSpec.implemented) {
       pushReq({
         id: `tts:${ttsSpec.id}`,
@@ -433,13 +466,23 @@ async function planStoryboard(input, options = {}) {
         ok: false,
         status: 'planned',
         detail: `TTS provider "${ttsSpec.id}" does not have a native runtime adapter yet (upcoming opt-in: ${ttsSpec.requirements_file}).`,
-        fix_command: 'Switch voice.provider to "vieneu" or "f5-tts", or set "tts": false',
-        fallback_suggestion: 'Switch voice.provider to "vieneu" or "f5-tts", or set "tts": false for zero-install CPU execution.'
+        fix_command: ttsSpec.fix_command || 'Switch voice.provider to "chatterbox", "vieneu", or "f5-tts", or set "tts": false',
+        fallback_suggestion: 'Switch voice.provider to "chatterbox", "vieneu", or "f5-tts", or set "tts": false for zero-install CPU execution.'
       });
     } else if (ttsSpec.import_name) {
       const pyBin = config.resolveTtsPython(ttsSpec.id, { env });
       const imports = [ttsSpec.import_name, ...(ttsSpec.alt_import_names || [])];
       const installed = imports.some(mod => capabilities.checkPythonPackage(pyBin, mod, options));
+      let installCmd = ttsSpec.fix_command || `pip install -r ${ttsSpec.requirements_file}`;
+      if (ttsSpec.id === 'vieneu') {
+        let resolvedVnBackend = 'auto';
+        try {
+          resolvedVnBackend = ttsProviders.providers.vieneu.resolveVieNeuBackend(sb, env, { projectDir });
+        } catch {}
+        if (resolvedVnBackend === 'onnx') {
+          installCmd = 'pip install -r requirements/vieneu-onnx.txt';
+        }
+      }
       pushReq({
         id: `tts:${ttsSpec.id}`,
         domain: 'tts',
@@ -447,19 +490,24 @@ async function planStoryboard(input, options = {}) {
         status: installed ? 'ready' : 'missing_dep',
         detail: installed
           ? `Python package "${ttsSpec.import_name}" available via ${capabilities.maskPathValue(pyBin)}`
-          : `Python package "${ttsSpec.import_name}" not found in ${capabilities.maskPathValue(pyBin)}`,
-        fix_command: installed ? null : `pip install -r ${ttsSpec.requirements_file}`,
-        fallback_suggestion: 'For CPU-only machines or zero-install testing, set "tts": false (silent-cinema, zero Python deps) or use optional ElevenLabs CDP.'
+          : `Python package "${ttsSpec.missing_package || ttsSpec.import_name}" not found in ${capabilities.maskPathValue(pyBin)}`,
+        ...(installed ? {} : {
+          missing_package: ttsSpec.missing_package || ttsSpec.import_name,
+          install_cmd: installCmd,
+          env_var: ttsSpec.python_env_key || 'VIDEOGEN_TTS_PYTHON'
+        }),
+        fix_command: installed ? null : installCmd,
+        fallback_suggestion: ttsSpec.fallback_suggestion || 'For CPU-only machines or zero-install testing, set "tts": false (silent-cinema, zero Python deps) or use optional ElevenLabs CDP.'
       });
-    } else if (ttsSpec.id === 'elevenlabs') {
+    } else if (ttsSpec.requiresBridge) {
       pushReq({
-        id: 'tts:elevenlabs',
+        id: `tts:${ttsSpec.id}`,
         domain: 'tts',
         ok: true,
         status: 'optional_cdp',
-        detail: 'Uses optional Chrome CDP render bridge (elevenlabs.io tab)',
+        detail: `Uses optional Chrome CDP render bridge (${ttsSpec.setup_hint || ttsSpec.name})`,
         fix_command: null,
-        fallback_suggestion: 'Use local TTS ("vieneu" or "f5-tts") or "tts": false to avoid Chrome CDP.'
+        fallback_suggestion: 'Use local TTS ("chatterbox", "vieneu", or "f5-tts") or "tts": false to avoid Chrome CDP.'
       });
     }
   }
@@ -518,9 +566,11 @@ async function planStoryboard(input, options = {}) {
   const platformFlag = (isPlatformValid && normPlatform && normPlatform !== 'stage_only') ? ` --platform ${normPlatform}` : '';
   const cdpTargets = publishTargets.filter(t => ['youtube', 'facebook', 'tiktok'].includes(t));
 
+  const ttsDisabled = isSilent || effectiveTtsId === 'none';
+
   let primaryRunCmd;
   if (!requiresCdpPublish) {
-    primaryRunCmd = (isOfflineVisual && (isSilent || totalWords === 0) && !options.stageOnly)
+    primaryRunCmd = (isOfflineVisual && (ttsDisabled || totalWords === 0) && !options.stageOnly)
       ? `./videogen assemble ${displaySb}`
       : `./videogen run ${displaySb}${overrideFlags} --stage-only`;
   } else if (platformFlag) {
@@ -571,8 +621,9 @@ async function planStoryboard(input, options = {}) {
       total_duration_sec: Number(totalDurationSec.toFixed(2)),
       narration_words: totalWords,
       narration_chars: totalChars,
-      tts_enabled: !isSilent,
+      tts_enabled: !ttsDisabled,
       tts_provider: effectiveTtsId,
+      ...(ttsResolution ? { tts_resolution: ttsResolution } : {}),
       visual_providers: Array.from(usedVisualProviders),
       previz_shots: previzCount,
       requires_cdp_render: requiresCdpRender,

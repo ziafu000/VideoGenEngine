@@ -1,0 +1,91 @@
+{
+  "$schema": "https://raw.githubusercontent.com/ziafu000/VideoGenEngine/main/examples/storyboards/schema_v2.json",
+  "version": "2.0",
+  "project_name": "starter_en_chatterbox",
+  "title": "English Starter — Chatterbox-Turbo Expressive Narration",
+
+  "geometry": {
+    "aspect_ratio": "9:16",
+    "resolution": "1080p",
+    "fps": 30
+  },
+
+  "timeline": {
+    "shots_count": 3,
+    "duration_per_shot_sec": 6,
+    "total_duration_sec": 18
+  },
+
+  "voice": {
+    "provider": "chatterbox",
+    "language": "en",
+    "target_density_wps": 2.6,
+    "ref_audio": null,
+    "settings": {
+      "model": "turbo",
+      "device": "auto",
+      "temperature": 0.8
+    }
+  },
+
+  "visuals": {
+    "provider": "gemini",
+    "model": "gemini-omni-1.2-flash",
+    "image_model": "gemini-nano-banana-3",
+    "pacing": "motion_video",
+    "style": "clean_editorial"
+  },
+
+  "subtitles": {
+    "enabled": true,
+    "hardsub": true,
+    "style": "bouncy_neon"
+  },
+
+  "audio_mix": {
+    "voice_volume": 1.0,
+    "sfx_volume": 0.25,
+    "bgm_volume": 0
+  },
+
+  "distribution": {
+    "mode": "stage_only",
+    "targets": ["stage_only"]
+  },
+
+  "shots": [
+    {
+      "id": "shot_01",
+      "duration_sec": 6,
+      "hook_type": "visual_hook",
+      "prompt": "Vertical 9:16 clean editorial studio establishing shot: [0.0s - 2.0s]: Soft daylight glides over a minimalist timber desk with precision mechanical tools. [2.0s - 4.0s]: Smooth push-in on a glowing glass prism splitting warm light. [4.0s - 6.0s]: Balanced vertical hold. CLEAN FOOTAGE ONLY. STRICTLY NO ON-SCREEN TEXT. AUDIO: SFX ONLY.",
+      "voice": {
+        "speaker": "narrator",
+        "text": "Wait until you hear how fast local voice cloning runs now [chuckle] with zero cloud lock-in.",
+        "voice_delay_sec": 0.2
+      }
+    },
+    {
+      "id": "shot_02",
+      "duration_sec": 6,
+      "hook_type": "core_argument",
+      "prompt": "Vertical 9:16 medium tracking shot: [0.0s - 2.0s]: Camera pans smoothly across modular ceramic blocks snapping into crisp alignment. [2.0s - 4.0s]: Macro close-up of subtle acoustic ripples spreading across dark water. [4.0s - 6.0s]: Clean pull-back framing. CLEAN FOOTAGE ONLY. STRICTLY NO ON-SCREEN TEXT. AUDIO: SFX ONLY.",
+      "voice": {
+        "speaker": "narrator",
+        "text": "Just drop in a five-second sample and expressive tags like [laugh] stay completely intact.",
+        "voice_delay_sec": 0.2
+      }
+    },
+    {
+      "id": "shot_03",
+      "duration_sec": 6,
+      "hook_type": "outro",
+      "prompt": "Vertical 9:16 wide architectural horizon at golden hour: [0.0s - 2.0s]: Crisp geometric skyline illuminated by warm rim light. [2.0s - 4.0s]: Slow steady crane elevation revealing open sky. [4.0s - 6.0s]: Calm final hold. CLEAN FOOTAGE ONLY. STRICTLY NO ON-SCREEN TEXT. AUDIO: SFX ONLY.",
+      "voice": {
+        "speaker": "narrator",
+        "text": "Validate, plan, and stage your finished bundle locally in one reproducible pass.",
+        "voice_delay_sec": 0.2
+      }
+    }
+  ]
+}

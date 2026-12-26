@@ -6,47 +6,47 @@
 
   "geometry": {
     "aspect_ratio": "${9:16_OR_16:9}",
-    "resolution": "1080p"
+    "resolution": "1080p",
+    "fps": 30
   },
 
   "timeline": {
-    "shots_count": "${SHOTS_COUNT}",
-    "duration_per_shot_sec": "${DURATION_PER_SHOT_SEC}",
-    "total_duration_sec": "${TOTAL_DURATION_SEC}"
+    "shots_count": 4,
+    "duration_per_shot_sec": 6,
+    "total_duration_sec": 24
   },
 
   "voice": {
-    "provider": "${vieneu_OR_f5_OR_elevenlabs}",
-    "profile": "${VOICE_PROFILE_OR_ID}",
-    "language": "${vi_OR_en}",
-    "target_density_wps": "${TARGET_WORDS_PER_SECOND}",
+    "provider": "${auto_OR_chatterbox_OR_vieneu_OR_f5-tts_OR_elevenlabs}",
+    "profile": "${VOICE_PROFILE_OR_DEFAULT}",
+    "language": "${en_OR_vi}",
+    "target_density_wps": 2.5,
     "settings": {
+      "backend": "auto",
       "temperature": 0.4,
       "watermark": true,
-      "speed": 0.90,
-      "de_nasal_eq": true
+      "speed": 0.95
     }
   },
 
   "visuals": {
-    "provider": "${google-flow_OR_gateway_OR_gemini}",
-    "model": "${omni-1.2_OR_gemini/gemini-omni-1.2-flash_OR_gateway/YOUR_VIDEO_MODEL}",
-    "image_model": "${nano-banana-3_OR_gemini/gemini-nano-banana-3_OR_gateway/YOUR_IMAGE_MODEL}",
-    "engine": "${flow_video_OR_image_mode_OR_nano_banana_pro}",
-    "pacing": "${motion_video_OR_static_cuts}",
+    "provider": "${gemini_OR_gateway_OR_google-flow}",
+    "model": "${gemini-omni-1.2-flash_OR_omni-1.2_OR_YOUR_VIDEO_MODEL}",
+    "image_model": "${gemini-nano-banana-3_OR_nano-banana-3_OR_YOUR_IMAGE_MODEL}",
+    "pacing": "motion_video",
     "style": "${CINEMATIC_OR_MINIMALIST_OR_CUSTOM}"
   },
 
   "subtitles": {
     "enabled": false,
-    "style": "${clean_OR_bouncy_neon_OR_dual_zone}"
+    "hardsub": false,
+    "style": "${clean_OR_bouncy_neon_OR_dual_zone_cinema}"
   },
 
   "audio_mix": {
     "voice_volume": 1.0,
     "sfx_volume": 0.25,
-    "bgm_path": "assets/bgm.mp3",
-    "bgm_volume": 0.15
+    "bgm_volume": 0
   },
 
   "thumbnail": {
@@ -55,65 +55,64 @@
   },
 
   "distribution": {
-    "targets": ["youtube", "facebook"],
-    "schedule": "${DD/MM/YYYY HH:mm}"
+    "mode": "stage_only",
+    "targets": ["stage_only"]
   },
 
   "youtube": {
     "channel": "${YOUTUBE_CHANNEL_ID_OR_ALIAS}",
     "title": "${YOUTUBE_TITLE_WITH_HASHTAGS}",
     "description": "${YOUTUBE_DESCRIPTION_AND_CREDITS}",
-    "visibility": "scheduled",
-    "schedule": "${DD/MM/YYYY HH:mm}"
+    "visibility": "private"
   },
 
   "facebook": {
     "caption": "${FACEBOOK_CAPTION_AND_HASHTAGS}",
-    "schedule": "${DD/MM/YYYY HH:mm}"
+    "draft": true
   },
 
   "shots": [
     {
       "id": "shot_01",
-      "duration_sec": "${DURATION_SEC}",
+      "duration_sec": 6,
       "hook_type": "visual_hook",
-      "prompt": "${SCENE_PROMPT_OR_TIMELINE_PROMPT: [Overview] [0.0s - 3.0s]: [Action 1] [3.0s - 6.5s]: [Action 2] [6.5s - 10.0s]: [Action 3] CLEAN FOOTAGE ONLY. STRICTLY NO VOICE. NO SPEECH. NO DIALOGUE. NO TEXT. NO WATERMARK. AUDIO: SFX ONLY. [SFX]}",
+      "prompt": "${SCENE_01_PROMPT} CLEAN FOOTAGE ONLY. STRICTLY NO VOICE. NO SPEECH. NO DIALOGUE. NO TEXT. NO WATERMARK. AUDIO: SFX ONLY.",
       "voice": {
         "speaker": "narrator",
-        "text": "${SCENE_NARRATION_OR_DIALOGUE_TEXT}",
+        "text": "${SCENE_01_NARRATION_TEXT}",
         "voice_delay_sec": 0.2
       }
     },
     {
       "id": "shot_02",
-      "duration_sec": "${DURATION_SEC}",
+      "duration_sec": 6,
       "hook_type": "core_argument",
-      "prompt": "${SCENE_VISUAL_PROMPT_OR_FLOW_PROMPT}",
+      "prompt": "${SCENE_02_PROMPT} CLEAN FOOTAGE ONLY. STRICTLY NO VOICE. NO SPEECH. NO DIALOGUE. NO TEXT. NO WATERMARK. AUDIO: SFX ONLY.",
       "voice": {
         "speaker": "narrator",
-        "text": "${SCENE_NARRATION_OR_DIALOGUE_TEXT}",
+        "text": "${SCENE_02_NARRATION_TEXT}",
         "voice_delay_sec": 0.2
       }
     },
     {
       "id": "shot_03",
-      "duration_sec": "${DURATION_SEC}",
+      "duration_sec": 6,
       "hook_type": "climax",
-      "prompt": "${SCENE_VISUAL_PROMPT_OR_FLOW_PROMPT}",
+      "prompt": "${SCENE_03_PROMPT} CLEAN FOOTAGE ONLY. STRICTLY NO VOICE. NO SPEECH. NO DIALOGUE. NO TEXT. NO WATERMARK. AUDIO: SFX ONLY.",
       "voice": {
         "speaker": "narrator",
-        "text": "${SCENE_NARRATION_OR_DIALOGUE_TEXT}",
+        "text": "${SCENE_03_NARRATION_TEXT}",
         "voice_delay_sec": 0.2
       }
     },
     {
       "id": "shot_04",
-      "duration_sec": "${DURATION_SEC}",
+      "duration_sec": 6,
       "hook_type": "loop_outro",
-      "prompt": "${SCENE_VISUAL_PROMPT_OR_FLOW_PROMPT}",
+      "prompt": "${SCENE_04_PROMPT} CLEAN FOOTAGE ONLY. STRICTLY NO VOICE. NO SPEECH. NO DIALOGUE. NO TEXT. NO WATERMARK. AUDIO: SFX ONLY.",
       "voice": {
         "speaker": "narrator",
-        "text": "${SCENE_NARRATION_OR_DIALOGUE_TEXT}",
+        "text": "${SCENE_04_NARRATION_TEXT}",
         "voice_delay_sec": 0.2
       }
     }

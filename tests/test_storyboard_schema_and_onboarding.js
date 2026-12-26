@@ -281,12 +281,15 @@ function substituteTemplatePlaceholders(obj) {
       const templateCheck = validator.validateStoryboard(parsed, { allowPlaceholders: true });
       assert.strictEqual(templateCheck.valid, true, `${file} failed validator with allowPlaceholders: ${templateCheck.errors.join('; ')}`);
 
-      if (file === 'hello_world_offline.json') {
+      const rawText = fs.readFileSync(full, 'utf8');
+      const hasPlaceholders = validator.PLACEHOLDER_REGEX.test(rawText);
+
+      if (!hasPlaceholders) {
         const strictCheck = validator.validateStoryboard(parsed);
-        assert.strictEqual(strictCheck.valid, true, `hello_world_offline.json must pass strict validation: ${strictCheck.errors.join('; ')}`);
-        assert.strictEqual(strictCheck.warnings.length, 0, `hello_world_offline.json must have 0 warnings: ${strictCheck.warnings.join('; ')}`);
+        assert.strictEqual(strictCheck.valid, true, `${file} must pass strict validation: ${strictCheck.errors.join('; ')}`);
+        assert.strictEqual(strictCheck.warnings.length, 0, `${file} must have 0 warnings: ${strictCheck.warnings.join('; ')}`);
         const schemaErrors = checkAgainstJsonSchema(parsed, schema, schema);
-        assert.deepStrictEqual(schemaErrors, [], `hello_world_offline.json failed schema_v2.json check: ${schemaErrors.join('; ')}`);
+        assert.deepStrictEqual(schemaErrors, [], `${file} failed schema_v2.json check: ${schemaErrors.join('; ')}`);
       } else {
         // Templates contain ${...} placeholders: strict runtime validation must reject them,
         // and once placeholders are filled they must satisfy both schema_v2.json and strict validator.

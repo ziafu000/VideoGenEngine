@@ -470,11 +470,13 @@ function applyLoudnessNormalization(inputPath, outputPath, opts = {}) {
 /**
  * Detect whether a storyboard uses Silent-Cinema / Music-Driven mode (no TTS voiceover).
  */
-function isSilentCinemaStoryboard(sb) {
+function isSilentCinemaStoryboard(sb, env = process.env) {
   if (!sb || typeof sb !== 'object') return false;
-  if (sb.mode === 'cinema_silent') return true;
+  if (String(sb.mode || '').trim().toLowerCase() === 'cinema_silent') return true;
   if (sb.tts === false) return true;
-  if (sb.project && (sb.project.mode === 'cinema_silent' || sb.project.tts === false)) return true;
+  if (sb.project && (String(sb.project.mode || '').trim().toLowerCase() === 'cinema_silent' || sb.project.tts === false)) return true;
+  const rawTts = (sb.voice && sb.voice.provider) || sb.tts_provider || (env && env.TTS_PROVIDER) || '';
+  if (typeof rawTts === 'string' && rawTts.trim().toLowerCase() === 'none') return true;
   return false;
 }
 
@@ -1762,7 +1764,7 @@ async function assembleStoryboard(sb, options = {}) {
                     (sb.project && sb.project.hardsub === false);
   const loudnessCfg = resolveLoudnessConfig(effectiveSb, options);
 
-  const isSilentCinema = isSilentCinemaStoryboard(sb);
+  const isSilentCinema = isSilentCinemaStoryboard(sb, options.env);
   const requestsMotion = (
     sb.pacing === 'motion_video' ||
     Boolean(sb.visuals && sb.visuals.pacing === 'motion_video') ||

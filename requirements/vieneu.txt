@@ -6,6 +6,7 @@
 #   python -m venv .venv-vieneu && .venv-vieneu/bin/pip install -r requirements/vieneu.txt
 # Then set VIENEU_PYTHON (or VIDEOGEN_TTS_PYTHON) in .env.
 # For CUDA PyTorch wheels, install torch/torchaudio from https://pytorch.org first if needed.
+# For torch-free CPU ONNX synthesis (--backend onnx), use requirements/vieneu-onnx.txt instead.
 
 torch>=2.0.0
 torchaudio>=2.0.0

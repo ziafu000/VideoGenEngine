@@ -240,7 +240,7 @@ async function runPipelineForStoryboard(sbPath, options = {}) {
   const lockOpts = options.lockDir ? { lockDir: options.lockDir } : {};
 
   return await lifecycle.withStoryboardLock(episodeName, async () => {
-    const isSilentCinema = compositor.isSilentCinemaStoryboard(sb);
+    const isSilentCinema = compositor.isSilentCinemaStoryboard(sb, env);
     const effectiveSkipVoice = Boolean(skipVoice || isSilentCinema);
     const resolution = requestedResolution || sb.resolution || (sb.project && sb.project.resolution) || '1080p';
 
@@ -277,10 +277,11 @@ async function runPipelineForStoryboard(sbPath, options = {}) {
     provider,
     model,
     imageModel,
-    skipCharacters
+    skipCharacters,
+    env
   };
   const renderNeedsBridge = !effectiveSkipRender && providers.storyboardRequiresBridge(sb, renderBridgeOpts);
-  const voiceNeedsBridge = !effectiveSkipVoice && tts.ttsProviderRequiresBridge(sb);
+  const voiceNeedsBridge = !effectiveSkipVoice && tts.ttsProviderRequiresBridge(sb, env);
 
   if (!noUpload && !stageOnly) {
     await cdp.assertCdpPublishIsolation();
@@ -404,10 +405,13 @@ async function runPipelineForStoryboard(sbPath, options = {}) {
   if (!effectiveSkipVoice) {
     console.log(`\n[-] [2/4] Tạo giọng đọc thuyết minh...`);
     try {
-      const generatedDir = await tts.generateAllVoices(sb, [], resolvedPath, { force, writeBackDurations });
+      const generatedDir = await tts.generateAllVoices(sb, [], resolvedPath, { force, writeBackDurations, env });
       if (generatedDir) voiceDir = generatedDir;
     } catch (err) {
       if (!allowPartial) {
+        if (tts.isTtsMissingDepError(err)) {
+          throw err;
+        }
         throw new Error(
           `Tổng hợp giọng đọc (TTS) thất bại: ${err.message}. ` +
           `Dừng pipeline (fail-closed). Dùng --allow-partial để tiếp tục với audio hiện có.`
@@ -427,7 +431,8 @@ async function runPipelineForStoryboard(sbPath, options = {}) {
     resolution,
     audioMix,
     allowPartial,
-    voiceDir
+    voiceDir,
+    env
   });
   const masterOutput = typeof compositeRes === 'string' ? compositeRes : compositeRes.outputVideoPath;
   const masterDuration = (compositeRes && typeof compositeRes.duration === 'number')
@@ -783,8 +788,14 @@ async function runLoop(storyboardPaths = [], options = {}) {
         throw err;
       }
 
-      console.error(`\n❌ LỖI TRONG QUY TRÌNH TẠI ${sbItem}: ${err.message}`);
-      failed.push({ storyboard: sbItem, error: err.message });
+      if (tts.isTtsMissingDepError(err) && typeof err.toJSON === 'function') {
+        const details = err.toJSON();
+        console.error(`\n❌ LỖI TRONG QUY TRÌNH TẠI ${sbItem}: TTS MISSING DEPENDENCY:`, JSON.stringify(details));
+        failed.push({ storyboard: sbItem, error: err.message, errorDetails: details });
+      } else {
+        console.error(`\n❌ LỖI TRONG QUY TRÌNH TẠI ${sbItem}: ${err.message}`);
+        failed.push({ storyboard: sbItem, error: err.message });
+      }
 
       const hitQuota = stopOnQuota && isQuotaError(err);
 

@@ -1,0 +1,91 @@
+{
+  "$schema": "https://raw.githubusercontent.com/ziafu000/VideoGenEngine/main/examples/storyboards/schema_v2.json",
+  "version": "2.0",
+  "project_name": "starter_vi_vieneu",
+  "title": "Vietnamese Starter — VieNeu-TTS v3 Turbo (48 kHz CUDA/ONNX)",
+
+  "geometry": {
+    "aspect_ratio": "9:16",
+    "resolution": "1080p",
+    "fps": 30
+  },
+
+  "timeline": {
+    "shots_count": 3,
+    "duration_per_shot_sec": 6,
+    "total_duration_sec": 18
+  },
+
+  "voice": {
+    "provider": "vieneu",
+    "profile": "default",
+    "language": "vi",
+    "target_density_wps": 2.6,
+    "settings": {
+      "backend": "auto",
+      "temperature": 0.4,
+      "watermark": true
+    }
+  },
+
+  "visuals": {
+    "provider": "gemini",
+    "model": "gemini-omni-1.2-flash",
+    "image_model": "gemini-nano-banana-3",
+    "pacing": "motion_video",
+    "style": "clean_editorial"
+  },
+
+  "subtitles": {
+    "enabled": true,
+    "hardsub": true,
+    "style": "bouncy_neon"
+  },
+
+  "audio_mix": {
+    "voice_volume": 1.0,
+    "sfx_volume": 0.25,
+    "bgm_volume": 0
+  },
+
+  "distribution": {
+    "mode": "stage_only",
+    "targets": ["stage_only"]
+  },
+
+  "shots": [
+    {
+      "id": "shot_01",
+      "duration_sec": 6,
+      "hook_type": "visual_hook",
+      "prompt": "Vertical 9:16 clean editorial studio establishing shot: [0.0s - 2.0s]: Soft morning light illuminates a quiet architectural courtyard with warm stone textures. [2.0s - 4.0s]: Gentle forward dolly past minimalist greenery. [4.0s - 6.0s]: Balanced vertical framing. CLEAN FOOTAGE ONLY. STRICTLY NO ON-SCREEN TEXT. AUDIO: SFX ONLY.",
+      "voice": {
+        "speaker": "narrator",
+        "text": "Mọi quy trình dựng video tự động đều bắt đầu từ một kịch bản chuẩn hóa.",
+        "voice_delay_sec": 0.2
+      }
+    },
+    {
+      "id": "shot_02",
+      "duration_sec": 6,
+      "hook_type": "core_argument",
+      "prompt": "Vertical 9:16 medium tracking shot: [0.0s - 2.0s]: Smooth lateral glide across a clean studio workbench with acoustic panels and brushed aluminum tools. [2.0s - 4.0s]: Close-up focus pull onto crisp geometric light patterns. [4.0s - 6.0s]: Smooth settle. CLEAN FOOTAGE ONLY. STRICTLY NO ON-SCREEN TEXT. AUDIO: SFX ONLY.",
+      "voice": {
+        "speaker": "narrator",
+        "text": "Giọng đọc bốn mươi tám kilohertz chạy mượt trên cả GPU lẫn CPU qua ONNX.",
+        "voice_delay_sec": 0.2
+      }
+    },
+    {
+      "id": "shot_03",
+      "duration_sec": 6,
+      "hook_type": "outro",
+      "prompt": "Vertical 9:16 wide horizon shot at sunset: [0.0s - 2.0s]: Warm amber reflections across calm river water and modern bridges. [2.0s - 4.0s]: Slow controlled crane rise revealing balanced city perspective. [4.0s - 6.0s]: Clean final hold. CLEAN FOOTAGE ONLY. STRICTLY NO ON-SCREEN TEXT. AUDIO: SFX ONLY.",
+      "voice": {
+        "speaker": "narrator",
+        "text": "Kiểm tra, lập kế hoạch và đóng gói xuất bản an toàn ngay tại máy cục bộ.",
+        "voice_delay_sec": 0.2
+      }
+    }
+  ]
+}

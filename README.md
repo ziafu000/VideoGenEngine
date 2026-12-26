@@ -76,7 +76,7 @@ VideoGenEngine is architected with a **100% hard boundary** between the open-sou
 
 **VideoGenEngine v2.0** operates as a modular, parameter-driven backend orchestrating pluggable media providers, local neural/3D runtimes, and deterministic FFmpeg compositing from declarative JSON storyboards:
 
-1. 🔌 **Unified Provider Registry & Pluggable Adapters:** Routes image, video, character-sheet, and LLM calls through `engine/providers/` with a 5-level override chain (`CLI > Shot > Storyboard > .env > Default`), supporting the official pure-headless Gemini API adapter (`gemini`), OpenAI-compatible HTTP API gateways (`gateway`), custom `registerProvider()` adapters, and the optional `google-flow` browser adapter — alongside separate local offline neural TTS (`vieneu`, `f5-tts`) and optional `elevenlabs` CDP TTS (`engine/tts.js`), plus headless Blender/Forma 3D runtimes (`engine/previz.js`, `engine/forma.js`).
+1. 🔌 **Unified Provider Registry & Pluggable Adapters:** Routes image, video, character-sheet, and LLM calls through `engine/providers/` with a 5-level override chain (`CLI > Shot > Storyboard > .env > Default`), supporting the official pure-headless Gemini API adapter (`gemini`), OpenAI-compatible HTTP API gateways (`gateway`), custom `registerProvider()` adapters, and the optional `google-flow` browser adapter — alongside the modular TTS Provider Registry (`engine/tts_providers/`, see item 4 below) and headless Blender/Forma 3D runtimes (`engine/previz.js`, `engine/forma.js`).
 2. 🧠 **TypeSafe Jev System One AI Decider:** Sub-second semantic decision engine (`jev-latest`) evaluating pre-flight prompt safety, detecting Google Flow policy refusals in 5–10s (instead of hanging for 240s), monitoring cloud 1080p upscale errors (~70ms fallback), and verifying upload metadata.
 3. 🎛️ **Universal Declarative Architecture (The 6-Dimensional Parameter Matrix):**
    Zero format lock-in. Any production format is declared through 6 orthogonal parameter dimensions in storyboard JSON (`geometry`, `timeline`, `voice`, `visuals`, `subtitles`, `audio_mix`):
@@ -85,12 +85,12 @@ VideoGenEngine is architected with a **100% hard boundary** between the open-sou
    - **Static Image-Cut Explainers (`16:9` / `9:16`):** Image-mode generation via headless `gemini`, HTTP `gateway`, or the `google-flow` adapter (**Nano Banana 3** default; backward-compatible with `Nano Banana Pro`) through `engine/providers/`, with automated settings lock (`ensureFlowSettings`), MD5 deduplication, automated semantic clause segmentation (`./videogen explainer`), multi-cut pacing (`applyMultiImagePacing`), and 1-pass static hard-cut assembly via FFmpeg `ffconcat`.
    - **Widescreen Multi-Shot & Silent-Cinema Series (`16:9`):** Character consistency via `@Character` ingredient chips (`./videogen character`, `flow_mode: "ingredients"`), Dual-Zone ASS subtitles (bottom dialogue + top HUD), or `cinema_silent` mode (`tts: false`) with `xfade` transitions and Unicode/logo title & closing cards.
    - **Custom Formats:** Copy `examples/storyboards/universal_template.json` or `examples/storyboards/template_short_9x16.json` into `storyboards/` and fill in your own workspace parameters and visual style.
-4. 🎙️ **Multi-Engine Audio Architecture (`vieneu`, `f5-tts`, `elevenlabs`):**
-   - **Local Neural TTS (`vieneu` — `engine/vieneu_engine.py`):** 48 kHz local neural synthesis with configurable sampling temperature (`0.4`–`0.5` recommended for crisp articulation), synthesis watermarking preserved by default (configurable per local profile), and private profiles loaded from gitignored `assets/voice_profiles.json`.
-   - **Local Zero-Shot Voice Cloning (`f5-tts` — `engine/f5_engine.py`):** Offline CUDA/CPU zero-shot voice cloning using your private reference audio configured via storyboard `voice.ref_audio` / `voice.ref_text` (or `F5_REF_AUDIO` / `F5_REF_TEXT` env vars; does not read `assets/voice_profiles.json`), configurable playback speed, automatic trailing dead-silence trimming with 2-tier clause/sentence padding, optional pronunciation dictionary (`assets/pronunciation_dict.json`), broadcast EQ chain, and exact `ffprobe` duration measurement for audio-visual sync.
-   - **Browser CDP Synthesis (`elevenlabs` — `engine/tts.js`):** Reads inline `storyboard.voice_profiles` (`voice` / `voiceName` / `searchKey`) for automated voice selection, ProseMirror text entry, generation, and `previousHistoryId` history polling with `quota-axi` preflight (does not read `assets/voice_profiles.json` and does not automate ElevenLabs Radix sliders).
-   - **Strict Anti-Voice-Doubling Guard:** Mandatory MD5 checksum verification across all audio and video clips in `engine/compositor.js` halts assembly immediately if any duplicate media is detected.
-   - **Configurable 3-Channel Audio Bus:** Independent `voice_volume`, `sfx_volume`, and `bgm_volume` (set `bgm_volume: 0` to omit background music completely). Prompts enforce `AUDIO: SFX ONLY` so Flow supplies clean diegetic sound effects without voice clashes.
+4. 🎙️ **Modular TTS Provider Registry (`engine/tts_providers/`: `chatterbox`, `vieneu`, `f5-tts`, `elevenlabs`, `auto`):**
+   - **Local Expressive English GPU TTS (`chatterbox` — `engine/tts_providers/chatterbox_engine.py`, MIT):** ~350M-param Chatterbox-Turbo (~1.5–2.2 GB VRAM FP16, CPU fallback) with optional 5s zero-shot cloning via `voice.ref_audio`, intact paralinguistic tags (`[laugh]`, `[chuckle]`, `[cough]`), exact `ffprobe` duration reporting, and MD5 anti-doubling guard. See `examples/storyboards/template_en_chatterbox.json`.
+   - **Local Neural TTS (`vieneu` — `engine/vieneu_engine.py`, Apache-2.0):** 48 kHz local Vietnamese/English synthesis with explicit `--backend cuda|onnx|auto` (`voice.settings.backend` / `VIENEU_BACKEND`) for CUDA GPU or torch-free CPU ONNX execution, configurable sampling temperature (`0.4`–`0.5`), default synthesis watermarking, and private profiles in gitignored `assets/voice_profiles.json`. See `examples/storyboards/template_vi_vieneu.json`.
+   - **Local Zero-Shot Voice Cloning (`f5-tts` — `engine/f5_engine.py`, MIT):** Offline CUDA/CPU zero-shot voice cloning via storyboard `voice.ref_audio` / `voice.ref_text` (or `F5_REF_AUDIO` / `F5_REF_TEXT`), configurable playback speed, trailing silence trimming with 2-tier padding, optional `assets/pronunciation_dict.json`, and broadcast EQ chain.
+   - **Automatic Language/Env Routing (`provider: "auto"`) & Browser CDP (`elevenlabs`):** `voice.provider: "auto"` routes by `voice.language` + local runtime readiness while preserving the legacy unset default (`vieneu`); optional `elevenlabs` reads inline `storyboard.voice_profiles` with `quota-axi` preflight and `previousHistoryId` polling. Missing optional Python engines fail closed with structured JSON-serializable `TTS_MISSING_DEP` errors (never auto-installing).
+   - **Strict Anti-Voice-Doubling & Configurable Audio Bus:** Mandatory MD5 uniqueness assertions across shot audio/video inputs and independent `voice_volume`, `sfx_volume`, and `bgm_volume` (`0` omits BGM).
 5. 🔤 **Dual-Zone & Kinetic Subtitle Engine (`.ass` via `libass`):**
    - **Dual-Zone Cinema ASS:** Tier A bottom-center dialogue + Tier B top-center HUD captions with `voice_delay_sec` synced to FFmpeg `adelay`.
    - **Kinetic Shorts ASS:** Micro-chunked highlighted captions synchronized to spoken phrasing.
@@ -123,10 +123,10 @@ VideoGenEngine is architected with a **100% hard boundary** between the open-sou
 │     ├── `google-flow` (CDP: Omni 1.2 Flash / Nano Banana 3 / Veo 3.1)  │
 │     └── Pre-render capability checks, provider/model cache hash, Jev   │
 │                                                                        │
-│  3. VOICEOVER SYNTHESIS (`engine/tts.js`, `vieneu_engine.py`, `f5_engine.py`)
-│     ├── Local neural TTS (`vieneu` 48 kHz / `f5-tts` zero-shot clone)  │
-│     ├── Cloud browser CDP (`elevenlabs` + `quota-axi` preflight)       │
-│     └── Config: `assets/voice_profiles.json` (vieneu), storyboard/env  │
+│  3. VOICEOVER SYNTHESIS (`engine/tts_providers/`, `engine/tts.js`)     │
+│     ├── Local neural TTS (`chatterbox`, `vieneu` CUDA/ONNX, `f5-tts`)  │
+│     ├── `provider: "auto"` routing & optional `elevenlabs` CDP         │
+│     └── Structured `TTS_MISSING_DEP` errors + MD5 anti-doubling guard  │
 │                                                                        │
 │  4. SUBTITLES & OVERLAYS (`engine/subtitles.js`, `podcast_hyperframes/`)│
 │     ├── Kinetic Shorts ASS, Dual-Zone Cinema ASS, or Clean Footage     │
@@ -157,7 +157,7 @@ VideoGenEngine is architected with a **100% hard boundary** between the open-sou
   - **Linux Native / WSL2:** `sudo apt-get update && sudo apt-get install -y ffmpeg`; run `./videogen <command>`.
   - **macOS (`darwin`):** `brew install ffmpeg`; run `./videogen <command>` or `node videogen <command>`.
 - **Optional Google Chrome (only for browser-adapter workflows):** Required only if using optional CDP browser adapters (`google-flow`, `elevenlabs`, or studio uploaders); not required for headless `gemini` / HTTP `gateway` + local TTS/Blender pipelines. Render adapters and studio uploaders require separate Chrome CDP ports, profiles, and user-data directories (defaults: render `9223`/`9222`, publish `9224`; see [WORKFLOW.md §2.2](WORKFLOW.md#22-port-architecture--starting-the-bridge)).
-- **Optional Local Neural TTS (Python 3.10+):** Strictly opt-in per engine via `pip install -r requirements/<engine>.txt` (`requirements/vieneu.txt`, `requirements/f5-tts.txt`, plus upcoming opt-in files `chatterbox.txt`, `omnivoice.txt`, `qwen3-tts.txt`, `kokoro.txt`; see `requirements.txt` index). Configure `VIDEOGEN_TTS_PYTHON` (or per-engine `<ENGINE>_PYTHON`) in `.env`.
+- **Optional Local Neural TTS (Python 3.10+):** Strictly opt-in per engine via `pip install -r requirements/<engine>.txt` (`requirements/chatterbox.txt`, `requirements/vieneu.txt`, `requirements/vieneu-onnx.txt`, `requirements/f5-tts.txt`, plus upcoming PR-3 opt-in files `omnivoice.txt`, `qwen3-tts.txt`, `kokoro.txt`; see `requirements.txt` index). Configure `VIDEOGEN_TTS_PYTHON` (or per-engine `<ENGINE>_PYTHON`) in `.env`.
 - **Optional 3D Previz & Parametric Assets:** Install Blender 4.2+ LTS and/or `forma-3d` (`npm install -g forma-3d`) to enable `./videogen previz` and `./videogen asset3d` (checked non-blockingly by `./videogen doctor`).
 - **Optional Axi Tooling (`quota-axi`):**
   ```bash
@@ -234,7 +234,7 @@ Or launch Chrome manually for the **render** context (`--remote-debugging-port=9
 | `./videogen asset3d <spec.pipe \| "expr"> [--out=...] [--preview] [--view=quad] [--force]` | **3D Parametric Assets** | Compiles Forma-Pipe specs (`forma-3d` / `sculta-3d`) into watertight `.glb` meshes with optional preview PNG and MD5 cache (`assets/3d/_cache/`). |
 | `./videogen previz <sb> [shots...] [--style=clay\|lit\|wireframe\|lookdev] [--fps=24] [--gpu\|--device=auto\|cuda\|optix\|cpu] [--denoise\|--no-denoise] [--still=<N>] [--frames=<start:end>] [--resume] [--force]` | **3D Base Reference & Lookdev** | Renders headless Blender 3D previz / lookdev videos (Cycles GPU + OIDN, PBR materials, studio environments, eased camera tracks, still/slice/resumable modes, backdrop composite & safe color grading) into `renders/<episode>/previz/`. |
 | `./videogen render <sb> [shots...] [--provider=<name>] [--model=<id>] [--image-model=<id>] [--with-previz] [--720p] [--force] [--allow-partial]` | **Render Visuals** | Renders image/video shots through `engine/providers/` (default `google-flow` with `Nano Banana 3` / `Omni 1.2 Flash`, or `gemini` / `gateway` / `<provider>/<model>`, or `offline` to skip remote rendering), enforces pre-render capability checks, attaches `@Character` chips & local `video`/`image` references (`reference_video` / `ingredients[]`), and downloads verified media. Fails closed on shot errors by default (`--allow-partial` opts in to continue). Use `--with-previz` to run 3D Previz first. |
-| `./videogen voice <sb> [shots...] [--force] [--write-back-durations]` | **Voiceover** | Synthesizes narration via `vieneu` (`assets/voice_profiles.json`), `f5-tts` (storyboard `voice.ref_audio`/`ref_text` or `F5_REF_AUDIO`/`F5_REF_TEXT` env vars), or `elevenlabs` CDP (inline `storyboard.voice_profiles`) with SHA-256 content-hash caching (`.voice_<shotId>.hash`) and atomic writes. Writes measured timings to `audio/<ep>/clause_timings.json` without mutating the input storyboard unless `--write-back-durations` is passed. |
+| `./videogen voice <sb> [shots...] [--force] [--write-back-durations]` | **Voiceover** | Synthesizes narration via `engine/tts_providers/` (`chatterbox`, `vieneu` CUDA/ONNX, `f5-tts`, `elevenlabs` CDP, or `provider: "auto"`) with provider/model/backend-aware SHA-256 content-hash caching (`.voice_<shotId>.hash`), anti-doubling MD5 guards, structured `TTS_MISSING_DEP` diagnostics, and atomic writes. Writes measured timings to `audio/<ep>/clause_timings.json` without mutating the input storyboard unless `--write-back-durations` is passed. |
 | `./videogen subs <sb>` | **Subtitles** | Generates Dual-Zone ASS or Kinetic Shorts ASS subtitles. |
 | `./videogen assemble <sb> [--no-subs] [--allow-partial]` | **Compositor** | Unified storyboard assembly (`compositor.assembleStoryboard`): stitches video clips (single-pass Concat Filter), static cuts (`ffconcat`), or silent-cinema (`xfade` + Unicode/logo cards), mixes audio tracks (with optional 2-pass `audio_mix.normalize` loudness normalization & `LUFS / dBTP / LRA` telemetry), and burns optional hardsubs. Fails closed when required shot media is missing (`--allow-partial` skips missing shots). |
 | `./videogen verify <video> [ts...]` | **Visual QA** | Extracts high-resolution keyframes at specified timestamps for visual verification. |
@@ -352,8 +352,9 @@ VideoGen/
 │   ├── blender_templates/    # Headless Blender 4.x Python previz scene/camera renderer
 │   ├── forma.js              # Forma 3D (forma-3d / sculta-3d) parametric .glb asset compiler & cache
 │   ├── explainer.js          # Semantic visual clause segmenter & multi-cut pacing engine
-│   ├── tts.js                # Multi-engine TTS coordinator (VieNeu, F5-TTS, ElevenLabs CDP)
-│   ├── vieneu_engine.py      # Local VieNeu-TTS v3 Turbo engine (48 kHz)
+│   ├── tts.js                # Multi-engine TTS coordinator facade delegating to engine/tts_providers/
+│   ├── tts_providers/        # Modular TTS Provider Registry (`index`, `helpers`, `vieneu`, `chatterbox` + `chatterbox_engine.py`, `f5`, `elevenlabs`, `planned`)
+│   ├── vieneu_engine.py      # Local VieNeu-TTS v3 Turbo engine (48 kHz CUDA/ONNX)
 │   ├── f5_engine.py          # Local F5-TTS zero-shot voice cloning engine
 │   ├── voice_profiles.example.json # Runtime stock fallback profile map for VieNeu-TTS
 │   ├── thumbnail.js          # 16:9 / 9:16 thumbnail generator via engine/providers/ & 1080p scaler
@@ -373,7 +374,7 @@ VideoGen/
 │   ├── facebook_uploader.js  # CDP script for Meta Business Suite (Facebook Reels)
 │   └── tiktok_uploader.js    # CDP script for TikTok Studio upload & scheduling
 ├── requirements.txt          # Opt-in Python TTS dependency index (zero unconditional installs)
-├── requirements/             # Per-engine opt-in Python TTS requirements (vieneu, f5-tts, chatterbox, omnivoice, qwen3-tts, kokoro)
+├── requirements/             # Per-engine opt-in Python TTS requirements (vieneu, vieneu-onnx, f5-tts, chatterbox, omnivoice, qwen3-tts, kokoro)
 ├── tests/                    # Automated Unit & Synthetic FFmpeg Integration Tests (`npm test`)
 ├── examples/                 # Public Placeholder-Only Templates (Tracked in Git)
 │   ├── channel_preset.example.json     # Generic multi-platform channel preset template
@@ -382,6 +383,8 @@ VideoGen/
 │   └── storyboards/
 │       ├── schema_v2.json              # Canonical JSON Schema (Draft 2020-12) for v2 storyboards
 │       ├── hello_world_offline.json    # Runnable 2-shot offline quickstart storyboard (zero API/Chrome)
+│       ├── template_en_chatterbox.json # English starter storyboard for Chatterbox-Turbo GPU TTS
+│       ├── template_vi_vieneu.json     # Vietnamese starter storyboard for VieNeu-TTS v3 Turbo (CUDA/ONNX)
 │       ├── universal_template.json     # Universal 6D declarative storyboard template
 │       ├── template_short_9x16.json    # Neutral 9:16 vertical short storyboard template
 │       ├── template_3d_previz_16x9.json # Neutral 16:9 Forma + Blender 3D Previz -> Flow reference template
@@ -434,6 +437,7 @@ npm test
 - `tests/test_subtitles_and_reliability.js` — Subtitle window clamping & ASS/SRT parity, configurable `bgm_start_sec` & ASS path escaping, episode-scoped `verifyRenderedShots`, atomic `publication_manifest.json` locking & case-insensitive quota/429 detection, fail-closed upload schedules, YouTube thumbnail staging, bounded CDP connect/retention, lazy `config.js` detection, `winPathCache` invalidation, Python TTS timeouts/device logging, and Shorts/HyperFrames escaping.
 - `tests/test_gemini_provider.js` — Offline loopback HTTP mock E2E suite for headless `engine/providers/gemini.js`: Interactions + resumable Files API (`gemini-omni-1.2-flash` T2V/first-frame/first+last-frame/R2V/prompt-based extension/edit, `strip_audio` FFmpeg pre-process, `PROCESSING -> ACTIVE` polling & `DELETE` cleanup, natural-language media binding without deprecated tags, regional empty-output fail-closed `GEMINI_REGIONAL_OR_EMPTY_OUTPUT`), `gemini-nano-banana-3` `v1`/`v1beta` opt-in & `max_output_tokens` omission, `gemini-helium`/`gemini-4-neon`/`gemini-4-carbon` text & vision, `429`/`503` retry/backoff, `x-goog-api-key` header-only & redaction, SSRF guards, and zero Chrome CDP calls.
 - `tests/test_agent_onboarding_and_preflight.js` — Agent-native onboarding & zero-side-effect preflight suite covering `doctor --json` (Zero-Leak masking, hardware/checks/next_step), `providers --json` (all 6 domains, headless-first ordering), `init` (CLI flags, `--channel-preset`, `.env` non-overwrite, path-traversal/overwrite guards, canonical v2 validation), `validate --json` (JSON Pointer errors/warnings for placeholders, missing local assets, WPS overflow, missing video prompt guardrails, unconfigured channel aliases), `plan --json` (5-level overrides, read-only Python/env checks, `requirements/<engine>.txt` fix commands & CPU fallbacks), and `config.resolveTtsPython` precedence.
+- `tests/test_tts_provider_registry.js` — Modular TTS Provider Registry (`engine/tts_providers/`), `provider: "auto"` routing, `Chatterbox-Turbo` & `VieNeu-TTS` CUDA/ONNX adapters, structured `TTS_MISSING_DEP` errors, provider/model/backend-aware SHA-256 cache keys, silent-cinema `provider: "none"` parity, unified `voice_profiles.example.json`, and clean starter storyboard templates.
 
 ---
 
@@ -441,7 +445,7 @@ npm test
 
 VideoGenEngine is designed around a **provider-agnostic architecture** that prioritizes official APIs and local open-weight runtimes for production workloads:
 
-- **Recommended Primary Adapters:** Use the official pure-headless Gemini API adapter (`gemini` via `GEMINI_API_KEY` — supporting `gemini-omni-1.2-flash`, `gemini-nano-banana-3` / `2.1` / `3.1-flash-lite-image`, and `gemini-helium` / `gemini-4-neon` / `gemini-4-carbon`; note that uploading videos for Gemini Omni edits, extensions, or references is regionally restricted in the EEA, Switzerland, the UK, and some US states and fails closed with `GEMINI_REGIONAL_OR_EMPTY_OUTPUT`), the official OpenAI-compatible HTTP API adapter (`gateway` via LiteLLM, Vercel AI Gateway, OpenRouter, or self-hosted/local endpoints), custom `registerProvider()` integrations, and 100% local open-weight tools (**VieNeu-TTS**, **F5-TTS**, **Blender**, **Forma**, and **FFmpeg**) for reliable, reproducible, and compliant production pipelines.
+- **Recommended Primary Adapters:** Use the official pure-headless Gemini API adapter (`gemini` via `GEMINI_API_KEY` — supporting `gemini-omni-1.2-flash`, `gemini-nano-banana-3` / `2.1` / `3.1-flash-lite-image`, and `gemini-helium` / `gemini-4-neon` / `gemini-4-carbon`; note that uploading videos for Gemini Omni edits, extensions, or references is regionally restricted in the EEA, Switzerland, the UK, and some US states and fails closed with `GEMINI_REGIONAL_OR_EMPTY_OUTPUT`), the official OpenAI-compatible HTTP API adapter (`gateway` via LiteLLM, Vercel AI Gateway, OpenRouter, or self-hosted/local endpoints), custom `registerProvider()` / `registerTtsProvider()` integrations, and 100% local open-weight tools (**Chatterbox-Turbo**, **VieNeu-TTS**, **F5-TTS**, **Blender**, **Forma**, and **FFmpeg**) for reliable, reproducible, and compliant production pipelines.
 - **Optional Browser-Automation Adapters (No Private-API Reverse Engineering in Core Runtime):** Optional Chrome DevTools Protocol (CDP) adapters (such as `google-flow`, `elevenlabs`, and studio uploaders) are provided strictly for user-owned local workflows. VideoGenEngine deliberately keeps private-API reverse-engineering tools (such as `reverse-api-engineer`) out of the core runtime and never harvests cookies or HAR archives. Users who enable CDP adapters are responsible for ensuring their usage complies with each third-party service's Terms of Service, rate limits, and platform policies.
 - **Synthetic Media Disclosure:** Creators publishing generated outputs are recommended to enable platform AI and synthetic-media disclosures (e.g., YouTube altered or synthetic content labels) in accordance with each platform's policies.
 
