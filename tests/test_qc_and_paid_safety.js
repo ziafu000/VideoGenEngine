@@ -28,6 +28,7 @@ const config = require('../engine/config');
 const qc = require('../engine/qc');
 const planMod = require('../engine/plan');
 const providers = require('../engine/providers');
+const thumbnail = require('../engine/thumbnail');
 const gateway = require('../engine/providers/gateway');
 const gemini = require('../engine/providers/gemini');
 const pipelineLoop = require('../engine/pipeline_loop');
@@ -193,6 +194,78 @@ function makeClip(outPath, { videoFilter, audioFilter = null, duration = 3 } = {
     const rMissing = qc.runVideoQc(path.join(tmpDir, 'does_not_exist.mp4'));
     assert.strictEqual(rMissing.ok, false);
     assert.strictEqual(rMissing.code, 'QC_FILE_NOT_FOUND');
+
+    // 2g. Scientific-notation timestamps from FFmpeg av_ts2timestr() (%.6g) & negative priming silence
+    const sciBlack = qc.parseBlackDetect(
+      '[blackdetect @ 0x1] black_start:1.11111e-05 black_end:3 black_duration:3\n',
+      3
+    );
+    assert.strictEqual(sciBlack.totalSec, 3);
+    assert.strictEqual(sciBlack.ratio, 1);
+
+    const sciBlackEof = qc.parseBlackDetect(
+      '[blackdetect @ 0x1] black_start:1.11111e-05\n',
+      3
+    );
+    assert.strictEqual(sciBlackEof.totalSec, 3);
+    assert.strictEqual(sciBlackEof.ratio, 1);
+
+    const sciFreeze = qc.parseFreezeDetect(
+      '[freezedetect @ 0x1] lavfi.freezedetect.freeze_start: 1.11111e-05\n' +
+      '[freezedetect @ 0x1] lavfi.freezedetect.freeze_duration: 2.99999\n' +
+      '[freezedetect @ 0x1] lavfi.freezedetect.freeze_end: 3\n',
+      3
+    );
+    assert.strictEqual(sciFreeze.totalSec, 3);
+    assert.strictEqual(sciFreeze.ratio, 1);
+
+    const sciSilence = qc.parseSilenceDetect(
+      '[silencedetect @ 0x1] silence_start: 2.08333e-05\n' +
+      '[silencedetect @ 0x1] silence_end: 3 | silence_duration: 3\n',
+      3
+    );
+    assert.strictEqual(sciSilence.totalSec, 3);
+    assert.strictEqual(sciSilence.ratio, 1);
+
+    const negPrimeSilence = qc.parseSilenceDetect(
+      '[silencedetect @ 0x1] silence_start: -0.023\n' +
+      '[silencedetect @ 0x1] silence_end: 1.5 | silence_duration: 1.523\n',
+      3
+    );
+    assert.strictEqual(negPrimeSilence.totalSec, 1.5);
+    assert.strictEqual(negPrimeSilence.ratio, 0.5);
+
+    const rSciEndToEnd = qc.runVideoQc(clipGoodMovingTone, {
+      spawnFn: () => ({
+        status: 0,
+        stderr: [
+          '[blackdetect @ 0x1] black_start:1.11111e-05 black_end:3 black_duration:3',
+          '[freezedetect @ 0x1] lavfi.freezedetect.freeze_start: 1.11111e-05',
+          '[freezedetect @ 0x1] lavfi.freezedetect.freeze_duration: 2.99999',
+          '[freezedetect @ 0x1] lavfi.freezedetect.freeze_end: 3',
+          '[silencedetect @ 0x1] silence_start: 2.08333e-05',
+          '[silencedetect @ 0x1] silence_end: 3 | silence_duration: 3'
+        ].join('\n')
+      })
+    });
+    assert.strictEqual(rSciEndToEnd.ok, false);
+    assert.ok(rSciEndToEnd.errors.some(e => e.code === 'QC_EXCESSIVE_BLACK'));
+    assert.ok(rSciEndToEnd.errors.some(e => e.code === 'QC_EXCESSIVE_FREEZE'));
+    assert.ok(rSciEndToEnd.errors.some(e => e.code === 'QC_EXCESSIVE_SILENCE'));
+
+    // 2h. Missing vs malformed --storyboard preserves exact error code on top-level report
+    const rMissingSb = qc.runVideoQc(clipGoodMovingTone, {
+      storyboard: path.join(tmpDir, 'nonexistent_sb.json')
+    });
+    assert.strictEqual(rMissingSb.ok, false);
+    assert.strictEqual(rMissingSb.code, 'QC_STORYBOARD_NOT_FOUND');
+    assert.strictEqual(rMissingSb.errors[0].code, 'QC_STORYBOARD_NOT_FOUND');
+
+    const badJsonSbPath = path.join(tmpDir, 'malformed_sb.json');
+    fs.writeFileSync(badJsonSbPath, '{ invalid json', 'utf8');
+    const rBadJsonSb = qc.runVideoQc(clipGoodMovingTone, { storyboard: badJsonSbPath });
+    assert.strictEqual(rBadJsonSb.ok, false);
+    assert.strictEqual(rBadJsonSb.code, 'QC_INVALID_STORYBOARD');
     console.log('  [PASS] All synthetic FFmpeg QC & mode-aware checks verified.\n');
 
     // =========================================================================
@@ -314,6 +387,24 @@ function makeClip(outPath, { videoFilter, audioFilter = null, duration = 3 } = {
       });
       assert.strictEqual(goodRes.publicationSuccess, true);
       assert.ok(goodRes.qc && goodRes.qc.passed === true);
+      assert.strictEqual(ytUploads, 2);
+
+      // 4c-2. stageOnly: true skips pre-upload QC even on a failing clip
+      compositor.assembleStoryboard = async () => ({
+        outputVideoPath: clipBlackSilent,
+        duration: 3.0
+      });
+      const stageOutDir = path.join(config.OUTPUT_DIR, 'ready_to_publish', 'default', epQcBlockId);
+      cleanupPaths.push(stageOutDir);
+      const stageRes = await pipelineLoop.runPipelineForStoryboard(badUploadSb, {
+        skipBridge: true,
+        skipRender: true,
+        skipVoice: true,
+        stageOnly: true,
+        lockDir: path.join(tmpDir, 'qc_locks')
+      });
+      assert.strictEqual(stageRes.stageOnly, true);
+      assert.strictEqual(stageRes.qc, null);
       assert.strictEqual(ytUploads, 2);
     } finally {
       compositor.assembleStoryboard = origAssemble;
@@ -794,6 +885,49 @@ function makeClip(outPath, { videoFilter, audioFilter = null, duration = 3 } = {
     } finally {
       compositor.assembleStoryboard = origCompLoop;
     }
+
+    // 6g. generateThumbnails enforces one shared PaidCallBudget across its multi-image loop
+    const samplePngPath = path.join(tmpDir, 'thumb_src.png');
+    execFileSync('ffmpeg', [
+      '-nostdin', '-y', '-f', 'lavfi', '-i', 'color=c=steelblue:s=64x36:d=1',
+      '-frames:v', '1', config.toWinPath(samplePngPath)
+    ], { stdio: 'ignore' });
+    const samplePngB64 = fs.readFileSync(samplePngPath).toString('base64');
+    let thumbImagePosts = 0;
+    const thumbGwServer = http.createServer((req, res) => {
+      const chunks = [];
+      req.on('data', c => chunks.push(c));
+      req.on('end', () => {
+        if (req.method === 'POST' && req.url === '/v1/images/generations') {
+          thumbImagePosts++;
+          res.writeHead(200, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ data: [{ b64_json: samplePngB64 }] }));
+          return;
+        }
+        res.writeHead(404);
+        res.end();
+      });
+    });
+    await new Promise(r => thumbGwServer.listen(0, '127.0.0.1', r));
+    servers.push(thumbGwServer);
+    const thumbPid = `thumb_budget_${process.pid}`;
+    cleanupPaths.push(path.join(PROJECT_DIR, 'assets', 'thumbnails', thumbPid));
+    await assert.rejects(
+      () => thumbnail.generateThumbnails({
+        prompt: 'High-contrast editorial thumbnail',
+        projectId: thumbPid,
+        count: 4,
+        provider: 'gateway',
+        imageModel: 'dall-e-3',
+        env: {
+          VIDEOGEN_GATEWAY_URL: `http://127.0.0.1:${thumbGwServer.address().port}`,
+          VIDEOGEN_GATEWAY_API_KEY: SAMPLE_GW_KEY,
+          VIDEOGEN_MAX_PAID_CALLS: '1'
+        }
+      }),
+      (err) => err && err.code === 'MAX_PAID_CALLS_EXCEEDED' && err.limit === 1 && err.used === 1
+    );
+    assert.strictEqual(thumbImagePosts, 1, 'generateThumbnails must halt after 1 paid call when VIDEOGEN_MAX_PAID_CALLS=1');
     console.log('  [PASS] --max-paid-calls & VIDEOGEN_MAX_PAID_CALLS budget enforcement verified.\n');
 
     // =========================================================================
@@ -824,6 +958,8 @@ function makeClip(outPath, { videoFilter, audioFilter = null, duration = 3 } = {
     assert.strictEqual(planOverJson.readiness, 'needs_setup');
     const budgetReq = planOverJson.requirements.find(r => r.id === 'budget:max_paid_calls');
     assert.ok(budgetReq && budgetReq.ok === false && budgetReq.status === 'budget_exceeded');
+    assert.ok(planOverJson.next_step.includes('--max-paid-calls 2'), `Expected next_step to suggest --max-paid-calls 2, got: ${planOverJson.next_step}`);
+    assert.ok(!planOverJson.next_step.includes('--max-paid-calls 1'), `Expected next_step not to echo failing --max-paid-calls 1, got: ${planOverJson.next_step}`);
 
     const planWithin = runCli(['plan', paidPlanSbPath, '--stage-only', '--max-paid-calls', '2', '--json'], {
       GEMINI_API_KEY: SAMPLE_GEMINI_KEY
@@ -833,6 +969,7 @@ function makeClip(outPath, { videoFilter, audioFilter = null, duration = 3 } = {
     assert.strictEqual(planWithinJson.summary.estimated_paid_calls, 2);
     assert.strictEqual(planWithinJson.summary.max_paid_calls, 2);
     assert.strictEqual(planWithinJson.readiness, 'ready');
+    assert.ok(planWithinJson.next_step.includes('--max-paid-calls 2'), `Expected passing plan next_step to preserve --max-paid-calls 2, got: ${planWithinJson.next_step}`);
 
     const planOfflineZero = await planMod.planStoryboard('examples/storyboards/hello_world_offline.json', {
       projectDir: PROJECT_DIR,

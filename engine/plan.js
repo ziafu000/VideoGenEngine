@@ -564,10 +564,10 @@ async function planStoryboard(input, options = {}) {
       fallback_suggestion: 'Omit --max-paid-calls or set --max-paid-calls 0 to block all billable remote calls.'
     });
   } else if (maxPaidCalls !== null) {
-    if (options.maxPaidCalls !== undefined && options.maxPaidCalls !== null) {
+    const withinBudget = estimatedPaidCalls <= maxPaidCalls;
+    if (withinBudget && options.maxPaidCalls !== undefined && options.maxPaidCalls !== null) {
       overrideFlagParts.push(`--max-paid-calls ${maxPaidCalls}`);
     }
-    const withinBudget = estimatedPaidCalls <= maxPaidCalls;
     pushReq({
       id: 'budget:max_paid_calls',
       domain: 'budget',

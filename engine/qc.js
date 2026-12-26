@@ -44,6 +44,15 @@ const DEFAULT_QC_THRESHOLDS = Object.freeze({
   silenceWarnRatio: 0.4
 });
 
+const FFMPEG_NUM_PATTERN = '([-+]?\\d+(?:\\.\\d+)?(?:[eE][-+]?\\d+)?)';
+const BLACK_FULL_RE_SRC = `black_start:\\s*${FFMPEG_NUM_PATTERN}\\s+black_end:\\s*${FFMPEG_NUM_PATTERN}\\s+black_duration:\\s*${FFMPEG_NUM_PATTERN}`;
+const BLACK_START_RE = new RegExp(`black_start:\\s*${FFMPEG_NUM_PATTERN}`);
+const FREEZE_START_RE = new RegExp(`freeze_start:\\s*${FFMPEG_NUM_PATTERN}`);
+const FREEZE_DUR_RE = new RegExp(`freeze_duration:\\s*${FFMPEG_NUM_PATTERN}`);
+const FREEZE_END_RE = new RegExp(`freeze_end:\\s*${FFMPEG_NUM_PATTERN}`);
+const SILENCE_START_RE = new RegExp(`silence_start:\\s*${FFMPEG_NUM_PATTERN}`);
+const SILENCE_END_RE = new RegExp(`silence_end:\\s*${FFMPEG_NUM_PATTERN}(?:\\s*\\|\\s*silence_duration:\\s*${FFMPEG_NUM_PATTERN})?`);
+
 function roundMetric(val, decimals = 4) {
   if (!Number.isFinite(val)) return 0;
   const factor = Math.pow(10, decimals);
@@ -62,9 +71,8 @@ function resolveQcMode(storyboard = null, options = {}) {
   const env = (options && options.env) || process.env;
   const sb = (storyboard && typeof storyboard === 'object') ? storyboard : null;
 
-  const explicitMode = typeof options.mode === 'string' ? options.mode.trim().toLowerCase() : '';
-  let silentCinema = compositor.isSilentCinemaStoryboard(sb, env);
-  let staticCuts = Boolean(
+  const silentCinema = compositor.isSilentCinemaStoryboard(sb, env);
+  const staticCuts = Boolean(
     sb && (
       sb.pacing === 'static_cuts' ||
       sb.pacing === 'hard_cuts' ||
@@ -79,13 +87,6 @@ function resolveQcMode(storyboard = null, options = {}) {
       ))
     )
   );
-
-  if (explicitMode === 'cinema_silent') silentCinema = true;
-  if (explicitMode === 'static_cuts' || explicitMode === 'image_mode') staticCuts = true;
-  if (explicitMode === 'standard') {
-    silentCinema = false;
-    staticCuts = false;
-  }
 
   let modeLabel = 'standard';
   if (silentCinema && staticCuts) modeLabel = 'cinema_silent+static_cuts';
@@ -145,12 +146,12 @@ function summarizeIntervals(intervals, durationSec) {
     if (!Number.isFinite(end)) {
       end = Number.isFinite(dur) ? start + dur : safeDur;
     }
-    if (safeDur > 0) end = clamp(end, start, safeDur);
+    end = safeDur > 0 ? clamp(end, start, safeDur) : Math.max(start, end);
+    const span = Math.max(0, end - start);
     if (!Number.isFinite(dur) || dur <= 0) {
-      dur = Math.max(0, end - start);
-    }
-    if (safeDur > 0) {
-      dur = Math.min(dur, Math.max(0, safeDur - start));
+      dur = span;
+    } else {
+      dur = Math.min(dur, span);
     }
     if (dur > 0) {
       normalized.push({
@@ -186,7 +187,7 @@ function summarizeIntervals(intervals, durationSec) {
 function parseBlackDetect(stderr, durationSec) {
   const text = String(stderr || '');
   const intervals = [];
-  const fullRe = /black_start:\s*([-0-9.]+)\s+black_end:\s*([-0-9.]+)\s+black_duration:\s*([-0-9.]+)/g;
+  const fullRe = new RegExp(BLACK_FULL_RE_SRC, 'g');
   let m;
   while ((m = fullRe.exec(text)) !== null) {
     intervals.push({
@@ -200,7 +201,7 @@ function parseBlackDetect(stderr, durationSec) {
   const lines = text.split(/\r?\n/);
   for (const line of lines) {
     if (line.includes('black_start:') && !line.includes('black_end:')) {
-      const sm = line.match(/black_start:\s*([-0-9.]+)/);
+      const sm = line.match(BLACK_START_RE);
       if (sm) {
         const start = Math.max(0, parseFloat(sm[1]));
         intervals.push({
@@ -227,7 +228,7 @@ function parseFreezeDetect(stderr, durationSec) {
   let pendingDur = null;
 
   for (const line of lines) {
-    const startMatch = line.match(/freeze_start:\s*([-0-9.]+)/);
+    const startMatch = line.match(FREEZE_START_RE);
     if (startMatch) {
       const startVal = Math.max(0, parseFloat(startMatch[1]));
       if (openStart !== null) {
@@ -242,13 +243,13 @@ function parseFreezeDetect(stderr, durationSec) {
       continue;
     }
 
-    const durMatch = line.match(/freeze_duration:\s*([-0-9.]+)/);
+    const durMatch = line.match(FREEZE_DUR_RE);
     if (durMatch) {
       pendingDur = Math.max(0, parseFloat(durMatch[1]));
       continue;
     }
 
-    const endMatch = line.match(/freeze_end:\s*([-0-9.]+)/);
+    const endMatch = line.match(FREEZE_END_RE);
     if (endMatch) {
       const endVal = Math.max(0, parseFloat(endMatch[1]));
       const startVal = openStart !== null
@@ -280,7 +281,7 @@ function parseSilenceDetect(stderr, durationSec) {
   let openStart = null;
 
   for (const line of lines) {
-    const startMatch = line.match(/silence_start:\s*([-0-9.]+)/);
+    const startMatch = line.match(SILENCE_START_RE);
     if (startMatch) {
       const startVal = Math.max(0, parseFloat(startMatch[1]));
       if (openStart !== null && startVal > openStart) {
@@ -290,7 +291,7 @@ function parseSilenceDetect(stderr, durationSec) {
       continue;
     }
 
-    const endMatch = line.match(/silence_end:\s*([-0-9.]+)(?:\s*\|\s*silence_duration:\s*([-0-9.]+))?/);
+    const endMatch = line.match(SILENCE_END_RE);
     if (endMatch) {
       const endVal = Math.max(0, parseFloat(endMatch[1]));
       const durVal = endMatch[2] !== undefined ? Math.max(0, parseFloat(endMatch[2])) : null;
@@ -466,7 +467,7 @@ function runVideoQc(videoPath, options = {}) {
     errors.push(sbRes.error);
     return {
       ok: false,
-      code: 'QC_INVALID_STORYBOARD',
+      code: sbRes.error.code,
       passed: false,
       mode: 'standard',
       video_path: maskedPath,

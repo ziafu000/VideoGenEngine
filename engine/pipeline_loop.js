@@ -483,16 +483,6 @@ async function runPipelineForStoryboard(sbPath, options = {}) {
       console.log(`\n[-] [QC] Running pre-upload FFmpeg content quality gate...`);
       qcReport = qc.assertVideoQcPasses(masterOutput, { storyboard: sb, env });
     }
-  } else if (stageOnly && !skipQc) {
-    try {
-      qcReport = qc.runVideoQc(masterOutput, { storyboard: sb, env });
-      const m = qcReport.metrics || {};
-      console.log(
-        `    [${qcReport.passed ? '✓' : '!'}] [Staging QC Info] mode=${qcReport.mode} | ` +
-        `black=${Math.round((m.black_ratio || 0) * 100)}% | freeze=${Math.round((m.freeze_ratio || 0) * 100)}% | ` +
-        `silence=${Math.round((m.silence_ratio || 0) * 100)}%`
-      );
-    } catch {}
   }
 
   const ytMeta = sb.youtube || {};
