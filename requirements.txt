@@ -14,7 +14,7 @@
 #   English zero-shot voice cloning (F5-TTS):
 #     pip install -r requirements/f5-tts.txt
 #
-#   English & multilingual neural TTS (Chatterbox — opt-in / upcoming adapter):
+#   English expressive GPU TTS (Chatterbox-Turbo, MIT):
 #     pip install -r requirements/chatterbox.txt
 #
 #   Multilingual 600+ languages (OmniVoice — opt-in / upcoming adapter):

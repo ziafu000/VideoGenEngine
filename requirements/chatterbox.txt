@@ -1,6 +1,6 @@
-# VideoGenEngine — Opt-In Local TTS: Chatterbox (English & Multilingual Expressive TTS)
+# VideoGenEngine — Opt-In Local TTS: Chatterbox-Turbo (English Expressive GPU TTS)
 # License: MIT
-# Hardware: CUDA GPU >= 4 GB VRAM recommended (CPU fallback supported)
+# Hardware: CUDA GPU >= 2 GB VRAM FP16 recommended (CPU fallback supported)
 #
 # Install into an isolated virtualenv:
 #   python -m venv .venv-chatterbox && .venv-chatterbox/bin/pip install -r requirements/chatterbox.txt
