@@ -31,6 +31,9 @@
     "duration_per_shot_sec": 2,
     "total_duration_sec": 4
   },
+  "visuals": {
+    "provider": "offline"
+  },
   "subtitles": {
     "enabled": false,
     "hardsub": false

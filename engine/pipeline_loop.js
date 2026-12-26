@@ -355,14 +355,16 @@ async function runPipelineForStoryboard(sbPath, options = {}) {
       const s = shots[i];
       const rawShotId = s.id || `shot_${String(i + 1).padStart(2, '0')}`;
       const shotId = config.sanitizeIdentifier(rawShotId, `shot_${i + 1}`);
-      const shotTarget = providers.resolveGenerationTarget(s, sb, { provider, model, imageModel });
+      const shotTarget = providers.resolveGenerationTarget(s, sb, { provider, model, imageModel }, env);
       const ext = shotTarget.modality === 'image' ? '.png' : '.mp4';
       const outFile = path.join(epRenderDir, `${shotId}${ext}`);
       const summaryEntry = summaryByShot.get(shotId);
       const exists = fs.existsSync(outFile);
 
       let status;
-      if (summaryEntry && summaryEntry.status === 'failed') {
+      if (summaryEntry && summaryEntry.status === 'offline') {
+        status = 'offline';
+      } else if (summaryEntry && summaryEntry.status === 'failed') {
         status = 'failed';
         failedOrMissingShots.push(shotId);
       } else if (!exists) {

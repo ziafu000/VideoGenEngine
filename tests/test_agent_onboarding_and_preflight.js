@@ -235,11 +235,26 @@ function runCli(args, envOverrides = {}) {
       const docNative9222 = await doctor.collectDoctorReport({ silent: true, skipGpuProbe: true });
       assert.strictEqual(docNative9222.cdp.render.online, true, 'doctor must detect native Chrome on port 9222');
       assert.strictEqual(docNative9222.cdp.render.url, 'http://127.0.0.1:9222', 'doctor cdp.render.url must reflect discovered port 9222');
+      assert.strictEqual(docNative9222.providers['google-flow'].ready, true, 'doctor providers["google-flow"] must reflect discovered port 9222');
+      assert.strictEqual(docNative9222.providers['google-flow'].status, 'ready');
       const renderCheck = docNative9222.checks.find(c => c.id === 'cdp_render');
       assert.strictEqual(renderCheck && renderCheck.status, 'ready');
       assert.ok(renderCheck && renderCheck.message.includes('127.0.0.1:9222'), 'cdp_render check must report discovered port 9222');
       assert.strictEqual(docNative9222.cdp.isolation.ok, false, 'live render-tab isolation check must run against port 9222 and fail on studio.youtube.com tab');
       assert.ok(docNative9222.cdp.isolation.violations.some(v => v.code === 'CDP_RENDER_HOSTS_PUBLISH_ROUTES'));
+
+      // Reset CDP globals and verify buildProvidersReport also discovers native port 9222 before healthCheck/resolveCdpUrl
+      Object.assign(config, savedCdpState);
+      const provNative9222 = await capabilities.buildProvidersReport({
+        skipGpuProbe: true,
+        skipPythonProbe: true,
+        probeCdpFn: async () => ({ online: false, browser: null, status: 'cdp_offline' })
+      });
+      const flowVid9222 = provNative9222.domains.video.find(p => p.id === 'google-flow');
+      const elevenTts9222 = provNative9222.domains.tts.find(p => p.id === 'elevenlabs');
+      assert.strictEqual(flowVid9222 && flowVid9222.status, 'ready', 'providers google-flow must be ready on native port 9222');
+      assert.ok(flowVid9222 && flowVid9222.setup_hint.includes('127.0.0.1:9222'), 'providers google-flow setup_hint must reflect port 9222');
+      assert.strictEqual(elevenTts9222 && elevenTts9222.status, 'ready', 'providers elevenlabs must be ready on native port 9222');
     } finally {
       global.fetch = origFetchDoc;
       Object.assign(config, savedCdpState);
@@ -849,12 +864,71 @@ function runCli(args, envOverrides = {}) {
     assert.strictEqual(badPlanCli.status, 1);
     assert.strictEqual(JSON.parse(badPlanCli.stdout).code, 'VALIDATION_FAILED');
 
-    // CLI `./videogen plan` on hello_world_offline.json exits 0 & ready
-    const hwPlanCli = runCli(['plan', 'examples/storyboards/hello_world_offline.json', '--json']);
+    // CLI `./videogen plan` on hello_world_offline.json exits 0, ready, and agrees with providers.isOfflineVisualStoryboard
+    const hwSbObj = JSON.parse(fs.readFileSync(path.join(PROJECT_DIR, 'examples', 'storyboards', 'hello_world_offline.json'), 'utf8'));
+    assert.strictEqual(providers.isOfflineVisualStoryboard(hwSbObj), true, 'hello_world_offline.json must be offline for run/render too');
+    const hwPlanCli = runCli(['plan', 'examples/storyboards/hello_world_offline.json', '--stage-only', '--json']);
     assert.strictEqual(hwPlanCli.status, 0);
     const hwPlanJson = JSON.parse(hwPlanCli.stdout);
     assert.strictEqual(hwPlanJson.ok, true);
     assert.strictEqual(hwPlanJson.readiness, 'ready');
+    assert.deepStrictEqual(hwPlanJson.summary.visual_providers, ['offline']);
+    assert.strictEqual(hwPlanJson.summary.requires_cdp_render, false);
+
+    // Silent-cinema storyboard omitting visuals.provider must NOT be misclassified as offline (matches default google-flow)
+    const silentDefaultSb = {
+      version: '2.0',
+      project_name: 'silent_default_prov',
+      mode: 'cinema_silent',
+      tts: false,
+      shots: [{ id: 'shot_01', duration_sec: 4, prompt: 'Test. CLEAN FOOTAGE ONLY. AUDIO: SFX ONLY.' }]
+    };
+    assert.strictEqual(providers.isOfflineVisualStoryboard(silentDefaultSb, {}, {}), false);
+    const silentDefaultPlan = await planMod.planStoryboard(silentDefaultSb, { projectDir: PROJECT_DIR, env: {} });
+    assert.deepStrictEqual(silentDefaultPlan.summary.visual_providers, ['google-flow']);
+    assert.strictEqual(silentDefaultPlan.summary.requires_cdp_render, true);
+
+    // Mixed offline + online shots: renderStoryboard skips offline shots cleanly without throwing Provider not found
+    let mixedMockCalls = 0;
+    providers.registerProvider({
+      id: 'mixed-r3-mock',
+      name: 'Mixed R3 Mock',
+      requiresBridge: false,
+      bridgeTabs: [],
+      capabilities: { image: true, video: true },
+      async generateVideo({ outputPath }) {
+        mixedMockCalls++;
+        execFileSync('ffmpeg', [
+          '-nostdin', '-y', '-f', 'lavfi', '-i', 'color=c=navy:s=320x180:r=24:d=0.5',
+          '-f', 'lavfi', '-i', 'sine=f=440:d=0.5', '-c:v', 'libx264', '-preset', 'ultrafast',
+          '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-shortest', outputPath
+        ], { stdio: 'ignore' });
+        return { path: outputPath };
+      }
+    });
+    try {
+      const mixedSb = {
+        version: '2.0',
+        project_name: 'mixed_offline_online',
+        mode: 'cinema_silent',
+        tts: false,
+        shots: [
+          { id: 'shot_01', provider: 'offline', duration_sec: 3, prompt: 'Offline still. CLEAN FOOTAGE ONLY. AUDIO: SFX ONLY.' },
+          { id: 'shot_02', provider: 'mixed-r3-mock', model: 'mock-v1', duration_sec: 3, prompt: 'Online clip. CLEAN FOOTAGE ONLY. AUDIO: SFX ONLY.' }
+        ]
+      };
+      assert.strictEqual(providers.isOfflineVisualStoryboard(mixedSb, {}, {}), false);
+      assert.strictEqual(providers.storyboardRequiresBridge(mixedSb, { env: {} }), false);
+      assert.deepStrictEqual(providers.getRequiredBridgeTabs(mixedSb, { env: {} }), []);
+      const mixedRendersDir = path.join(tmpDir, 'mixed_r3_renders');
+      const mixedSummary = await providers.renderStoryboard(mixedSb, { rendersDir: mixedRendersDir, env: {} });
+      assert.strictEqual(mixedSummary.failedCount, 0);
+      assert.strictEqual(mixedMockCalls, 1);
+      assert.ok(mixedSummary.results.some(r => r.shotId === 'shot_01' && r.status === 'offline'));
+      assert.ok(mixedSummary.results.some(r => r.shotId === 'shot_02' && r.status === 'rendered'));
+    } finally {
+      providers.unregisterProvider('mixed-r3-mock');
+    }
     console.log('  [PASS] ./videogen plan --json override chain & dependency hints verified.\n');
 
     // =========================================================================

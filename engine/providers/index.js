@@ -325,6 +325,10 @@ function storyboardRequiresBridge(sb = {}, options = {}) {
     videoModel: options.videoModel
   };
 
+  if (typeof cliOpts.provider === 'string' && cliOpts.provider.trim().toLowerCase() === 'offline') {
+    return false;
+  }
+
   if (Array.isArray(sb && sb.characters) && sb.characters.length > 0 && !options.skipCharacters) {
     const charTarget = resolveGenerationTarget(
       {},
@@ -332,8 +336,10 @@ function storyboardRequiresBridge(sb = {}, options = {}) {
       { provider: options.provider, imageModel: options.imageModel, modality: 'image' },
       env
     );
-    const charProvider = getProvider(charTarget.provider);
-    if (charProvider && charProvider.requiresBridge) return true;
+    if (charTarget.provider !== 'offline') {
+      const charProvider = getProvider(charTarget.provider);
+      if (charProvider && charProvider.requiresBridge) return true;
+    }
   }
 
   for (let i = 0; i < shots.length; i++) {
@@ -341,6 +347,7 @@ function storyboardRequiresBridge(sb = {}, options = {}) {
     const shotId = config.sanitizeIdentifier(s.id || `shot_${String(i + 1).padStart(2, '0')}`, `shot_${i + 1}`);
     if (targetShots.length > 0 && !targetShots.includes(shotId)) continue;
     const t = resolveGenerationTarget(s, sb, cliOpts, env);
+    if (t.provider === 'offline') continue;
     const shotProvider = getProvider(t.provider);
     if (shotProvider && shotProvider.requiresBridge) return true;
   }
@@ -360,9 +367,15 @@ function getRequiredBridgeTabs(sb = {}, options = {}) {
     imageModel: options.imageModel,
     videoModel: options.videoModel
   };
+
+  if (typeof cliOpts.provider === 'string' && cliOpts.provider.trim().toLowerCase() === 'offline') {
+    return [];
+  }
+
   const tabs = new Set();
 
   const collectFromProvider = (providerId) => {
+    if (providerId === 'offline') return;
     const p = getProvider(providerId);
     if (!p || !p.requiresBridge) return;
     if (Array.isArray(p.bridgeTabs)) {
@@ -448,16 +461,27 @@ async function renderStoryboard(sb, options = {}) {
 
   const shots = Array.isArray(sb.shots) ? sb.shots : [];
   const knownProviders = getKnownProviderIds();
+  const cliProvLower = typeof cliOpts.provider === 'string' ? cliOpts.provider.trim().toLowerCase() : '';
 
   // Phase 1: Plan & fail-fast validate ALL target shots BEFORE touching any browser or API
   const renderPlan = [];
+  const offlineResults = [];
   for (let i = 0; i < shots.length; i++) {
     const s = shots[i];
     const rawShotId = s.id || `shot_${String(i + 1).padStart(2, '0')}`;
     const shotId = config.sanitizeIdentifier(rawShotId, `shot_${i + 1}`);
     if (targetShots.length > 0 && !targetShots.includes(shotId)) continue;
 
+    if (cliProvLower === 'offline') {
+      offlineResults.push({ shotId, status: 'offline', file: null, provider: 'offline', model: 'offline_stills' });
+      continue;
+    }
+
     const target = resolveGenerationTarget(s, sb, cliOpts, env, { knownProviders });
+    if (target.provider === 'offline') {
+      offlineResults.push({ shotId, status: 'offline', file: null, provider: 'offline', model: 'offline_stills' });
+      continue;
+    }
     const provider = resolveProvider(target.provider);
     const isShotImage = target.modality === 'image';
     const resolvedIngredients = isShotImage
@@ -596,7 +620,7 @@ async function renderStoryboard(sb, options = {}) {
   console.log(`=== BẮT ĐẦU RENDER (${summaryHeader}) CHO: ${(sb.project && sb.project.title) || sb.title || episodeName} [${ratio} · ${resolution.toUpperCase()}] ===`);
 
   const activeSessions = new Map();
-  const results = [];
+  const results = [...offlineResults];
 
   try {
     for (let planIdx = 0; planIdx < renderPlan.length; planIdx++) {

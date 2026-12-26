@@ -158,6 +158,10 @@ async function collectDoctorReport(options = {}) {
   }
 
   // 5. Headless Providers & Offline Smoke Test (Primary) + Optional CDP Bridges
+  try {
+    const bridge = require('./bridge');
+    await bridge.isBridgeRunning({ context: 'render', ...cdpEnvOpt });
+  } catch {}
   const providerHealth = await checkOptionalProviders({ silent, env });
   const geminiReady = Boolean(providerHealth.gemini && providerHealth.gemini.ready);
   const gatewayReady = Boolean(providerHealth.gateway && providerHealth.gateway.ready);
@@ -202,17 +206,13 @@ async function collectDoctorReport(options = {}) {
   const publishUrl = resolveCdpUrl({ context: 'publish', ...cdpEnvOpt });
 
   try {
-    const bridge = require('./bridge');
-    await bridge.isBridgeRunning({ context: 'render', ...cdpEnvOpt });
-    const activeRenderUrl = resolveCdpUrl({ context: 'render', ...cdpEnvOpt });
-    renderUrl = activeRenderUrl;
-    const res = await fetch(`${activeRenderUrl}/json/version`, { signal: AbortSignal.timeout(2000) });
+    const res = await fetch(`${renderUrl}/json/version`, { signal: AbortSignal.timeout(2000) });
     if (res.ok) {
       const data = await res.json();
       renderBrowser = data.Browser || 'Chrome';
-      log(`  [✓] CDP Render Bridge (Optional, ${maskUrlValue(activeRenderUrl)}): ONLINE (${renderBrowser})`);
+      log(`  [✓] CDP Render Bridge (Optional, ${maskUrlValue(renderUrl)}): ONLINE (${renderBrowser})`);
 
-      renderPages = await listPages({ context: 'render', cdpUrl: activeRenderUrl });
+      renderPages = await listPages({ context: 'render', cdpUrl: renderUrl });
       renderOnline = Array.isArray(renderPages);
       const pageUrls = renderPages.filter(p => p.type === 'page').map(p => p.url);
 
@@ -222,7 +222,7 @@ async function collectDoctorReport(options = {}) {
       log(`  [${hasFlowTab ? '✓' : 'i'}] Google Flow Tab (Optional CDP): ${hasFlowTab ? 'Open' : 'Not open (auto-opened when needed)'}`);
       log(`  [${hasElevenTab ? '✓' : 'i'}] ElevenLabs Tab (Optional CDP): ${hasElevenTab ? 'Open' : 'Not open (auto-opened when needed)'}`);
     } else {
-      log(`  [i] CDP Render Bridge (Optional, ${maskUrlValue(activeRenderUrl)}): HTTP status ${res.status}`);
+      log(`  [i] CDP Render Bridge (Optional, ${maskUrlValue(renderUrl)}): HTTP status ${res.status}`);
     }
   } catch {
     renderOnline = false;

@@ -130,10 +130,6 @@ async function planStoryboard(input, options = {}) {
     String(sb.mode || (sb.project && sb.project.mode) || '').toLowerCase() === 'cinema_silent';
 
   const cliProvLower = typeof cliOpts.provider === 'string' ? cliOpts.provider.trim().toLowerCase() : '';
-  const hasAnyCliVisualOverride = Boolean(cliOpts.provider || cliOpts.model || cliOpts.imageModel);
-  const hasAnyEnvVisualOverride = Boolean(
-    env.VIDEOGEN_DEFAULT_PROVIDER || env.VIDEOGEN_DEFAULT_VIDEO_MODEL || env.VIDEOGEN_DEFAULT_IMAGE_MODEL
-  );
 
   const defaultDur = Number(
     (sb.timeline && sb.timeline.duration_per_shot_sec) ||
@@ -179,17 +175,14 @@ async function planStoryboard(input, options = {}) {
     } else {
       try {
         target = providersMod.resolveGenerationTarget(s, sb, cliOpts, env);
-        if (
-          target.provider === 'offline' ||
-          (isSilent && target.sources.provider === 'default' && !hasAnyCliVisualOverride && !hasAnyEnvVisualOverride)
-        ) {
+        if (target.provider === 'offline') {
           target = {
             provider: 'offline',
             modality: 'offline',
             modelId: 'offline_stills',
             model: 'offline_stills',
             qualifiedModel: 'offline/stills',
-            sources: { provider: target.provider === 'offline' ? target.sources.provider : 'default', model: 'default' }
+            sources: { provider: target.sources.provider, model: 'default' }
           };
         }
       } catch (err) {

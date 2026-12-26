@@ -426,6 +426,13 @@ async function buildProvidersReport(options = {}) {
   const formaMod = (options && options.formaModule) || require('./forma');
   const cdpMod = (options && options.cdpModule) || require('./cdp');
 
+  if (!hasExplicitEnv && !(options && options.providersModule)) {
+    try {
+      const bridgeMod = require('./bridge');
+      await bridgeMod.isBridgeRunning({ context: 'render' });
+    } catch {}
+  }
+
   const registered = providersMod.listProviders();
   const health = await providersMod.healthCheck({ env });
   const hardware = (options && options.hardware) || detectHardware(options);
