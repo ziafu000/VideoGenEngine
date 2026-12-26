@@ -1,0 +1,11 @@
+# VideoGenEngine — Opt-In Local TTS: Kokoro-82M (Lightweight Fast CPU / GPU TTS)
+# License: Apache-2.0
+# Hardware: CPU-friendly (runs fast without GPU; optional CUDA acceleration)
+#
+# Install into an isolated virtualenv:
+#   python -m venv .venv-kokoro && .venv-kokoro/bin/pip install -r requirements/kokoro.txt
+# Then set KOKORO_PYTHON (or VIDEOGEN_TTS_PYTHON) in .env.
+
+kokoro>=0.9.2
+soundfile>=0.12.1
+numpy>=1.24.0

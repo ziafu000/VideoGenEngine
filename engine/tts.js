@@ -970,7 +970,7 @@ async function generateAllVoicesVieNeu(storyboardData, targetShotIds = null, sbP
   console.log(`\n=== BẮT ĐẦU TỔNG HỢP VOICE VIENEU (48 kHz): ${episodeName.toUpperCase()} ===`);
   console.log(`Profile: ${profileName} | Thư mục đích: ${outDir}`);
 
-  const pythonBin = (options && options.pythonBin) || config.VIENEU_PYTHON || 'python3';
+  const pythonBin = (options && options.pythonBin) || config.resolveTtsPython('vieneu');
   const runnerScript = path.join(__dirname, 'vieneu_engine.py');
 
   const pendingItems = [];
@@ -1138,7 +1138,7 @@ async function generateAllVoicesF5(storyboardData, targetShotIds = null, sbPath 
   console.log(`\n=== BẮT ĐẦU TỔNG HỢP VOICE F5-TTS (LOCAL ZERO-SHOT ENGLISH): ${episodeName.toUpperCase()} ===`);
   console.log(`Speed: ${speed}x | Ref Audio: ${path.basename(refAudio)} | Thư mục đích: ${outDir}`);
 
-  const pythonBin = (options && options.pythonBin) || config.VIENEU_PYTHON || 'python3';
+  const pythonBin = (options && options.pythonBin) || config.resolveTtsPython('f5-tts');
   const runnerScript = path.join(__dirname, 'f5_engine.py');
 
   // Fast Batch F5-TTS Synthesis: generate all missing or cache-invalidated clause primary shots in a single process

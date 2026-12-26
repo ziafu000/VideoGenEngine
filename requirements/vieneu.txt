@@ -1,0 +1,14 @@
+# VideoGenEngine — Opt-In Local TTS: VieNeu-TTS v3 Turbo (48 kHz Vietnamese / EN)
+# License: Apache-2.0 / Open-Weight (see upstream repository)
+# Hardware: CUDA GPU recommended (CPU supported at slower synthesis speed)
+#
+# Install into an isolated virtualenv:
+#   python -m venv .venv-vieneu && .venv-vieneu/bin/pip install -r requirements/vieneu.txt
+# Then set VIENEU_PYTHON (or VIDEOGEN_TTS_PYTHON) in .env.
+# For CUDA PyTorch wheels, install torch/torchaudio from https://pytorch.org first if needed.
+
+torch>=2.0.0
+torchaudio>=2.0.0
+soundfile>=0.12.1
+numpy>=1.24.0
+git+https://github.com/pnnbao97/VieNeu-TTS.git

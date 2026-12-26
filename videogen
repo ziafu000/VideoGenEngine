@@ -6,9 +6,12 @@
  * Modular headless video orchestration backend driven by Storyboard-as-Code.
  *
  * Usage:
+ *   ./videogen doctor [--json]             Run system health & Zero-Leak security preflight
+ *   ./videogen providers [--json]          List all capability domains (video/image/llm/tts/3d/publish)
+ *   ./videogen init [options]              Scaffold .env (if absent) & canonical v2 starter storyboard
+ *   ./videogen validate <sb> [--json]      Zero-side-effect schema & small-model linter preflight
+ *   ./videogen plan <sb> [--json]          Zero-side-effect execution plan & dependency preflight
  *   ./videogen bridge [status]             Check or start optional Chrome CDP bridge
- *   ./videogen doctor                      Run system health & Zero-Leak security preflight
- *   ./videogen providers                   List registered AI providers and capabilities
  *   ./videogen render <storyboard> [shots] Render visuals via Unified Provider Registry
  *   ./videogen voice <storyboard> [shots]  Synthesize narration (VieNeu, F5-TTS, ElevenLabs)
  *   ./videogen subs <storyboard>           Generate Dual-Zone or Kinetic Shorts ASS subtitles
@@ -26,7 +29,10 @@ const fs = require('fs');
 const path = require('path');
 const config = require('./engine/config');
 const lifecycle = require('./engine/lifecycle');
-const { assertValidStoryboard } = require('./engine/storyboard_validator');
+const { assertValidStoryboard, lintStoryboard } = require('./engine/storyboard_validator');
+const capabilities = require('./engine/capabilities');
+const initMod = require('./engine/init');
+const planMod = require('./engine/plan');
 const bridge = require('./engine/bridge');
 const cdp = require('./engine/cdp');
 const providers = require('./engine/providers');
@@ -110,26 +116,11 @@ function parseAndValidateFlags(cmdName, argList = [], { boolFlags = [], valueFla
 }
 
 function loadStoryboard(storyboardPath, options = {}) {
-  const candidates = [
-    path.resolve(storyboardPath),
-    path.join(config.PROJECT_DIR, storyboardPath),
-    path.join(config.STORYBOARDS_DIR, storyboardPath),
-    path.join(config.STORYBOARDS_DIR, path.basename(storyboardPath)),
-    path.join(config.PROJECT_DIR, 'examples', 'storyboards', path.basename(storyboardPath)),
-    path.join(config.PROJECT_DIR, 'examples', 'storyboards', storyboardPath)
-  ];
-
-  for (const c of candidates) {
-    if (fs.existsSync(c) && !fs.statSync(c).isDirectory()) {
-      const data = JSON.parse(fs.readFileSync(c, 'utf8'));
-      assertValidStoryboard(data, c, options);
-      return { path: c, data };
-    }
-    if (fs.existsSync(c + '.json') && !fs.statSync(c + '.json').isDirectory()) {
-      const data = JSON.parse(fs.readFileSync(c + '.json', 'utf8'));
-      assertValidStoryboard(data, c + '.json', options);
-      return { path: c + '.json', data };
-    }
+  const resolved = config.resolveStoryboardFile(storyboardPath);
+  if (resolved) {
+    const data = JSON.parse(fs.readFileSync(resolved, 'utf8'));
+    assertValidStoryboard(data, resolved, options);
+    return { path: resolved, data };
   }
 
   console.error(`[!] Error: Storyboard file not found: ${storyboardPath}`);
@@ -171,14 +162,31 @@ Commands:
   ./videogen bridge [status]
       Check or launch the optional Chrome DevTools Protocol (CDP) bridge.
 
-  ./videogen doctor (or check)
-      Run system health diagnostics, Zero-Leak IP/Gitignore checks, FFmpeg,
-      providers, optional 3D runtimes, and Chrome CDP bridge status.
+  ./videogen doctor (or check) [--json]
+      Run system health diagnostics, hardware/Python/3D detection, Zero-Leak
+      IP/Gitignore checks, FFmpeg, providers, and optional Chrome CDP status.
+      Pass --json for machine-readable JSON output without banners.
 
-  ./videogen providers
-      List registered AI providers (google-flow, gateway, gemini, custom), capabilities
-      (image/video/llm/ingredients/character_sheet), default models (Nano Banana 3
-      / Omni 1.2 Flash), and readiness (never prints API keys).
+  ./videogen providers [--json]
+      List all 6 capability domains (video, image, llm, tts, previz_3d, publish)
+      presenting official headless APIs (gemini, gateway) and offline smoke test
+      ahead of optional CDP adapters (google-flow, elevenlabs, studio uploaders).
+      Never prints API keys.
+
+  ./videogen init [--slug=<name>] [--lang=en|vi|multi] [--visual=gemini|gateway|google-flow|offline] [--tts=vieneu|f5-tts|chatterbox|omnivoice|qwen3-tts|kokoro|elevenlabs|none] [--aspect=9:16|16:9|1:1] [--platforms=youtube,facebook,tiktok] [--channel-preset=<path>] [--out=<path>] [--force] [--json]
+      Non-interactively initialize .env (copying .env.example ONLY if .env is
+      absent) and scaffold a canonical v2 starter storyboard under
+      storyboards/<slug>.json with local staging defaults and zero missing assets.
+
+  ./videogen validate <storyboard.json> [--allow-placeholders] [--json]
+      Zero-side-effect schema v2 & small-model linter checking types, unresolved
+      \${...} placeholders, missing local assets, WPS density overflow, missing
+      CLEAN FOOTAGE ONLY / AUDIO: SFX ONLY guardrails, and channel aliases.
+
+  ./videogen plan <storyboard.json> [--provider=<name>] [--model=<id>] [--image-model=<id>] [--platform=<p>] [--stage-only] [--allow-placeholders] [--json]
+      Zero-side-effect execution planner: runs validate, resolves the 5-level
+      provider/model override chain, inspects env vars & optional Python TTS
+      packages read-only, and reports exact fix_command, CPU fallback, and next_step.
 
   ./videogen explainer <transcript.txt | "text"> [--title="..."] [--series="..."] [--ep="..."] [--ratio=16:9|9:16] [--scenes=scenes.json] [--out=storyboard.json]
       Segment a transcript into timed visual clauses (1.5s-2.5s), assign visual
@@ -307,43 +315,280 @@ async function main() {
 
       case 'doctor':
       case 'check': {
-        parseAndValidateFlags(command, args.slice(1));
+        const parsed = parseAndValidateFlags(command, args.slice(1), {
+          boolFlags: ['--json']
+        });
         const doctor = require('./engine/doctor');
-        const ok = await doctor.runDoctor();
+        const ok = await doctor.runDoctor({ json: parsed.flags.has('--json') });
         if (!ok) process.exit(1);
         break;
       }
 
       case 'providers': {
-        parseAndValidateFlags('providers', args.slice(1));
-        const registered = providers.listProviders();
-        const health = await providers.healthCheck();
-        const defaults = {
-          provider: providers.resolveGenerationTarget({}, {}, { modality: 'video' }).provider,
-          imageModel: providers.resolveGenerationTarget({}, {}, { modality: 'image' }).qualifiedModel,
-          videoModel: providers.resolveGenerationTarget({}, {}, { modality: 'video' }).qualifiedModel,
-          llmModel: providers.resolveGenerationTarget({}, {}, { modality: 'llm' }).qualifiedModel
-        };
+        const parsed = parseAndValidateFlags('providers', args.slice(1), {
+          boolFlags: ['--json']
+        });
+        const report = await capabilities.buildProvidersReport();
+        if (parsed.flags.has('--json')) {
+          process.stdout.write(JSON.stringify(report) + '\n');
+          break;
+        }
         console.log(`\n============================================================`);
-        console.log(`  VIDEOGEN UNIFIED PROVIDER REGISTRY`);
+        console.log(`  VIDEOGEN CAPABILITY & PROVIDER REGISTRY (6 DOMAINS)`);
         console.log(`============================================================`);
         console.log(`  Defaults (.env > built-in):`);
-        console.log(`    Image : ${defaults.imageModel}`);
-        console.log(`    Video : ${defaults.videoModel}`);
-        console.log(`    LLM   : ${defaults.llmModel}`);
-        console.log(`------------------------------------------------------------`);
-        for (const p of registered) {
-          const h = health[p.id] || { ready: false, status: 'unknown', detail: '' };
-          const caps = Object.entries(p.capabilities)
-            .filter(([, enabled]) => enabled)
-            .map(([k]) => k)
-            .join(', ');
-          const icon = h.ready ? '✓' : (h.status === 'unconfigured' ? 'i' : '!');
-          console.log(`  [${icon}] ${p.id} — ${p.name}`);
-          console.log(`      Capabilities : ${caps || 'none'}`);
-          console.log(`      Status       : ${h.status} (${h.detail})`);
+        console.log(`    Image   : ${report.defaults.image_model}`);
+        console.log(`    Video   : ${report.defaults.video_model}`);
+        console.log(`    LLM     : ${report.defaults.llm_model}`);
+        console.log(`    TTS     : ${report.defaults.tts_provider}`);
+        console.log(`    Publish : ${report.defaults.publish_mode} (--stage-only default)`);
+        console.log(`    Hardware: ${report.hardware.tier} (${report.hardware.cpu_cores} cores, ${report.hardware.total_ram_gb} GB RAM)`);
+        const domainLabels = [
+          ['video', 'VIDEO / VISUAL (Headless & Offline First)'],
+          ['image', 'IMAGE'],
+          ['llm', 'LLM / VISION'],
+          ['tts', 'VOICE / TTS (Opt-In Local & Optional CDP)'],
+          ['previz_3d', '3D PREVIZ & ASSETS (Optional)'],
+          ['publish', 'PUBLISH & STAGING (--stage-only Default)']
+        ];
+        for (const [key, label] of domainLabels) {
+          console.log(`------------------------------------------------------------`);
+          console.log(`  ${label}`);
+          for (const item of (report.domains[key] || [])) {
+            const icon = item.status === 'ready' ? '✓' : (item.status === 'planned' ? '○' : 'i');
+            const modelsStr = Array.isArray(item.models) && item.models.length > 0
+              ? ` | models: ${item.models.join(', ')}`
+              : '';
+            console.log(`  [${icon}] ${item.id} — ${item.name} [${item.mode} | ${item.recommended}]`);
+            console.log(`      Status : ${item.status}${modelsStr}`);
+            if (item.setup_hint) console.log(`      Setup  : ${item.setup_hint}`);
+            if (item.fix_command) console.log(`      Fix    : ${item.fix_command}`);
+          }
         }
+        console.log(`------------------------------------------------------------`);
+        console.log(`  Next step: ${report.next_step}`);
         console.log(`============================================================\n`);
+        break;
+      }
+
+      case 'init': {
+        const parsed = parseAndValidateFlags('init', args.slice(1), {
+          boolFlags: ['--force', '--json'],
+          valueFlags: ['--slug', '--lang', '--visual', '--tts', '--aspect', '--platforms', '--channel-preset', '--out']
+        });
+        const asJson = parsed.flags.has('--json');
+        try {
+          const result = initMod.initProject({
+            slug: parsed.values['--slug'] || parsed.positional[0] || 'starter_episode',
+            lang: parsed.values['--lang'] || null,
+            visual: parsed.values['--visual'] || null,
+            tts: parsed.values['--tts'] || null,
+            aspect: parsed.values['--aspect'] || null,
+            platforms: parsed.values['--platforms'] || null,
+            channelPreset: parsed.values['--channel-preset'] || null,
+            out: parsed.values['--out'] || null,
+            force: parsed.flags.has('--force')
+          });
+          if (asJson) {
+            process.stdout.write(JSON.stringify(result) + '\n');
+          } else {
+            console.log(`[✓] Initialized canonical v2 storyboard: ${result.storyboard_path}`);
+            if (result.env_created) {
+              console.log(`[✓] Created .env from .env.example (gitignored).`);
+            }
+            if (result.preset_applied) {
+              console.log(`[i] Applied channel preset: ${result.preset_applied}`);
+            }
+            console.log(`    Config   : visual=${result.config.visual} | tts=${result.config.tts} | aspect=${result.config.aspect} | lang=${result.config.lang}`);
+            console.log(`    Next step: ${result.next_step}`);
+          }
+        } catch (err) {
+          if (asJson) {
+            process.stdout.write(JSON.stringify({
+              ok: false,
+              code: err.code || 'INIT_ERROR',
+              error: err.message,
+              fix_command: err.code === 'FILE_EXISTS' ? 'Re-run with --force or choose a different --slug' : null
+            }) + '\n');
+            process.exit(1);
+          }
+          throw err;
+        }
+        break;
+      }
+
+      case 'validate': {
+        const parsed = parseAndValidateFlags('validate', args.slice(1), {
+          boolFlags: ['--allow-placeholders', '--json']
+        });
+        const asJson = parsed.flags.has('--json');
+        const allowPlaceholders = parsed.flags.has('--allow-placeholders');
+        const sbArg = parsed.positional[0];
+        if (!sbArg) {
+          if (asJson) {
+            process.stdout.write(JSON.stringify({
+              ok: false,
+              valid: false,
+              code: 'MISSING_ARGUMENT',
+              errors: [{
+                code: 'MISSING_ARGUMENT',
+                severity: 'error',
+                path: '/',
+                message: 'Missing required <storyboard.json> argument.',
+                fix_hint: 'Run: ./videogen validate <storyboard.json> --json'
+              }],
+              warnings: [],
+              next_step: './videogen validate examples/storyboards/hello_world_offline.json --json'
+            }) + '\n');
+          } else {
+            console.error('[!] Please provide a storyboard path: ./videogen validate <storyboard.json> [--allow-placeholders] [--json]');
+          }
+          process.exit(1);
+        }
+
+        const resolvedPath = config.resolveStoryboardFile(sbArg, config.PROJECT_DIR);
+        if (!resolvedPath) {
+          const payload = {
+            ok: false,
+            valid: false,
+            code: 'FILE_NOT_FOUND',
+            storyboard: sbArg,
+            errors: [{
+              code: 'FILE_NOT_FOUND',
+              severity: 'error',
+              path: '/',
+              message: `Storyboard file not found: "${sbArg}"`,
+              fix_hint: 'Check the file path or scaffold one via: ./videogen init --slug starter --json'
+            }],
+            warnings: [],
+            next_step: './videogen init --slug starter --json'
+          };
+          if (asJson) {
+            process.stdout.write(JSON.stringify(payload) + '\n');
+          } else {
+            console.error(`[!] Storyboard file not found: ${sbArg}`);
+          }
+          process.exit(1);
+        }
+
+        let sbData;
+        try {
+          sbData = JSON.parse(fs.readFileSync(resolvedPath, 'utf8'));
+        } catch (err) {
+          const payload = {
+            ok: false,
+            valid: false,
+            code: 'INVALID_JSON',
+            storyboard: sbArg,
+            errors: [{
+              code: 'INVALID_JSON',
+              severity: 'error',
+              path: '/',
+              message: `Invalid JSON syntax: ${err.message}`,
+              fix_hint: 'Fix the JSON syntax error in the storyboard file.'
+            }],
+            warnings: [],
+            next_step: `Fix JSON syntax in ${sbArg}, then re-run ./videogen validate ${sbArg} --json`
+          };
+          if (asJson) {
+            process.stdout.write(JSON.stringify(payload) + '\n');
+          } else {
+            console.error(`[!] Invalid JSON in ${sbArg}: ${err.message}`);
+          }
+          process.exit(1);
+        }
+
+        const result = lintStoryboard(sbData, {
+          allowPlaceholders,
+          projectDir: config.PROJECT_DIR,
+          storyboardPath: resolvedPath
+        });
+
+        if (asJson) {
+          process.stdout.write(JSON.stringify(result) + '\n');
+        } else {
+          if (result.ok) {
+            console.log(`[✓] Storyboard valid (${result.storyboard}): ${result.summary.shots_count} shot(s), 0 errors, ${result.summary.warning_count} warning(s).`);
+          } else {
+            console.error(`[✗] Storyboard validation failed (${result.storyboard}): ${result.summary.error_count} error(s), ${result.summary.warning_count} warning(s).`);
+          }
+          for (const e of result.errors) {
+            console.error(`  [ERROR] ${e.path} (${e.code}): ${e.message}`);
+            if (e.fix_hint) console.error(`          Fix: ${e.fix_hint}`);
+          }
+          for (const w of result.warnings) {
+            console.warn(`  [WARN]  ${w.path} (${w.code}): ${w.message}`);
+            if (w.fix_hint) console.warn(`          Fix: ${w.fix_hint}`);
+          }
+          console.log(`  Next step: ${result.next_step}`);
+        }
+        if (!result.ok) process.exit(1);
+        break;
+      }
+
+      case 'plan': {
+        const parsed = parseAndValidateFlags('plan', args.slice(1), {
+          boolFlags: ['--allow-placeholders', '--stage-only', '--json'],
+          valueFlags: ['--provider', '--model', '--image-model', '--platform']
+        });
+        const asJson = parsed.flags.has('--json');
+        const sbArg = parsed.positional[0];
+        if (!sbArg) {
+          if (asJson) {
+            process.stdout.write(JSON.stringify({
+              ok: false,
+              code: 'MISSING_ARGUMENT',
+              readiness: 'validation_failed',
+              fix_command: null,
+              next_step: './videogen plan examples/storyboards/hello_world_offline.json --json'
+            }) + '\n');
+          } else {
+            console.error('[!] Please provide a storyboard path: ./videogen plan <storyboard.json> [--provider=<name>] [--model=<id>] [--image-model=<id>] [--stage-only] [--json]');
+          }
+          process.exit(1);
+        }
+
+        const plan = await planMod.planStoryboard(sbArg, {
+          projectDir: config.PROJECT_DIR,
+          allowPlaceholders: parsed.flags.has('--allow-placeholders'),
+          stageOnly: parsed.flags.has('--stage-only'),
+          provider: parsed.values['--provider'] || null,
+          model: parsed.values['--model'] || null,
+          imageModel: parsed.values['--image-model'] || null,
+          platform: parsed.values['--platform'] || null
+        });
+
+        if (asJson) {
+          process.stdout.write(JSON.stringify(plan) + '\n');
+        } else {
+          if (!plan.ok) {
+            console.error(`[✗] Plan failed (${plan.code}): ${plan.storyboard}`);
+            for (const e of (plan.validation && plan.validation.errors) || []) {
+              console.error(`  [ERROR] ${e.path} (${e.code}): ${e.message}`);
+              if (e.fix_hint) console.error(`          Fix: ${e.fix_hint}`);
+            }
+            console.log(`  Next step: ${plan.next_step}`);
+          } else {
+            console.log(`\n============================================================`);
+            console.log(`  VIDEOGEN EXECUTION PLAN: ${plan.storyboard}`);
+            console.log(`============================================================`);
+            console.log(`  Readiness : ${plan.readiness.toUpperCase()} (${plan.code})`);
+            console.log(`  Shots     : ${plan.summary.shots_count} (${plan.summary.total_duration_sec}s total)`);
+            console.log(`  Visuals   : ${plan.summary.visual_providers.join(', ')}`);
+            console.log(`  TTS       : ${plan.summary.tts_enabled ? `${plan.summary.tts_provider} (${plan.summary.narration_words} words / ${plan.summary.narration_chars} chars)` : 'disabled (silent-cinema)'}`);
+            console.log(`  3D Previz : ${plan.summary.previz_shots} shot(s)`);
+            console.log(`  Publish   : ${plan.publish.mode} -> [${plan.publish.targets.join(', ')}]`);
+            for (const r of plan.requirements) {
+              const icon = r.ok ? '✓' : '!';
+              console.log(`  [${icon}] ${r.id}: ${r.detail}`);
+              if (!r.ok && r.fix_command) console.log(`      Fix     : ${r.fix_command}`);
+              if (!r.ok && r.fallback_suggestion) console.log(`      Fallback: ${r.fallback_suggestion}`);
+            }
+            console.log(`  Next step : ${plan.next_step}`);
+            console.log(`============================================================\n`);
+          }
+        }
+        if (!plan.ok) process.exit(1);
         break;
       }
 
@@ -552,6 +797,11 @@ async function main() {
               targetShots,
               force
             });
+          }
+
+          if (providers.isOfflineVisualStoryboard(sb, { provider, model, imageModel })) {
+            console.log(`[i] Offline visual mode: skipping remote render (place local stills/clips in renders/${lockId}/, then run ./videogen assemble or ./videogen run --stage-only).`);
+            return;
           }
 
           const renderBridgeOpts = {
@@ -1140,7 +1390,8 @@ async function main() {
           model,
           imageModel
         };
-        const renderNeedsBridge = !skipRender && providers.storyboardRequiresBridge(loadedSb, renderBridgeOpts);
+        const effectiveSkipRender = skipRender || providers.isOfflineVisualStoryboard(loadedSb, renderBridgeOpts);
+        const renderNeedsBridge = !effectiveSkipRender && providers.storyboardRequiresBridge(loadedSb, renderBridgeOpts);
         const voiceNeedsBridge = !effectiveSkipVoice && tts.ttsProviderRequiresBridge(loadedSb);
 
         const runReport = await lifecycle.withStoryboardLock(lockId, async () => {
@@ -1233,7 +1484,8 @@ async function main() {
           const loadedList = sbArgs.map(p => loadStoryboard(p).data);
           for (const data of loadedList) {
             const sbSilent = compositor.isSilentCinemaStoryboard(data);
-            const sbRenderNeedsBridge = !skipRender && providers.storyboardRequiresBridge(data, renderBridgeOpts);
+            const sbSkipRender = skipRender || providers.isOfflineVisualStoryboard(data, renderBridgeOpts);
+            const sbRenderNeedsBridge = !sbSkipRender && providers.storyboardRequiresBridge(data, renderBridgeOpts);
             const sbVoiceNeedsBridge = !(skipVoice || sbSilent) && tts.ttsProviderRequiresBridge(data);
             if (sbRenderNeedsBridge) {
               renderNeedsBridge = true;

@@ -6,6 +6,30 @@ Read `VISION.md` for product compass, invariants, and non-goals before proposing
 
 ---
 
+## 0. First-Run Agent Protocol & 6-Step Golden Loop
+
+Compact deterministic contract for coding agents (including small local/MoE models).
+- **Live 6-domain catalog & readiness:** run `./videogen providers --json` (do not guess models/flags).
+- **First-run interview, opt-in install table & Error->Fix lookup:** read [`skills/agent-onboarding.md`](skills/agent-onboarding.md) once on first run.
+- **Deep pipeline internals:** read [`WORKFLOW.md`](WORKFLOW.md) on demand.
+
+### Hard Agent Rules
+1. **Headless & Local Staging First:** Default to official headless APIs (`gemini`/`gateway`) or offline assembly (`examples/storyboards/hello_world_offline.json`) and `--stage-only`.
+2. **Never Auto-Install Heavy Weights:** Never run `pip install` for PyTorch/TTS without user consent; present `pip install -r requirements/<engine>.txt`.
+3. **Never Demand WSL2 or Chrome CDP:** Runs natively on Windows (`node videogen`), macOS, Linux, and optional WSL2. Only use `./videogen bridge` or live CDP uploaders when opted in.
+4. **Zero-Leak Boundary:** Real storyboards live in `storyboards/`, channel presets in `assets/channels/` (from `examples/channel_preset.example.json`), secrets/channel IDs in `.env`.
+
+### 6-Step Golden Loop
+1. **Discover (0 side effects):** `./videogen doctor --json && ./videogen providers --json`
+2. **Interview (1 turn):** Use `skills/agent-onboarding.md` to confirm Visual, Voice/TTS, Language, Aspect, and Publish (`--stage-only` default vs multi-platform CDP).
+3. **Optional Offline Smoke Test:** Generate 2 frames into `renders/hello_world_offline/shot_01.png` & `shot_02.png`, then `./videogen validate examples/storyboards/hello_world_offline.json --json && ./videogen assemble examples/storyboards/hello_world_offline.json`.
+4. **Scaffold (`.env` only if absent + canonical v2 storyboard):**
+   `./videogen init --slug <slug> --lang <en|vi|multi> --visual <gemini|gateway|google-flow|offline> --tts <vieneu|f5-tts|none|...> --aspect <9:16|16:9|1:1> --platforms <csv> [--channel-preset assets/channels/<name>.json] --json`
+5. **Edit & Preflight (0 API/render spend):** Edit `storyboards/<slug>.json` (`id`, `duration_sec`, `prompt`, optional `voice: { speaker, text, voice_delay_sec }`), then `./videogen validate storyboards/<slug>.json --json && ./videogen plan storyboards/<slug>.json --stage-only --json`.
+6. **Produce & Optional Publish:** `./videogen run storyboards/<slug>.json --stage-only` (optional live CDP upload only with consent: `./videogen upload|facebook|tiktok storyboards/<slug>.json`).
+
+---
+
 ## 1. Project Mission & Core Principles
 - **100% Native Cross-Platform Execution (WSL2 is Strictly Optional):** VideoGenEngine is a **100% pure Node.js backend** running natively on **Windows Native (PowerShell / CMD)**, **macOS (`darwin`)**, **Linux Native**, and **WSL2**. **Coding agents MUST NEVER require Windows or macOS users to install WSL2.**
   - **Windows Native (`win32`):** Run `node videogen <command>` (or `videogen <command>` after `npm link`). `engine/config.js` and `engine/bridge.js` detect `process.platform === 'win32'`, resolve native Windows paths without `wslpath`, and connect directly to Chrome on `127.0.0.1:9222` (or `9223`).
@@ -14,7 +38,7 @@ Read `VISION.md` for product compass, invariants, and non-goals before proposing
 - **Universal Open-Source Core Backend (Zero Hardcoded Channel Data):** Engine source code (`engine/`, `videogen`), public templates (`examples/`), generic guides (`skills/`), and docs (`README.md`, `WORKFLOW.md`, `AGENTS.md`) MUST contain **zero hardcoded channel names, YouTube Channel IDs, series titles, episode scripts, personal/persona voice names, or channel-specific art-style recipes**.
 - **Core Backend vs. User Channel Workspace Isolation:**
   - **Tracked Core Backend:** `videogen`, `engine/`, `examples/` (placeholder-only schemas), `skills/` (channel-agnostic playbooks), `tests/`, and technical docs.
-  - **Gitignored User Channel Workspace:** `storyboards/`, `assets/` (private voice samples, `voice_profiles.json`, `pronunciation_dict.json`, BGM, SFX, branding), `.env` (channel IDs, `YOUTUBE_CHANNELS_JSON`, credentials, archive paths), and ephemeral build directories (`renders/`, `audio/`, `output/`).
+  - **Gitignored User Channel Workspace:** `storyboards/`, `assets/` (private voice samples, `assets/channels/*.json` presets, `voice_profiles.json`, `pronunciation_dict.json`, BGM, SFX, branding), `.env` (channel IDs, `YOUTUBE_CHANNELS_JSON`, credentials, archive paths), and ephemeral build directories (`renders/`, `audio/`, `output/`).
   - Channel routing is resolved purely via storyboard `"youtube": { "channel": "${CHANNEL_ALIAS_OR_ID}" }`, CLI `./videogen upload <sb> --channel <id_or_alias>`, or local gitignored `.env` (`YOUTUBE_CHANNELS_JSON='{"alias":"UC..."}'`).
 - **Provider-Agnostic Pure Headless Architecture:** Prioritizes official headless API adapters (`gemini` via Gemini Interactions/Files API and `gateway` via OpenAI-compatible HTTP gateways), custom `registerProvider()` adapters, and local open-weight runtimes (`vieneu`, `f5-tts`, headless Blender, Forma 3D, FFmpeg) alongside optional user-owned Chrome DevTools Protocol (CDP) adapters (`google-flow`, `elevenlabs`, studio uploaders). Never introduce mandatory paid external API endpoints, private-API reverse engineering (`reverse-api-engineer`) in core runtime, or required runtime npm dependencies.
 - **The 6-Dimensional Parameter Matrix:**
@@ -38,12 +62,19 @@ VideoGen/
 ├── WORKFLOW.md               # Technical pipeline reference
 ├── videogen                  # Unified Central CLI Orchestrator (v2.0)
 ├── engine/                   # Modular Core Backend
-│   ├── config.js             # Cross-platform paths, quoted .env parsing, host detection, channel routing, sanitization
-│   ├── storyboard_validator.js # Zero-dependency runtime storyboard validator matching schema_v2.json
+│   ├── config.js             # Cross-platform paths, quoted .env parsing, TTS Python resolution, channel routing, sanitization
+│   ├── capabilities.js       # Hardware/Python/3D probes & 6-domain provider catalog builder
+│   ├── init.js               # Non-interactive project & canonical v2 storyboard scaffolding
+│   ├── plan.js               # Zero-side-effect execution planner & dependency preflight
+│   ├── storyboard_validator.js # Zero-dependency runtime validator & JSON-Pointer linter matching schema_v2.json
+│   ├── lifecycle.js          # Signal cleanup, atomic storyboard lockfiles, bounded timeouts, atomic I/O
+│   ├── providers/            # Unified Provider Registry (catalog, helpers, index, gemini, gateway, google_flow)
 │   ├── cdp.js                # Unified CDP WebSocket/HTTP client, connection pool & screenshots
 │   ├── bridge.js             # Chrome remote debugging & WSL2 proxy verification
 │   ├── cdp_proxy.js          # Loopback/WSL-restricted TCP proxy (9223 -> 9222)
 │   ├── flow.js               # Google Flow automation (settings lock, chips, prompts, downloads)
+│   ├── previz.js             # Headless Blender 3D previz & lookdev orchestrator
+│   ├── forma.js              # Forma 3D parametric .glb asset compiler
 │   ├── explainer.js          # Semantic clause segmenter & multi-image cut pacing engine
 │   ├── tts.js                # Multi-engine TTS coordinator (VieNeu, F5-TTS, ElevenLabs CDP)
 │   ├── vieneu_engine.py      # Local VieNeu-TTS v3 Turbo neural engine (48 kHz)
@@ -55,8 +86,9 @@ VideoGen/
 │   ├── shorts.js             # Vertical 9:16 Shorts highlight extractor (cinematic blur canvas)
 │   ├── podcast_clipper.js    # Parameter-driven 9:16 clip & HyperFrames motion compositor
 │   ├── podcast_hyperframes/  # HyperFrames page template & generic overlay components
+│   ├── stage.js              # Local ready-to-publish staging exporter (--stage-only)
 │   ├── archive.js            # External drive archival & workspace cleanup
-│   ├── doctor.js             # System diagnostics, quota preflight & Zero-Leak audit
+│   ├── doctor.js             # System diagnostics (--json), quota preflight & Zero-Leak audit
 │   ├── jev.js                # TypeSafe Jev System One AI wrapper
 │   ├── pipeline_loop.js      # Sequential batch production runner
 │   ├── youtube.js            # YouTube Studio upload wrapper
@@ -64,7 +96,10 @@ VideoGen/
 │   ├── facebook.js           # Facebook Reels upload wrapper
 │   ├── facebook_uploader.js  # CDP script for Meta Business Suite (Facebook Reels)
 │   └── tiktok_uploader.js    # CDP script for TikTok Studio upload & scheduling
+├── requirements.txt          # Opt-in Python TTS dependency index (zero unconditional installs)
+├── requirements/             # Per-engine opt-in Python requirements (vieneu, f5-tts, chatterbox, omnivoice, qwen3-tts, kokoro)
 ├── examples/                 # Placeholder-only public templates & schema (tracked)
+│   ├── channel_preset.example.json
 │   ├── pronunciation_dict.example.json
 │   ├── voice_profiles.example.json
 │   └── storyboards/
@@ -73,7 +108,10 @@ VideoGen/
 │       ├── universal_template.json
 │       ├── template_short_9x16.json
 │       └── podcast_short_template.json
-├── skills/                   # Channel-agnostic prompt & scriptwriting playbooks
+├── skills/                   # Channel-agnostic onboarding, prompt & scriptwriting playbooks
+│   ├── agent-onboarding.md
+│   ├── omni-video-prompts.md
+│   └── faceless-script-writer.md
 ├── tests/                    # Offline unit & synthetic FFmpeg integration tests (`npm test`)
 ├── storyboards/              # Private user storyboards (gitignored)
 ├── assets/                   # Private user voices, BGM, SFX, profiles, branding (gitignored)
@@ -107,10 +145,10 @@ node videogen bridge [status]
    - `"hardsub": false` for clean footage.
    - `"hardsub": true` with `bouncy_neon` (micro-chunked Shorts ASS) or `dual_zone_cinema` (Tier A bottom dialogue + Tier B top HUD).
 3. **Pre-Batch Verification:**
-   - Verify WPS density, negative prompt hygiene, `@Character` chip assignments, and test targeted single-shot iterations (`./videogen render <sb> <shot_id> --force`) prior to full batch runs.
+   - Run `./videogen validate <sb> --json` and `./videogen plan <sb> --json` (zero side effects) to verify schema types, placeholders, local assets, WPS density, video prompt guardrails, channel aliases, and runtime dependencies before rendering; optionally test a single shot via `./videogen render <sb> <shot_id> --force`.
 
 ### 3.3. Multi-Engine TTS Technical Protocols
-Configured via `voice.provider` (`vieneu`, `f5-tts`, `elevenlabs`), each reading its own configuration source:
+Configured via `voice.provider` (`vieneu`, `f5-tts`, `elevenlabs`, plus schema-accepted upcoming opt-in providers `chatterbox`, `omnivoice`, `qwen3-tts`, `kokoro`), with opt-in per-engine dependencies in `requirements/<engine>.txt` and Python resolution order `<ENGINE>_PYTHON` > `VIDEOGEN_TTS_PYTHON` > legacy `VIENEU_PYTHON` (for `f5-tts`) > system Python:
 1. **Local VieNeu-TTS (`vieneu` — `engine/vieneu_engine.py`):**
    - 48 kHz local neural synthesis. Recommended tuning: `temperature: 0.4`–`0.5` for crisp articulation; `apply_watermark` defaults to `true` and may only be tuned in private local voice profiles if acoustic artifacts occur.
    - Profile resolution priority (only `vieneu` reads `assets/voice_profiles.json`): `assets/voice_profiles.json` → `engine/voice_profiles.json` → `engine/voice_profiles.example.json` (keep `engine/voice_profiles.example.json` valid JSON with runtime-safe stock fallback defaults; keep placeholder-only templates in `examples/voice_profiles.example.json`).

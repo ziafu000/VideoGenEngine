@@ -35,19 +35,23 @@ Please keep the following principles in mind when contributing:
      ```
      *(Or manually: `git config core.hooksPath .githooks`)*
 
-3. **Zero Dependencies:**
-   - The engine is designed to run entirely on **native Node.js v20+** standard libraries without requiring `npm install` or third-party packages.
+3. **Zero Runtime Dependencies & Opt-In Python TTS:**
+   - The core engine runs entirely on **native Node.js v20+** standard libraries without requiring `npm install` or third-party npm packages (`package.json` stays at 0 runtime dependencies).
+   - Optional local Python TTS dependencies are strictly opt-in and split per engine under `requirements/` (`requirements/vieneu.txt`, `requirements/f5-tts.txt`, `requirements/chatterbox.txt`, `requirements/omnivoice.txt`, `requirements/qwen3-tts.txt`, `requirements/kokoro.txt`). Never auto-install heavy Python/Torch packages by default.
    - You can optionally link the CLI globally during development:
      ```bash
      npm link
      ```
 
-4. **Verify System Health & Zero-Leak Audit:**
-   - Run the comprehensive preflight diagnostic to verify Node.js runtime, FFmpeg, paths, bridge readiness, ElevenLabs quota preflight via `quota-axi`, and the Zero-Leak IP Protection audit:
+4. **Verify System Health, Providers, Preflight & Tests:**
+   - Run the comprehensive preflight diagnostic (human-readable or machine-readable JSON) and full offline regression suite:
      ```bash
      ./videogen doctor
+     ./videogen doctor --json
+     ./videogen providers --json
+     npm test
      ```
-   - You can also check browser CDP bridge connectivity independently:
+   - Optional: verify browser CDP bridge connectivity independently only if working on CDP adapters:
      ```bash
      ./videogen bridge status
      ```

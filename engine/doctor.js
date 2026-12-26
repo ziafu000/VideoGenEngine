@@ -2,201 +2,487 @@ const fs = require('fs');
 const path = require('path');
 const config = require('./config');
 const lifecycle = require('./lifecycle');
+const capabilities = require('./capabilities');
+const { maskUrlValue, maskPathValue } = capabilities;
 const { listPages, verifyCdpIsolation, resolveCdpUrl } = require('./cdp');
 
-async function runDoctor() {
-  console.log(`\n============================================================`);
-  console.log(`  VIDEOGEN ENGINE — SYSTEM HEALTH & SECURITY PREFLIGHT`);
-  console.log(`============================================================\n`);
+/**
+ * Collect structured, Zero-Leak-masked health, hardware, provider, CDP, and security diagnostics.
+ */
+async function collectDoctorReport(options = {}) {
+  const silent = Boolean(options && (options.silent || options.json));
+  const log = silent ? () => {} : (msg) => console.log(msg);
+  const hasExplicitEnv = Boolean(options && options.env);
+  const env = hasExplicitEnv ? options.env : process.env;
+  const cdpEnvOpt = hasExplicitEnv ? { env } : {};
+  const projectDir = (options && options.projectDir) || config.PROJECT_DIR;
+
+  log(`\n============================================================`);
+  log(`  VIDEOGEN ENGINE — SYSTEM HEALTH & SECURITY PREFLIGHT`);
+  log(`============================================================\n`);
 
   let allOk = true;
+  const checks = [];
+  const addCheck = (id, ok, status, message, fixCommand = null, fallbackSuggestion = null) => {
+    checks.push({
+      id,
+      ok: Boolean(ok),
+      status,
+      message: redactDoctorText(message),
+      fix_command: fixCommand,
+      fallback_suggestion: fallbackSuggestion
+    });
+  };
 
   // 1. Node.js Version Check
   const nodeVer = process.version;
   const major = parseInt(nodeVer.slice(1).split('.')[0], 10);
-  if (major >= 20) {
-    console.log(`  [✓] Node.js Runtime: ${nodeVer} (Supported >= 20.0.0)`);
+  const nodeOk = major >= 20;
+  if (nodeOk) {
+    log(`  [✓] Node.js Runtime: ${nodeVer} (Supported >= 20.0.0)`);
   } else {
-    console.log(`  [✗] Node.js Runtime: ${nodeVer} (Requires >= 20.0.0)`);
+    log(`  [✗] Node.js Runtime: ${nodeVer} (Requires >= 20.0.0)`);
     allOk = false;
   }
+  addCheck(
+    'node',
+    nodeOk,
+    nodeOk ? 'ready' : 'missing_dep',
+    `Node.js ${nodeVer} (requires >= 20.0.0)`,
+    nodeOk ? null : 'Install Node.js v20+ (v22/v24 recommended)',
+    null
+  );
 
   // 2. FFmpeg & FFprobe Check
+  let ffmpegOk = false;
+  let ffmpegVer = null;
   try {
-    const ffmpegVer = lifecycle.runExecFileSync('ffmpeg', ['-version'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeoutKind: 'ffprobe' }).split('\n')[0];
-    console.log(`  [✓] FFmpeg: ${ffmpegVer.split(' Copyright')[0]}`);
+    ffmpegVer = lifecycle.runExecFileSync('ffmpeg', ['-version'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeoutKind: 'ffprobe' }).split('\n')[0].split(' Copyright')[0];
+    ffmpegOk = true;
+    log(`  [✓] FFmpeg: ${ffmpegVer}`);
   } catch {
-    console.log(`  [✗] FFmpeg: 'ffmpeg' executable not found on PATH.`);
+    log(`  [✗] FFmpeg: 'ffmpeg' executable not found on PATH.`);
     allOk = false;
   }
+  addCheck(
+    'ffmpeg',
+    ffmpegOk,
+    ffmpegOk ? 'ready' : 'missing_dep',
+    ffmpegOk ? `FFmpeg ready (${ffmpegVer})` : 'ffmpeg executable not found on PATH',
+    ffmpegOk ? null : 'Install ffmpeg (Linux: sudo apt-get install -y ffmpeg | macOS: brew install ffmpeg | Windows: winget install Gyan.FFmpeg)',
+    null
+  );
 
+  let ffprobeOk = false;
+  let ffprobeVer = null;
   try {
-    const ffprobeVer = lifecycle.runExecFileSync('ffprobe', ['-version'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeoutKind: 'ffprobe' }).split('\n')[0];
-    console.log(`  [✓] FFprobe: ${ffprobeVer.split(' Copyright')[0]}`);
+    ffprobeVer = lifecycle.runExecFileSync('ffprobe', ['-version'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeoutKind: 'ffprobe' }).split('\n')[0].split(' Copyright')[0];
+    ffprobeOk = true;
+    log(`  [✓] FFprobe: ${ffprobeVer}`);
   } catch {
-    console.log(`  [✗] FFprobe: 'ffprobe' executable not found on PATH.`);
+    log(`  [✗] FFprobe: 'ffprobe' executable not found on PATH.`);
     allOk = false;
   }
+  addCheck(
+    'ffprobe',
+    ffprobeOk,
+    ffprobeOk ? 'ready' : 'missing_dep',
+    ffprobeOk ? `FFprobe ready (${ffprobeVer})` : 'ffprobe executable not found on PATH',
+    ffprobeOk ? null : 'Install ffprobe (bundled with ffmpeg)',
+    null
+  );
 
-  // 3. Environment & User Detection
-  const platformLabel = process.platform === 'win32'
-    ? 'Windows Native (win32)'
-    : process.platform === 'darwin'
-      ? 'macOS (darwin)'
-      : (fs.existsSync('/mnt/c/Windows') || process.env.WSL_DISTRO_NAME ? 'Linux WSL2' : 'Linux Native');
-  console.log(`  [✓] Platform: ${platformLabel}`);
-  console.log(`  [✓] OS / Windows User: ${config.WIN_USER ? '<configured> (Auto-detected)' : 'Unset'}`);
-  console.log(`  [✓] Host IP (CDP Target): ${maskHostValue(config.WIN_HOST)}`);
-  if (config.shouldSyncDownloads()) {
+  // 3. Environment, Hardware & Python/uv Detection
+  const platformInfo = capabilities.detectPlatformInfo();
+  const hardware = (options && options.hardware) || capabilities.detectHardware(options);
+  const pythonInfo = (options && options.pythonInfo) || capabilities.detectPythonAndUv({ ...options, env });
+  const envExists = fs.existsSync(path.join(projectDir, '.env'));
+  const envExampleExists = fs.existsSync(path.join(projectDir, '.env.example'));
+
+  log(`  [✓] Platform: ${platformInfo.label}`);
+  const hwDesc = hardware.gpu.available
+    ? `${hardware.tier} (${hardware.gpu.name}${hardware.gpu.vram_gb ? `, ${hardware.gpu.vram_gb} GB` : ''}, ${hardware.cpu_cores} cores, ${hardware.total_ram_gb} GB RAM)`
+    : `${hardware.tier} (${hardware.cpu_cores} CPU cores, ${hardware.total_ram_gb} GB RAM)`;
+  log(`  [✓] Hardware: ${hwDesc}`);
+  log(`  [${pythonInfo.ok ? '✓' : 'i'}] Python (Optional Local TTS): ${pythonInfo.ok ? `${pythonInfo.version} (${pythonInfo.bin})` : 'Not found on PATH (optional — only needed for local Python TTS)'}`);
+  if (pythonInfo.uv.ok) {
+    log(`  [✓] uv Package Manager: ${pythonInfo.uv.version}`);
+  }
+  log(`  [${envExists ? '✓' : 'i'}] Environment File (.env): ${envExists ? 'Present (gitignored)' : 'Not created yet (run ./videogen init or cp .env.example .env)'}`);
+  log(`  [✓] OS / Windows User: ${config.WIN_USER ? '<configured> (Auto-detected)' : 'Unset'}`);
+  log(`  [✓] Host IP (CDP Target): ${maskHostValue(config.WIN_HOST)}`);
+
+  addCheck(
+    'hardware',
+    true,
+    'ready',
+    `Hardware tier: ${hwDesc}`,
+    null,
+    hardware.gpu.available ? null : 'CPU-only detected: prefer headless API (gemini/gateway) and --tts none (silent-cinema, zero Python deps) or local CPU vieneu.'
+  );
+  addCheck(
+    'python',
+    true,
+    pythonInfo.ok ? 'ready' : 'missing_dep',
+    pythonInfo.ok ? `Python ready (${pythonInfo.version})` : 'Python not found (optional for local TTS)',
+    pythonInfo.ok ? null : 'Install Python 3.10+ only if using local neural TTS (requirements/<engine>.txt)',
+    'Use --tts none for zero-Python silent-cinema mode.'
+  );
+  addCheck(
+    'env_file',
+    true,
+    envExists ? 'ready' : 'missing_env',
+    envExists ? '.env file present' : '.env file not created yet',
+    envExists ? null : './videogen init --slug starter --json',
+    'Run offline smoke test without .env: examples/storyboards/hello_world_offline.json'
+  );
+
+  if (config.shouldSyncDownloads({ env })) {
     const maskedDlDir = maskPathValue(config.WIN_DOWNLOADS_DIR);
-    console.log(`  [✓] Downloads Sync: Enabled (${maskedDlDir})`);
+    log(`  [✓] Downloads Sync: Enabled (${maskedDlDir})`);
     if (fs.existsSync(config.WIN_DOWNLOADS_DIR)) {
-      console.log(`      └─ Status: Exists and accessible`);
+      log(`      └─ Status: Exists and accessible`);
     } else {
-      console.log(`      └─ [!] Warning: Downloads directory does not exist (${maskedDlDir})`);
+      log(`      └─ [!] Warning: Downloads directory does not exist (${maskedDlDir})`);
     }
   } else {
-    console.log(`  [i] Downloads Sync: Disabled (default; set VIDEOGEN_SYNC_DOWNLOADS=1 to enable)`);
+    log(`  [i] Downloads Sync: Disabled (default; set VIDEOGEN_SYNC_DOWNLOADS=1 to enable)`);
   }
 
   // 4. PowerShell / OS Shell Check
   if (process.platform === 'darwin') {
-    console.log(`  [✓] System Shell: ${maskPathValue(process.env.SHELL || '/bin/zsh')}`);
+    log(`  [✓] System Shell: ${maskPathValue(process.env.SHELL || '/bin/zsh')}`);
   } else {
     const psCmd = config.getPowerShellCmd();
-    console.log(`  [✓] Shell / PowerShell Executable: ${psCmd}`);
+    log(`  [✓] Shell / PowerShell Executable: ${psCmd}`);
   }
 
-  // 5. Chrome DevTools Protocol Bridges (Isolated Render vs. Publish Contexts)
-  let renderOnline = false;
-  let renderPages = [];
-  const renderUrl = resolveCdpUrl({ context: 'render' });
-  const publishUrl = resolveCdpUrl({ context: 'publish' });
-
+  // 5. Headless Providers & Offline Smoke Test (Primary) + Optional CDP Bridges
   try {
     const bridge = require('./bridge');
-    await bridge.isBridgeRunning({ context: 'render' });
-    const activeRenderUrl = resolveCdpUrl({ context: 'render' });
-    const res = await fetch(`${activeRenderUrl}/json/version`, { signal: AbortSignal.timeout(2000) });
+    await bridge.isBridgeRunning({ context: 'render', ...cdpEnvOpt });
+  } catch {}
+  const providerHealth = await checkOptionalProviders({ silent, env });
+  const geminiReady = Boolean(providerHealth.gemini && providerHealth.gemini.ready);
+  const gatewayReady = Boolean(providerHealth.gateway && providerHealth.gateway.ready);
+  const flowReady = Boolean(providerHealth['google-flow'] && providerHealth['google-flow'].ready);
+  const geminiStatus = capabilities.normalizeProviderHealthStatus('gemini', providerHealth.gemini, false);
+  const gatewayStatus = capabilities.normalizeProviderHealthStatus('gateway', providerHealth.gateway, false);
+
+  log(`  [✓] Offline Smoke Test: examples/storyboards/hello_world_offline.json (zero API keys, zero Chrome)`);
+
+  addCheck(
+    'provider_gemini',
+    true,
+    geminiStatus,
+    providerHealth.gemini ? providerHealth.gemini.detail : 'Optional headless Gemini API',
+    geminiStatus === 'ready'
+      ? null
+      : (geminiStatus === 'invalid_config'
+        ? 'Fix GEMINI_API_BASE_URL / GEMINI_API_KEY in .env'
+        : 'Set GEMINI_API_KEY=<your_key> in .env'),
+    'Use --visual gateway or --visual offline (examples/storyboards/hello_world_offline.json).'
+  );
+  addCheck(
+    'provider_gateway',
+    true,
+    gatewayStatus,
+    providerHealth.gateway ? providerHealth.gateway.detail : 'Optional HTTP AI gateway',
+    gatewayStatus === 'ready'
+      ? null
+      : (gatewayStatus === 'invalid_config'
+        ? 'Set a valid https:// (or loopback http://127.0.0.1) VIDEOGEN_GATEWAY_URL in .env'
+        : 'Set VIDEOGEN_GATEWAY_URL=https://YOUR_GATEWAY_HOST in .env'),
+    'Use --visual gemini or --visual offline.'
+  );
+
+  // 5b. Optional Chrome DevTools Protocol Bridges (Isolated Render vs. Publish Contexts)
+  let renderOnline = false;
+  let renderBrowser = null;
+  let renderPages = [];
+  let hasFlowTab = false;
+  let hasElevenTab = false;
+  let renderUrl = resolveCdpUrl({ context: 'render', ...cdpEnvOpt });
+  const publishUrl = resolveCdpUrl({ context: 'publish', ...cdpEnvOpt });
+
+  try {
+    const res = await fetch(`${renderUrl}/json/version`, { signal: AbortSignal.timeout(2000) });
     if (res.ok) {
       const data = await res.json();
-      console.log(`  [✓] CDP Render Bridge (${maskUrlValue(activeRenderUrl)}): ONLINE (${data.Browser || 'Chrome'})`);
+      renderBrowser = data.Browser || 'Chrome';
+      log(`  [✓] CDP Render Bridge (Optional, ${maskUrlValue(renderUrl)}): ONLINE (${renderBrowser})`);
 
-      // 6. Check Active Tabs on Render Endpoint
-      renderPages = await listPages({ context: 'render', cdpUrl: activeRenderUrl });
+      renderPages = await listPages({ context: 'render', cdpUrl: renderUrl });
       renderOnline = Array.isArray(renderPages);
       const pageUrls = renderPages.filter(p => p.type === 'page').map(p => p.url);
 
-      const hasFlow = pageUrls.some(u => u.includes('flow.google.com'));
-      const hasEleven = pageUrls.some(u => u.includes('elevenlabs.io'));
+      hasFlowTab = pageUrls.some(u => u.includes('flow.google.com'));
+      hasElevenTab = pageUrls.some(u => u.includes('elevenlabs.io'));
 
-      console.log(`  [${hasFlow ? '✓' : '!'}] Google Flow Tab: ${hasFlow ? 'Open' : 'Not open (auto-opened when needed)'}`);
-      console.log(`  [${hasEleven ? '✓' : '!'}] ElevenLabs Tab: ${hasEleven ? 'Open' : 'Not open (auto-opened when needed)'}`);
+      log(`  [${hasFlowTab ? '✓' : 'i'}] Google Flow Tab (Optional CDP): ${hasFlowTab ? 'Open' : 'Not open (auto-opened when needed)'}`);
+      log(`  [${hasElevenTab ? '✓' : 'i'}] ElevenLabs Tab (Optional CDP): ${hasElevenTab ? 'Open' : 'Not open (auto-opened when needed)'}`);
     } else {
-      console.log(`  [!] CDP Render Bridge (${maskUrlValue(activeRenderUrl)}): HTTP status ${res.status}`);
+      log(`  [i] CDP Render Bridge (Optional, ${maskUrlValue(renderUrl)}): HTTP status ${res.status}`);
     }
   } catch {
     renderOnline = false;
     renderPages = [];
-    console.log(`  [!] CDP Render Bridge (${maskUrlValue(renderUrl)}): OFFLINE (bridge not running or Chrome closed; optional for headless workflows)`);
-    console.log(`      └─ Hint: Run './videogen bridge' when using optional CDP adapters`);
+    log(`  [i] CDP Render Bridge (Optional, ${maskUrlValue(renderUrl)}): OFFLINE (not required for headless gemini/gateway or offline mode)`);
+    log(`      └─ Hint: Only run './videogen bridge' if you opt into Google Flow or ElevenLabs CDP`);
   }
 
+  let publishOnline = false;
+  let publishBrowser = null;
   try {
     const pubRes = await fetch(`${publishUrl}/json/version`, { signal: AbortSignal.timeout(1500) });
     if (pubRes.ok) {
       const pubData = await pubRes.json();
-      console.log(`  [✓] CDP Publish Bridge (${maskUrlValue(publishUrl)}): ONLINE (${pubData.Browser || 'Chrome'})`);
+      publishBrowser = pubData.Browser || 'Chrome';
+      publishOnline = true;
+      log(`  [✓] CDP Publish Bridge (Optional, ${maskUrlValue(publishUrl)}): ONLINE (${publishBrowser})`);
     } else {
-      console.log(`  [!] CDP Publish Bridge (${maskUrlValue(publishUrl)}): HTTP status ${pubRes.status}`);
+      log(`  [i] CDP Publish Bridge (Optional, ${maskUrlValue(publishUrl)}): HTTP status ${pubRes.status}`);
     }
   } catch {
-    console.log(`  [i] CDP Publish Bridge (${maskUrlValue(publishUrl)}): OFFLINE (optional; start a separate Chrome instance for CDP uploads)`);
+    log(`  [i] CDP Publish Bridge (Optional, ${maskUrlValue(publishUrl)}): OFFLINE (default --stage-only requires no Chrome; start separate publish Chrome only for live CDP uploads)`);
   }
 
-  // 5b. Fail-Closed CDP Render vs. Publish Context Isolation Preflight
+  addCheck(
+    'cdp_render',
+    true,
+    renderOnline ? 'ready' : 'cdp_offline',
+    renderOnline
+      ? `Optional CDP Render Bridge online (${maskUrlValue(renderUrl)})`
+      : `Optional CDP Render Bridge offline (${maskUrlValue(renderUrl)})`,
+    renderOnline ? null : './videogen bridge',
+    'Prefer headless --visual gemini / --visual gateway or --visual offline to avoid Chrome CDP.'
+  );
+  addCheck(
+    'cdp_publish',
+    true,
+    publishOnline ? 'ready' : 'cdp_offline',
+    publishOnline
+      ? `Optional CDP Publish Bridge online (${maskUrlValue(publishUrl)})`
+      : `Optional CDP Publish Bridge offline (${maskUrlValue(publishUrl)})`,
+    publishOnline ? null : 'Start separate publish Chrome on CDP_PUBLISH_PORT (default 9224) only for live CDP uploads',
+    'Use --stage-only (default) to export output/ready_to_publish/<channel>/<id>/ without Chrome.'
+  );
+
+  // 5c. Fail-Closed CDP Render vs. Publish Context Isolation Preflight
   const cdpIso = await checkCdpIsolation({
+    silent,
+    ...cdpEnvOpt,
     checkRenderTargets: renderOnline,
     listRenderPages: renderOnline ? async () => renderPages : undefined
   });
   if (!cdpIso.ok) {
     allOk = false;
   }
+  addCheck(
+    'cdp_isolation',
+    cdpIso.ok,
+    cdpIso.ok ? 'ready' : 'error',
+    cdpIso.ok
+      ? `CDP Render/Publish contexts isolated (render=${maskUrlValue(cdpIso.render.url)}, publish=${maskUrlValue(cdpIso.publish.url)})`
+      : `CDP context isolation failed: ${cdpIso.violations.map(v => v.code).join(', ')}`,
+    cdpIso.ok ? null : 'Configure distinct CDP_RENDER_* and CDP_PUBLISH_* ports, profiles, and user-data-dirs in .env',
+    'Use --stage-only to bypass CDP publishing.'
+  );
 
-  // 5c. Flow Anti-Ban Pacing & Circuit Breaker Guardrails
-  checkFlowGuardrails();
+  // 5d. Flow Anti-Ban Pacing & Circuit Breaker Guardrails
+  const flowGuard = checkFlowGuardrails({ silent, env });
 
   // 7. TypeSafe Jev AI Key Check
-  const tsKey = process.env.TYPESAFE_API_KEY;
+  const tsKey = env.TYPESAFE_API_KEY;
   if (tsKey && tsKey.trim().length > 0) {
     const masked = maskSecretValue(tsKey);
-    console.log(`  [✓] TypeSafe AI Key (Jev Decider): Configured (${masked})`);
+    log(`  [✓] TypeSafe AI Key (Jev Decider): Configured (${masked})`);
   } else {
-    console.log(`  [i] TypeSafe AI Key: Not configured (using heuristic DOM fallback)`);
+    log(`  [i] TypeSafe AI Key: Not configured (using heuristic DOM fallback)`);
   }
 
-  // 8. Quota Preflight Audit (quota-axi)
-  try {
-    const { spawnSync } = require('child_process');
-    const res = spawnSync('quota-axi', ['--provider', 'elevenlabs', '--json'], {
-      encoding: 'utf8',
-      timeout: 5000
-    });
-    if (res.stdout) {
-      try {
-        const data = JSON.parse(res.stdout);
-        const p = data.providers?.find(item => item.provider === 'elevenlabs');
-        if (p) {
-          if (p.notSetUp || p.state?.status === 'auth_required') {
-            console.log(`  [i] Quota Preflight (ElevenLabs via quota-axi): CLI API key not configured`);
-            console.log(`      └─ Mode: Use local VieNeu / F5-TTS or optional ElevenLabs CDP session`);
-          } else {
-            const avail = p.quotaSemantics?.effectiveAvailability?.[0];
-            const win = p.windows?.[0];
-            const pct = avail?.effectivePercentRemaining ?? win?.percentRemaining ?? null;
-            const resetsAt = win?.resetsAt || 'N/A';
-            if (pct !== null && pct <= 0) {
-              console.log(`  [!] Quota Preflight (ElevenLabs): Quota exhausted (0%)! Resets at: ${resetsAt}`);
-              console.log(`      └─ Hint: Switch voice.provider to "f5-tts" or "vieneu"`);
-            } else if (pct !== null) {
-              console.log(`  [✓] Quota Preflight (ElevenLabs): ~${pct}% quota remaining (Resets: ${resetsAt})`);
+  // 8. Quota Preflight Audit (quota-axi) — skipped silently if not installed
+  if (!silent) {
+    try {
+      const { spawnSync } = require('child_process');
+      const res = spawnSync('quota-axi', ['--provider', 'elevenlabs', '--json'], {
+        encoding: 'utf8',
+        timeout: 5000
+      });
+      if (res.stdout) {
+        try {
+          const data = JSON.parse(res.stdout);
+          const p = data.providers?.find(item => item.provider === 'elevenlabs');
+          if (p) {
+            if (p.notSetUp || p.state?.status === 'auth_required') {
+              log(`  [i] Quota Preflight (ElevenLabs via quota-axi): CLI API key not configured`);
+              log(`      └─ Mode: Use local VieNeu / F5-TTS or optional ElevenLabs CDP session`);
             } else {
-              console.log(`  [✓] Quota Preflight (ElevenLabs): Status ${p.state?.status || 'Active'}`);
+              const avail = p.quotaSemantics?.effectiveAvailability?.[0];
+              const win = p.windows?.[0];
+              const pct = avail?.effectivePercentRemaining ?? win?.percentRemaining ?? null;
+              const resetsAt = win?.resetsAt || 'N/A';
+              if (pct !== null && pct <= 0) {
+                log(`  [!] Quota Preflight (ElevenLabs): Quota exhausted (0%)! Resets at: ${resetsAt}`);
+                log(`      └─ Hint: Switch voice.provider to "f5-tts" or "vieneu"`);
+              } else if (pct !== null) {
+                log(`  [✓] Quota Preflight (ElevenLabs): ~${pct}% quota remaining (Resets: ${resetsAt})`);
+              } else {
+                log(`  [✓] Quota Preflight (ElevenLabs): Status ${p.state?.status || 'Active'}`);
+              }
             }
+          } else {
+            log(`  [i] Quota Preflight: ElevenLabs not listed in quota-axi`);
           }
-        } else {
-          console.log(`  [i] Quota Preflight: ElevenLabs not listed in quota-axi`);
+        } catch {
+          log(`  [i] Quota Preflight: Could not parse JSON output from quota-axi`);
         }
-      } catch {
-        console.log(`  [i] Quota Preflight: Could not parse JSON output from quota-axi`);
+      } else {
+        log(`  [i] Quota Preflight: quota-axi not installed (preflight skipped)`);
       }
-    } else {
-      console.log(`  [i] Quota Preflight: quota-axi not installed (preflight skipped)`);
+    } catch {
+      log(`  [i] Quota Preflight: quota-axi not installed (preflight skipped)`);
     }
-  } catch {
-    console.log(`  [i] Quota Preflight: quota-axi not installed (preflight skipped)`);
   }
 
   // 9. Optional 3D Base Reference Engine Capabilities (Blender + Forma — never fails allOk)
-  checkOptional3DCapabilities();
-
-  // 9b. Optional Unified Provider Registry Diagnostics (google-flow CDP + gateway env — never fails allOk when gateway is unconfigured)
-  await checkOptionalProviders();
+  const cap3d = checkOptional3DCapabilities({
+    silent,
+    previzModule: options && options.previzModule,
+    formaModule: options && options.formaModule
+  });
+  addCheck(
+    'blender',
+    true,
+    cap3d.blender ? 'ready' : 'missing_dep',
+    cap3d.blender ? `Blender ready (${cap3d.blender.version})` : 'Blender not installed (optional 3D previz)',
+    cap3d.blender ? null : 'Install Blender 4.2+ LTS or set BLENDER_BIN in .env',
+    'Skip 3D previz and render directly with text/image prompts.'
+  );
+  addCheck(
+    'forma',
+    true,
+    (cap3d.forma && !cap3d.forma.isFallback) ? 'ready' : 'missing_dep',
+    cap3d.forma
+      ? (cap3d.forma.isFallback ? `Forma 3D fallback ready (${cap3d.forma.label})` : `Forma 3D ready (${cap3d.forma.version})`)
+      : 'Forma 3D not installed (optional parametric 3D assets)',
+    (cap3d.forma && !cap3d.forma.isFallback) ? null : 'npm install -g forma-3d',
+    'Use built-in Blender primitives or skip 3D assets.'
+  );
 
   // 10. Open-Source IP Security & Gitignore Hygiene
-  const secOk = await runSecurityChecks(config.PROJECT_DIR);
-  if (!secOk) {
+  const secDetail = await runSecurityChecks(projectDir, { silent, returnDetails: true });
+  if (!secDetail.ok) {
     allOk = false;
   }
+  addCheck(
+    'zero_leak',
+    secDetail.ok,
+    secDetail.ok ? 'ready' : 'error',
+    secDetail.ok ? 'Zero-Leak audit and pre-commit hook active and clean' : `Zero-Leak audit failed (${secDetail.issues.length} issue(s))`,
+    secDetail.ok ? null : 'Run npm run prepare and remove any tracked private files/secrets before committing',
+    null
+  );
 
-  console.log(`\n============================================================`);
+  log(`\n============================================================`);
   if (allOk) {
-    console.log(`  ✓ SYSTEM HEALTH & ZERO-LEAK PREFLIGHT PASSED!`);
+    log(`  ✓ SYSTEM HEALTH & ZERO-LEAK PREFLIGHT PASSED!`);
   } else {
-    console.log(`  ✗ RESOLVE THE ERRORS ABOVE BEFORE CONTINUING.`);
+    log(`  ✗ RESOLVE THE ERRORS ABOVE BEFORE CONTINUING.`);
   }
-  console.log(`============================================================\n`);
-  return allOk;
+  log(`============================================================\n`);
+
+  const nextStep = !allOk
+    ? 'Resolve the failing check(s) in checks[] where ok === false, then re-run ./videogen doctor --json'
+    : './videogen providers --json';
+
+  const maskedProviders = {};
+  for (const [pid, h] of Object.entries(providerHealth || {})) {
+    maskedProviders[pid] = {
+      id: pid,
+      configured: Boolean(h.configured),
+      ready: Boolean(h.ready),
+      status: capabilities.normalizeProviderHealthStatus(pid, h, pid === 'google-flow'),
+      detail: redactDoctorText(h.detail || '')
+    };
+  }
+
+  return {
+    ok: allOk,
+    code: allOk ? 'DOCTOR_OK' : 'DOCTOR_FAILED',
+    platform: platformInfo,
+    node: { ok: nodeOk, version: nodeVer, major, required: '>=20.0.0' },
+    ffmpeg: { ok: ffmpegOk, version: ffmpegVer },
+    ffprobe: { ok: ffprobeOk, version: ffprobeVer },
+    hardware,
+    python: pythonInfo,
+    blender: {
+      ok: Boolean(cap3d.blender),
+      version: cap3d.blender ? cap3d.blender.version : null,
+      bin: cap3d.blender ? maskPathValue(cap3d.blender.bin) : null
+    },
+    forma: {
+      ok: Boolean(cap3d.forma && !cap3d.forma.isFallback),
+      version: cap3d.forma ? cap3d.forma.version : null,
+      label: cap3d.forma ? maskPathValue(cap3d.forma.label) : null,
+      fallback: Boolean(cap3d.forma && cap3d.forma.isFallback)
+    },
+    env_file: {
+      exists: envExists,
+      example_exists: envExampleExists
+    },
+    providers: maskedProviders,
+    cdp: {
+      render: {
+        online: renderOnline,
+        url: maskUrlValue(renderUrl),
+        status: renderOnline ? 'ready' : 'cdp_offline',
+        browser: renderBrowser,
+        flow_tab: hasFlowTab,
+        elevenlabs_tab: hasElevenTab
+      },
+      publish: {
+        online: publishOnline,
+        url: maskUrlValue(publishUrl),
+        status: publishOnline ? 'ready' : 'cdp_offline',
+        browser: publishBrowser
+      },
+      isolation: {
+        ok: cdpIso.ok,
+        violations: (cdpIso.violations || []).map(v => ({
+          code: v.code,
+          message: redactDoctorText(v.message)
+        }))
+      },
+      flow_guardrails: {
+        ok: flowGuard.ok,
+        jitter_min_ms: flowGuard.minMs,
+        jitter_max_ms: flowGuard.maxMs,
+        circuit_breaker_threshold: flowGuard.threshold
+      }
+    },
+    zero_leak: {
+      ok: secDetail.ok,
+      hook_active: secDetail.hook_active,
+      leaks_count: secDetail.leaks_count,
+      issues: secDetail.issues
+    },
+    checks,
+    next_step: nextStep,
+    _meta: {
+      headless_ready: geminiReady || gatewayReady,
+      flow_ready: flowReady
+    }
+  };
+}
+
+async function runDoctor(options = {}) {
+  const report = await collectDoctorReport(options);
+  if (options && options.json) {
+    const { _meta, ...publicReport } = report;
+    process.stdout.write(JSON.stringify(publicReport) + '\n');
+  }
+  return report.ok;
 }
 
 function escapeRegex(str) {
@@ -210,26 +496,10 @@ function maskSecretValue(raw) {
   return `${trimmed.slice(0, 4)}...${trimmed.slice(-4)}`;
 }
 
-function isLoopbackHostName(rawHost) {
-  const host = String(rawHost || '').trim().toLowerCase();
-  return host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]';
-}
-
-function maskHostBare(rawHost) {
-  const host = String(rawHost || '').trim();
-  if (!host) return 'Unset';
-  if (isLoopbackHostName(host)) return host;
-  const ipv4Match = host.match(/^(\d{1,3})\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/);
-  if (ipv4Match) {
-    return `${ipv4Match[1]}.${ipv4Match[2]}.*.*`;
-  }
-  return '<redacted-host>';
-}
-
 function maskHostValue(rawHost) {
   const host = String(rawHost || '').trim();
   if (!host) return 'Unset';
-  if (isLoopbackHostName(host)) {
+  if (capabilities.isLoopbackHost(host)) {
     return `${host} (loopback)`;
   }
   const ipv4Match = host.match(/^(\d{1,3})\.(\d{1,3})\.\d{1,3}\.\d{1,3}$/);
@@ -237,34 +507,6 @@ function maskHostValue(rawHost) {
     return `${ipv4Match[1]}.${ipv4Match[2]}.*.* (redacted)`;
   }
   return '<configured>';
-}
-
-function maskUrlValue(rawUrl) {
-  const str = String(rawUrl || '').trim();
-  if (!str) return str;
-  try {
-    const parsed = new URL(str);
-    if (isLoopbackHostName(parsed.hostname)) {
-      return str;
-    }
-    const maskedHost = maskHostBare(parsed.hostname);
-    const portPart = parsed.port ? `:${parsed.port}` : '';
-    const suffix = (parsed.pathname === '/' && !str.endsWith('/') && !parsed.search && !parsed.hash)
-      ? ''
-      : `${parsed.pathname}${parsed.search}${parsed.hash}`;
-    return `${parsed.protocol}//${maskedHost}${portPart}${suffix}`;
-  } catch {
-    return str.replace(/(https?:\/\/)([^/\s:]+)/i, (_, proto, host) => `${proto}${maskHostBare(host)}`);
-  }
-}
-
-function maskPathValue(rawPath) {
-  const str = String(rawPath || '');
-  if (!str) return str;
-  return str.replace(
-    /((?:\/(?:home|Users)\/|\/mnt\/[a-zA-Z]\/Users\/|[a-zA-Z]:(?:\\{1,2}|\/)Users(?:\\{1,2}|\/)))([^\\/\s"'`]+)/gi,
-    '$1<user>'
-  );
 }
 
 function redactDoctorText(rawText) {
@@ -541,9 +783,16 @@ function buildLeakPatterns(projectDir = config.PROJECT_DIR) {
   return patterns;
 }
 
-async function runSecurityChecks(projectDir = config.PROJECT_DIR) {
+async function runSecurityChecks(projectDir = config.PROJECT_DIR, options = {}) {
+  const silent = Boolean(options && options.silent);
+  const returnDetails = Boolean(options && options.returnDetails);
+  const log = silent ? () => {} : (msg) => console.log(msg);
   let secOk = true;
-  console.log(`\n--- OPEN-SOURCE SECURITY & ZERO-LEAK AUDIT ---`);
+  let hookActive = false;
+  const issues = [];
+  let leaksCount = 0;
+
+  log(`\n--- OPEN-SOURCE SECURITY & ZERO-LEAK AUDIT ---`);
   try {
     // 10a. Check and enforce git core.hooksPath (.githooks/pre-commit)
     const hookFile = path.join(projectDir, '.githooks', 'pre-commit');
@@ -583,10 +832,12 @@ async function runSecurityChecks(projectDir = config.PROJECT_DIR) {
     }
 
     const hookExecOk = fs.existsSync(hookFile) && ((fs.statSync(hookFile).mode & 0o111) !== 0);
-    if (hooksPath === '.githooks' && hookExecOk) {
-      console.log(`  [✓] Git Pre-Commit Hook (core.hooksPath): Active (.githooks/pre-commit)`);
+    hookActive = hooksPath === '.githooks' && hookExecOk;
+    if (hookActive) {
+      log(`  [✓] Git Pre-Commit Hook (core.hooksPath): Active (.githooks/pre-commit)`);
     } else {
-      console.log(`  [✗] SECURITY ERROR: Git Pre-Commit Hook is not active (core.hooksPath=${hooksPath || 'unset'})`);
+      log(`  [✗] SECURITY ERROR: Git Pre-Commit Hook is not active (core.hooksPath=${hooksPath || 'unset'})`);
+      issues.push(`Git Pre-Commit Hook is not active (core.hooksPath=${hooksPath || 'unset'})`);
       secOk = false;
     }
 
@@ -601,17 +852,19 @@ async function runSecurityChecks(projectDir = config.PROJECT_DIR) {
 
     const envTracked = trackedFiles.filter(isBlockedEnvFile);
     if (envTracked.length === 0) {
-      console.log(`  [✓] Environment Secrets (.env*): Protected (not tracked in Git)`);
+      log(`  [✓] Environment Secrets (.env*): Protected (not tracked in Git)`);
     } else {
-      console.log(`  [✗] SECURITY ERROR: Secret env files are tracked by Git: ${envTracked.join(', ')}`);
+      log(`  [✗] SECURITY ERROR: Secret env files are tracked by Git: ${envTracked.join(', ')}`);
+      issues.push(`Secret env files tracked by Git: ${envTracked.join(', ')}`);
       secOk = false;
     }
 
     const sbTracked = trackedFiles.filter(f => isBlockedPrivateDirPath(f) && f.replace(/\\/g, '/').startsWith('storyboards/'));
     if (sbTracked.length === 0) {
-      console.log(`  [✓] Private Storyboards (storyboards/*): Isolated (not tracked in Git)`);
+      log(`  [✓] Private Storyboards (storyboards/*): Isolated (not tracked in Git)`);
     } else {
-      console.log(`  [✗] SECURITY ERROR: Private storyboard files are tracked by Git: ${sbTracked.join(', ')}`);
+      log(`  [✗] SECURITY ERROR: Private storyboard files are tracked by Git: ${sbTracked.join(', ')}`);
+      issues.push(`Private storyboard files tracked by Git: ${sbTracked.join(', ')}`);
       secOk = false;
     }
 
@@ -620,9 +873,10 @@ async function runSecurityChecks(projectDir = config.PROJECT_DIR) {
       isBlockedPrivateCreatorFile(f)
     );
     if (privateAssetsTracked.length === 0) {
-      console.log(`  [✓] Private Workspaces & Creator Files (assets/*, audio/*, output/*, renders/*, scripts/*, backup/*, voice_profiles*.json, local_*.{js,py}): Clean`);
+      log(`  [✓] Private Workspaces & Creator Files (assets/*, audio/*, output/*, renders/*, scripts/*, backup/*, voice_profiles*.json, local_*.{js,py}): Clean`);
     } else {
-      console.log(`  [✗] SECURITY ERROR: Private workspace/creator files are tracked by Git: ${privateAssetsTracked.slice(0, 5).join(', ')}${privateAssetsTracked.length > 5 ? '...' : ''}`);
+      log(`  [✗] SECURITY ERROR: Private workspace/creator files are tracked by Git: ${privateAssetsTracked.slice(0, 5).join(', ')}${privateAssetsTracked.length > 5 ? '...' : ''}`);
+      issues.push(`Private workspace/creator files tracked by Git: ${privateAssetsTracked.slice(0, 5).join(', ')}`);
       secOk = false;
     }
 
@@ -644,18 +898,30 @@ async function runSecurityChecks(projectDir = config.PROJECT_DIR) {
       }
     }
 
+    leaksCount = foundLeaks.length;
     if (foundLeaks.length === 0) {
-      console.log(`  [✓] Zero-Leak Audit: Clean (no channel IDs, API keys, or private paths found)`);
+      log(`  [✓] Zero-Leak Audit: Clean (no channel IDs, API keys, or private paths found)`);
     } else {
-      console.log(`  [✗] SECURITY ERROR: Sensitive data detected in tracked files:`);
+      log(`  [✗] SECURITY ERROR: Sensitive data detected in tracked files:`);
       for (const l of foundLeaks) {
-        console.log(`      └─ File: ${l.file} (Type: ${l.type})`);
+        log(`      └─ File: ${l.file} (Type: ${l.type})`);
+        issues.push(`${l.file} (${l.type})`);
       }
       secOk = false;
     }
   } catch (err) {
-    console.log(`  [✗] Could not verify Git security status: ${err.message}`);
+    log(`  [✗] Could not verify Git security status: ${err.message}`);
+    issues.push(`Git security check error: ${redactDoctorText(err.message)}`);
     secOk = false;
+  }
+
+  if (returnDetails) {
+    return {
+      ok: secOk,
+      hook_active: hookActive,
+      leaks_count: leaksCount,
+      issues
+    };
   }
   return secOk;
 }
@@ -683,9 +949,9 @@ function checkOptional3DCapabilities(options = {}) {
   } catch {}
 
   if (formaRunner && !formaRunner.isFallback) {
-    log(`  [✓] Forma 3D Engine: ${formaRunner.version} (${formaRunner.label})`);
+    log(`  [✓] Forma 3D Engine: ${formaRunner.version} (${maskPathValue(formaRunner.label)})`);
   } else if (formaRunner && formaRunner.isFallback) {
-    log(`  [i] Forma 3D Engine: Not installed globally — fallback ready (${formaRunner.label})`);
+    log(`  [i] Forma 3D Engine: Not installed globally — fallback ready (${maskPathValue(formaRunner.label)})`);
   } else {
     log(`  [i] Forma 3D Engine: Not installed (optional — run npm install -g forma-3d for ./videogen asset3d)`);
   }
@@ -700,21 +966,6 @@ async function checkOptionalProviders(options = {}) {
   try {
     const providers = options.providersModule || require('./providers');
     health = await providers.healthCheck({ env: options.env || process.env });
-    const flowH = health['google-flow'];
-    if (flowH) {
-      const icon = flowH.ready ? '✓' : '!';
-      log(`  [${icon}] Provider google-flow (CDP): ${redactDoctorText(flowH.detail)}`);
-    }
-    const gwH = health.gateway;
-    if (gwH) {
-      if (gwH.configured && gwH.ready) {
-        log(`  [✓] Provider gateway (HTTP): ${redactDoctorText(gwH.detail)}`);
-      } else if (gwH.configured && !gwH.ready) {
-        log(`  [!] Provider gateway (HTTP): Invalid configuration (${redactDoctorText(gwH.detail)})`);
-      } else {
-        log(`  [i] Provider gateway (HTTP): Not configured (optional — set VIDEOGEN_GATEWAY_URL in .env for LiteLLM / Vercel AI Gateway / OpenRouter)`);
-      }
-    }
     const geminiH = health.gemini;
     if (geminiH) {
       if (geminiH.configured && geminiH.ready) {
@@ -724,6 +975,21 @@ async function checkOptionalProviders(options = {}) {
       } else {
         log(`  [i] Provider gemini (Headless API): Not configured (optional — set GEMINI_API_KEY in .env for Gemini Omni 1.2 Flash / Nano Banana 3 / Helium)`);
       }
+    }
+    const gwH = health.gateway;
+    if (gwH) {
+      if (gwH.configured && gwH.ready) {
+        log(`  [✓] Provider gateway (Headless HTTP): ${redactDoctorText(gwH.detail)}`);
+      } else if (gwH.configured && !gwH.ready) {
+        log(`  [!] Provider gateway (Headless HTTP): Invalid configuration (${redactDoctorText(gwH.detail)})`);
+      } else {
+        log(`  [i] Provider gateway (Headless HTTP): Not configured (optional — set VIDEOGEN_GATEWAY_URL in .env for LiteLLM / Vercel AI Gateway / OpenRouter)`);
+      }
+    }
+    const flowH = health['google-flow'];
+    if (flowH) {
+      const icon = flowH.ready ? '✓' : 'i';
+      log(`  [${icon}] Provider google-flow (Optional CDP): ${redactDoctorText(flowH.detail)}`);
     }
   } catch (err) {
     log(`  [i] Providers check skipped: ${err.message}`);
@@ -800,6 +1066,7 @@ function checkFlowGuardrails(options = {}) {
 
 module.exports = {
   runDoctor,
+  collectDoctorReport,
   runSecurityChecks,
   checkCdpIsolation,
   checkFlowGuardrails,

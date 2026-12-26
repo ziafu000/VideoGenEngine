@@ -366,9 +366,13 @@
       "type": "object",
       "additionalProperties": true,
       "properties": {
+        "mode": {
+          "type": "string",
+          "enum": ["stage_only", "cdp_upload"]
+        },
         "targets": {
           "type": "array",
-          "items": { "type": "string" }
+          "items": { "type": "string", "minLength": 1 }
         },
         "schedule": { "type": "string" }
       }
@@ -446,7 +450,7 @@
     },
     "ttsProvider": {
       "type": "string",
-      "enum": ["vieneu", "f5-tts", "f5", "f5tts", "kokoro", "elevenlabs"]
+      "enum": ["vieneu", "f5-tts", "f5", "f5tts", "kokoro", "chatterbox", "omnivoice", "qwen3-tts", "elevenlabs"]
     },
     "volumeGain": {
       "type": "number",

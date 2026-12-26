@@ -6,7 +6,7 @@ description: |
 
 # Google Omni 1.2 Video Prompt Engineer & Image Generation Standards
 
-Tạo ra **MỘT prompt duy nhất, hoàn chỉnh và sẵn sàng để gửi trực tiếp cho Google Omni 1.2 Flash qua Google Flow** (hoặc các mô hình tương thích như Omni 1.1 Flash / Veo 3.1 / HTTP gateway).
+Tạo ra **MỘT prompt duy nhất, hoàn chỉnh và sẵn sàng để gửi trực tiếp cho Google Omni 1.2 Flash qua official headless Gemini API (`gemini/gemini-omni-1.2-flash`), HTTP gateway (`gateway`), hoặc optional Google Flow CDP (`google-flow`)** (tương thích ngược với Omni 1.1 Flash / Veo 3.1). Kiểm tra guardrail trước khi render bằng `./videogen validate <storyboard.json> --json`.
 
 ---
 

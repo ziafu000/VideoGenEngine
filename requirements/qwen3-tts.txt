@@ -1,0 +1,13 @@
+# VideoGenEngine — Opt-In Local TTS: Qwen3-TTS (Multilingual Voice Design & Cloning)
+# License: Apache-2.0
+# Hardware: CUDA GPU >= 8 GB VRAM recommended
+#
+# Install into an isolated virtualenv:
+#   python -m venv .venv-qwen3-tts && .venv-qwen3-tts/bin/pip install -r requirements/qwen3-tts.txt
+# Then set QWEN3_TTS_PYTHON (or VIDEOGEN_TTS_PYTHON) in .env.
+
+qwen-tts>=0.1.0
+torch>=2.0.0
+torchaudio>=2.0.0
+soundfile>=0.12.1
+numpy>=1.24.0
