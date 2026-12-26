@@ -83,9 +83,9 @@ function runCli(args, envOverrides = {}) {
     ]) {
       assert.strictEqual(ttsProviders.getTtsProvider(removedAlias), null, `Unrequested alias "${removedAlias}" must not be registered`);
     }
-    assert.strictEqual(ttsProviders.getTtsProvider('omnivoice').implemented, false);
-    assert.strictEqual(ttsProviders.getTtsProvider('qwen3-tts').implemented, false);
-    assert.strictEqual(ttsProviders.getTtsProvider('kokoro').implemented, false);
+    assert.strictEqual(ttsProviders.getTtsProvider('omnivoice').implemented, true);
+    assert.strictEqual(ttsProviders.getTtsProvider('qwen3-tts').implemented, true);
+    assert.strictEqual(ttsProviders.getTtsProvider('kokoro').implemented, true);
 
     assert.throws(
       () => ttsProviders.registerTtsProvider({ id: 'auto', name: 'Bad' }),
@@ -380,8 +380,8 @@ function runCli(args, envOverrides = {}) {
     );
     assert.strictEqual(
       tts.resolveTtsProvider({ voice: { provider: 'kokoro' } }, {}),
-      'f5-tts',
-      'Legacy kokoro alias must remain mapped to f5-tts until PR-3'
+      'kokoro',
+      'Native Kokoro-82M provider replaces legacy kokoro -> f5-tts redirect'
     );
     assert.strictEqual(tts.ttsProviderRequiresBridge({ voice: { provider: 'chatterbox' } }, {}), false);
     assert.strictEqual(tts.ttsProviderRequiresBridge({ voice: { provider: 'elevenlabs' } }, {}), true);

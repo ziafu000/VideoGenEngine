@@ -118,7 +118,7 @@ async function collectDoctorReport(options = {}) {
     'ready',
     `Hardware tier: ${hwDesc}`,
     null,
-    hardware.gpu.available ? null : 'CPU-only detected: prefer headless API (gemini/gateway) and --tts none (silent-cinema, zero Python deps) or local CPU vieneu.'
+    hardware.gpu.available ? null : 'CPU-only detected: prefer headless API (gemini/gateway) and --tts kokoro (0-VRAM CPU), --tts vieneu (ONNX CPU), or --tts none (silent-cinema).'
   );
   addCheck(
     'python',

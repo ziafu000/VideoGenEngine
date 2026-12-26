@@ -39,6 +39,39 @@
     "sample_rate": 24000,
     "description": "Chatterbox-Turbo English GPU TTS template (optional 5s WAV ref_audio; supports [laugh], [chuckle], [cough])"
   },
+  "omnivoice_multilingual_example": {
+    "provider": "omnivoice",
+    "model": "k2-fsa/OmniVoice",
+    "device": "auto",
+    "mode": "voice_design",
+    "voice_design": "YOUR_VOICE_DESIGN_DESCRIPTION",
+    "ref_audio": null,
+    "language": "auto",
+    "speed": 1.0,
+    "sample_rate": 24000,
+    "description": "OmniVoice 600+ language zero-shot clone & Voice Design template (optional custom checkpoint via model or OMNIVOICE_MODEL)"
+  },
+  "qwen3_tts_example": {
+    "provider": "qwen3-tts",
+    "model": "Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice",
+    "device": "auto",
+    "speaker": "Vivian",
+    "instruct": "YOUR_STYLE_OR_VOICE_DESIGN_INSTRUCTION",
+    "ref_audio": null,
+    "language": "auto",
+    "sample_rate": 24000,
+    "description": "Qwen3-TTS CustomVoice / VoiceDesign / Base clone template (0.6B local ~2.5-3.5 GB VRAM or 1.7B cloud GPU)"
+  },
+  "kokoro_cpu_example": {
+    "provider": "kokoro",
+    "model": "hexgrad/Kokoro-82M",
+    "device": "cpu",
+    "voice": "af_heart",
+    "lang_code": "a",
+    "speed": 1.0,
+    "sample_rate": 24000,
+    "description": "Kokoro-82M lightweight 0-VRAM CPU English/multilingual fallback template"
+  },
   "f5_en_clone_example": {
     "provider": "f5-tts",
     "mode": "clone",

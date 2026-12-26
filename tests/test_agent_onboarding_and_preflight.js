@@ -366,17 +366,17 @@ function runCli(args, envOverrides = {}) {
       }
     }
 
-    // Chatterbox is now implemented; planned PR-3 TTS engines must never emit pip install fix_command
-    const chatterboxEntry = provJson.domains.tts.find(t => t.id === 'chatterbox');
-    assert.strictEqual(chatterboxEntry.implemented, true, 'chatterbox must be marked implemented in PR-2');
-    for (const plannedId of ['omnivoice', 'qwen3-tts', 'kokoro']) {
-      const entry = provJson.domains.tts.find(t => t.id === plannedId);
-      assert.strictEqual(entry.implemented, false);
-      assert.strictEqual(entry.status, 'planned');
-      assert.ok(!String(entry.fix_command || '').includes('pip install'), `Planned TTS "${plannedId}" must not emit pip install fix_command`);
+    // All 7 built-in TTS engines (vieneu, chatterbox, omnivoice, qwen3-tts, kokoro, f5-tts, elevenlabs) are implemented
+    for (const liveId of ['vieneu', 'chatterbox', 'omnivoice', 'qwen3-tts', 'kokoro', 'f5-tts', 'elevenlabs']) {
+      const entry = provJson.domains.tts.find(t => t.id === liveId);
+      assert.ok(entry, `providers --json must include "${liveId}"`);
+      assert.strictEqual(entry.implemented, true, `TTS "${liveId}" must be marked implemented`);
     }
+    const kokoroEntry = provJson.domains.tts.find(t => t.id === 'kokoro');
+    assert.strictEqual(kokoroEntry.mode, 'local-cpu');
+    assert.strictEqual(kokoroEntry.recommended, 'en_cpu_fallback');
     const f5Entry = provJson.domains.tts.find(t => t.id === 'f5-tts');
-    assert.ok(!String(f5Entry.fallback_suggestion || '').includes('kokoro.txt'), 'f5-tts fallback must not recommend planned requirements/kokoro.txt');
+    assert.ok(String(f5Entry.fallback_suggestion || '').includes('--tts kokoro'), 'f5-tts fallback should suggest --tts kokoro CPU option');
 
     // Invalid gateway config preserves invalid_config; gateway-only ready emits --visual gateway in next_step
     const provInvalidGw = await capabilities.buildProvidersReport({
@@ -620,8 +620,8 @@ function runCli(args, envOverrides = {}) {
     });
     assert.ok(!mappedLint.warnings.some(w => w.code === 'UNCONFIGURED_CHANNEL_ALIAS'), 'Channel alias warning should clear when mapped in YOUTUBE_CHANNELS_JSON');
 
-    // Implemented chatterbox & auto TTS providers pass schema v2 with 0 PLANNED_TTS_PROVIDER warnings
-    for (const liveTts of ['chatterbox', 'auto']) {
+    // All implemented TTS providers (including omnivoice, qwen3-tts, kokoro, chatterbox, auto) pass schema v2 with 0 PLANNED_TTS_PROVIDER warnings
+    for (const liveTts of ['chatterbox', 'omnivoice', 'qwen3-tts', 'kokoro', 'auto']) {
       const liveSb = {
         version: '2.0',
         project_name: 'tts_live_check',
@@ -633,24 +633,33 @@ function runCli(args, envOverrides = {}) {
       const liveLint = validator.lintStoryboard(liveSb, { projectDir: PROJECT_DIR, checkAssets: false });
       assert.ok(!liveLint.warnings.some(w => w.code === 'PLANNED_TTS_PROVIDER'), `Live TTS provider "${liveTts}" must not emit PLANNED_TTS_PROVIDER warning`);
     }
+    assert.strictEqual(tts.resolveTtsProvider({ voice: { provider: 'kokoro' } }, {}), 'kokoro');
 
-    // Upcoming PR-3 TTS providers accepted by schema_v2 & emit PLANNED_TTS_PROVIDER warning in lintStoryboard
-    for (const pName of ['omnivoice', 'qwen3-tts', 'kokoro']) {
+    // Custom unimplemented planned TTS provider still emits PLANNED_TTS_PROVIDER warning in lintStoryboard
+    const plannedDemoId = `planned-demo-${process.pid}`;
+    tts.registerTtsProvider({
+      id: plannedDemoId,
+      name: 'Planned Demo TTS',
+      implemented: false,
+      requirements_file: 'requirements/planned-demo.txt'
+    });
+    try {
       const plannedSb = {
         version: '2.0',
         project_name: 'tts_check',
-        voice: { provider: pName },
+        voice: { provider: plannedDemoId },
         shots: [{ id: 'shot_01', duration_sec: 5, prompt: 'Test. CLEAN FOOTAGE ONLY. AUDIO: SFX ONLY.' }]
       };
       const ttsCheck = validator.validateStoryboard(plannedSb);
-      assert.strictEqual(ttsCheck.valid, true, `TTS provider "${pName}" must pass schema v2 validation: ${ttsCheck.errors.join('; ')}`);
+      assert.strictEqual(ttsCheck.valid, true);
       const ttsLint = validator.lintStoryboard(plannedSb, { projectDir: PROJECT_DIR, checkAssets: false });
       assert.ok(
         ttsLint.warnings.some(w => w.code === 'PLANNED_TTS_PROVIDER' && w.path === '/voice/provider'),
-        `Planned TTS provider "${pName}" must emit PLANNED_TTS_PROVIDER warning`
+        'Unimplemented custom TTS provider must emit PLANNED_TTS_PROVIDER warning'
       );
+    } finally {
+      tts.unregisterTtsProvider(plannedDemoId);
     }
-    assert.strictEqual(tts.resolveTtsProvider({ voice: { provider: 'kokoro' } }, {}), 'f5-tts');
 
     // Schema v2 & validator enforce distribution.mode, distribution.targets, and visuals.provider
     const schemaV2 = JSON.parse(fs.readFileSync(path.join(PROJECT_DIR, 'examples', 'storyboards', 'schema_v2.json'), 'utf8'));
@@ -827,20 +836,46 @@ function runCli(args, envOverrides = {}) {
     assert.strictEqual(invalidGwPlan.readiness, 'needs_setup');
     assert.ok(invalidGwPlan.requirements.some(r => r.id === 'visual:gateway' && r.status === 'invalid_config' && r.ok === false));
 
-    // Planned PR-3 TTS providers (omnivoice, kokoro) never emit broken pip install && run next_step
-    for (const plannedTts of ['omnivoice', 'kokoro']) {
+    // Newly promoted TTS providers (omnivoice, qwen3-tts, kokoro) emit actionable pip install fix_command when missing_dep
+    for (const liveLocalTts of ['omnivoice', 'qwen3-tts', 'kokoro']) {
+      const localTtsPlan = await planMod.planStoryboard({
+        version: '2.0',
+        project_name: `live_${liveLocalTts.replace(/[^a-z0-9]/g, '_')}`,
+        visuals: { provider: 'gemini', model: 'gemini-omni-1.2-flash' },
+        voice: { provider: liveLocalTts },
+        shots: [{ id: 'shot_01', duration_sec: 5, prompt: 'Test. CLEAN FOOTAGE ONLY. AUDIO: SFX ONLY.', voice: { text: 'Hello world.' } }]
+      }, { projectDir: PROJECT_DIR, env: { GEMINI_API_KEY: 'sample_key_placeholder' }, checkPythonPkg: () => false });
+      assert.strictEqual(localTtsPlan.readiness, 'needs_setup');
+      const ttsReq = localTtsPlan.requirements.find(r => r.id === `tts:${liveLocalTts}`);
+      assert.strictEqual(ttsReq && ttsReq.status, 'missing_dep');
+      assert.strictEqual(ttsReq && ttsReq.install_cmd, `pip install -r requirements/${liveLocalTts}.txt`);
+      assert.ok(String(localTtsPlan.fix_command || '').includes(`pip install -r requirements/${liveLocalTts}.txt`));
+    }
+
+    // Any future unimplemented planned TTS provider still never emits broken pip install && run next_step
+    const plannedPlanId = `planned-plan-${process.pid}`;
+    tts.registerTtsProvider({
+      id: plannedPlanId,
+      name: 'Planned Plan Demo',
+      implemented: false,
+      requirements_file: 'requirements/planned-demo.txt',
+      fix_command: 'Switch voice.provider to "kokoro" or set "tts": false'
+    });
+    try {
       const plannedTtsPlan = await planMod.planStoryboard({
         version: '2.0',
-        project_name: `planned_${plannedTts}`,
+        project_name: 'planned_demo',
         visuals: { provider: 'gemini', model: 'gemini-omni-1.2-flash' },
-        voice: { provider: plannedTts },
+        voice: { provider: plannedPlanId },
         shots: [{ id: 'shot_01', duration_sec: 5, prompt: 'Test. CLEAN FOOTAGE ONLY. AUDIO: SFX ONLY.', voice: { text: 'Hello world.' } }]
       }, { projectDir: PROJECT_DIR, env: { GEMINI_API_KEY: 'sample_key_placeholder' } });
       assert.strictEqual(plannedTtsPlan.readiness, 'needs_setup');
-      const ttsReq = plannedTtsPlan.requirements.find(r => r.id === `tts:${plannedTts}`);
+      const ttsReq = plannedTtsPlan.requirements.find(r => r.id === `tts:${plannedPlanId}`);
       assert.strictEqual(ttsReq && ttsReq.status, 'planned');
-      assert.ok(!String(plannedTtsPlan.fix_command || '').includes('pip install'), `Planned TTS "${plannedTts}" must not emit pip install fix_command`);
-      assert.ok(!String(plannedTtsPlan.next_step || '').includes('pip install'), `Planned TTS "${plannedTts}" must not emit pip install next_step`);
+      assert.ok(!String(plannedTtsPlan.fix_command || '').includes('pip install'), 'Planned TTS must not emit pip install fix_command');
+      assert.ok(!String(plannedTtsPlan.next_step || '').includes('pip install'), 'Planned TTS must not emit pip install next_step');
+    } finally {
+      tts.unregisterTtsProvider(plannedPlanId);
     }
 
     // Publish mode precedence: --stage-only > --platform > storyboard.distribution.mode > stage_only
@@ -933,24 +968,35 @@ function runCli(args, envOverrides = {}) {
       './videogen run storyboards/cdp_targets_test.json --provider gemini --model gemini-omni-1.2-flash --stage-only'
     );
 
-    const cliOverrideRePlan = await planMod.planStoryboard({
-      ...cdpBaseSb,
-      voice: { provider: 'omnivoice' },
-      tts: true,
-      mode: undefined,
-      shots: [{ id: 'shot_01', duration_sec: 5, prompt: 'Test. CLEAN FOOTAGE ONLY. AUDIO: SFX ONLY.', voice: { text: 'Hello.' } }]
-    }, {
-      storyboardPath: path.join(PROJECT_DIR, 'storyboards', 'cdp_targets_test.json'),
-      projectDir: PROJECT_DIR,
-      provider: 'gemini',
-      imageModel: 'gemini-nano-banana-3',
-      stageOnly: true,
-      env: { GEMINI_API_KEY: 'sample_key_placeholder' }
+    const plannedRePlanId = `planned-replan-${process.pid}`;
+    tts.registerTtsProvider({
+      id: plannedRePlanId,
+      name: 'Planned Replan Demo',
+      implemented: false,
+      fix_command: 'Switch voice.provider to "kokoro"'
     });
-    assert.ok(
-      cliOverrideRePlan.next_step.includes('./videogen plan storyboards/cdp_targets_test.json --provider gemini --image-model gemini-nano-banana-3 --stage-only --json'),
-      `rePlanCmd must forward CLI visual overrides, got: ${cliOverrideRePlan.next_step}`
-    );
+    try {
+      const cliOverrideRePlan = await planMod.planStoryboard({
+        ...cdpBaseSb,
+        voice: { provider: plannedRePlanId },
+        tts: true,
+        mode: undefined,
+        shots: [{ id: 'shot_01', duration_sec: 5, prompt: 'Test. CLEAN FOOTAGE ONLY. AUDIO: SFX ONLY.', voice: { text: 'Hello.' } }]
+      }, {
+        storyboardPath: path.join(PROJECT_DIR, 'storyboards', 'cdp_targets_test.json'),
+        projectDir: PROJECT_DIR,
+        provider: 'gemini',
+        imageModel: 'gemini-nano-banana-3',
+        stageOnly: true,
+        env: { GEMINI_API_KEY: 'sample_key_placeholder' }
+      });
+      assert.ok(
+        cliOverrideRePlan.next_step.includes('./videogen plan storyboards/cdp_targets_test.json --provider gemini --image-model gemini-nano-banana-3 --stage-only --json'),
+        `rePlanCmd must forward CLI visual overrides, got: ${cliOverrideRePlan.next_step}`
+      );
+    } finally {
+      tts.unregisterTtsProvider(plannedRePlanId);
+    }
 
     const offlineAssembleCmd = await planMod.planStoryboard({
       ...cdpBaseSb,

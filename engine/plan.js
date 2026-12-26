@@ -455,7 +455,7 @@ async function planStoryboard(input, options = {}) {
       ok: false,
       status: 'invalid_config',
       detail: `TTS provider "${rawTts}" is not registered (known: ${knownTts}, auto).`,
-      fix_command: 'Set voice.provider or TTS_PROVIDER in .env to "chatterbox", "vieneu", "f5-tts", "auto", "elevenlabs", or "none"',
+      fix_command: 'Set voice.provider or TTS_PROVIDER in .env to "chatterbox", "vieneu", "omnivoice", "qwen3-tts", "kokoro", "f5-tts", "auto", "elevenlabs", or "none"',
       fallback_suggestion: 'Set "tts": false (silent-cinema) or switch voice.provider to an implemented engine.'
     });
   } else if (!isSilent && totalWords > 0 && ttsSpec) {
@@ -507,7 +507,7 @@ async function planStoryboard(input, options = {}) {
         status: 'optional_cdp',
         detail: `Uses optional Chrome CDP render bridge (${ttsSpec.setup_hint || ttsSpec.name})`,
         fix_command: null,
-        fallback_suggestion: 'Use local TTS ("chatterbox", "vieneu", or "f5-tts") or "tts": false to avoid Chrome CDP.'
+        fallback_suggestion: 'Use local TTS ("chatterbox", "vieneu", "omnivoice", "qwen3-tts", "kokoro", or "f5-tts") or "tts": false to avoid Chrome CDP.'
       });
     }
   }

@@ -329,6 +329,41 @@ function buildStarterStoryboard(options = {}) {
         temperature: 0.8
       };
     }
+    if (tts === 'omnivoice') {
+      voiceObj.model = typeof presetVoice.model === 'string' && presetVoice.model.trim()
+        ? presetVoice.model.trim()
+        : 'k2-fsa/OmniVoice';
+      voiceObj.voice_design = typeof presetVoice.voice_design === 'string' && presetVoice.voice_design.trim()
+        ? presetVoice.voice_design.trim()
+        : 'warm, clear, neutral narrator, moderate pitch';
+      voiceObj.settings = {
+        device: 'auto',
+        speed: 1.0
+      };
+    }
+    if (tts === 'qwen3-tts') {
+      voiceObj.model = typeof presetVoice.model === 'string' && presetVoice.model.trim()
+        ? presetVoice.model.trim()
+        : 'Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice';
+      voiceObj.speaker = typeof presetVoice.speaker === 'string' && presetVoice.speaker.trim()
+        ? presetVoice.speaker.trim()
+        : 'Vivian';
+      voiceObj.instruct = typeof presetVoice.instruct === 'string' && presetVoice.instruct.trim()
+        ? presetVoice.instruct.trim()
+        : 'Clear, natural documentary narration with balanced pacing.';
+      voiceObj.settings = {
+        device: 'auto'
+      };
+    }
+    if (tts === 'kokoro') {
+      voiceObj.voice = typeof presetVoice.voice === 'string' && presetVoice.voice.trim()
+        ? presetVoice.voice.trim()
+        : 'af_heart';
+      voiceObj.settings = {
+        device: 'cpu',
+        speed: 1.0
+      };
+    }
     if (tts === 'elevenlabs') {
       storyboard.voice_profiles = isPlainObject(preset.voice_profiles)
         ? preset.voice_profiles

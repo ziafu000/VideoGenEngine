@@ -5,10 +5,11 @@
  *
  * Mirrors engine/providers/index.js with zero npm runtime dependencies:
  *   - registerTtsProvider() / unregisterTtsProvider() / getTtsProvider() / listTtsProviders()
- *   - Single source of truth for TTS metadata consumed by capabilities.js, plan.js,
- *     storyboard_validator.js, and engine/tts.js
- *   - Deterministic `provider: "auto"` routing based on voice.language + local environment
- *     while preserving legacy unset default ("vieneu") and legacy "kokoro" -> "f5-tts" alias
+ *   - Single source of truth for all 7 first-class TTS adapters (vieneu, chatterbox,
+ *     omnivoice, qwen3-tts, kokoro, f5-tts, elevenlabs) plus built-in "none" silent-cinema
+ *   - Deterministic `provider: "auto"` routing based on voice.language + local hardware/env
+ *     (including Kokoro-82M 0-VRAM CPU English fallback and OmniVoice multilingual routing)
+ *     while preserving legacy unset default ("vieneu")
  *   - Structured JSON-serializable missing-dependency error helpers (TTS_MISSING_DEP)
  */
 
@@ -16,6 +17,9 @@ const config = require('../config');
 const helpers = require('./helpers');
 const vieneuProvider = require('./vieneu');
 const chatterboxProvider = require('./chatterbox');
+const omnivoiceProvider = require('./omnivoice');
+const qwen3TtsProvider = require('./qwen3_tts');
+const kokoroProvider = require('./kokoro');
 const f5Provider = require('./f5');
 const elevenlabsProvider = require('./elevenlabs');
 const { PLANNED_TTS_PROVIDERS, NONE_TTS_PROVIDER } = require('./planned');
@@ -67,6 +71,7 @@ function normalizeProviderRecord(provider) {
     capabilities: {
       tts: caps.tts !== undefined ? Boolean(caps.tts) : (id !== 'none'),
       voice_cloning: Boolean(caps.voice_cloning),
+      voice_design: Boolean(caps.voice_design),
       paralinguistic_tags: Boolean(caps.paralinguistic_tags),
       batch: Boolean(caps.batch),
       onnx_cpu: Boolean(caps.onnx_cpu)
@@ -76,7 +81,6 @@ function normalizeProviderRecord(provider) {
 
 function registerTtsProvider(provider) {
   const normalized = normalizeProviderRecord(provider);
-  // Remove stale aliases if re-registering an existing id
   const existing = registry.get(normalized.id);
   if (existing && Array.isArray(existing.aliases)) {
     for (const oldAlias of existing.aliases) {
@@ -170,9 +174,12 @@ function getTtsCatalog() {
   return listTtsProviders({ includePlanned: true, includeNone: true });
 }
 
-// Register built-in providers in canonical display order
+// Register all 7 built-in first-class TTS providers + silent-cinema ("none") in canonical display order
 registerTtsProvider(vieneuProvider);
 registerTtsProvider(chatterboxProvider);
+registerTtsProvider(omnivoiceProvider);
+registerTtsProvider(qwen3TtsProvider);
+registerTtsProvider(kokoroProvider);
 registerTtsProvider(f5Provider);
 for (const planned of PLANNED_TTS_PROVIDERS) {
   registerTtsProvider(planned);
@@ -246,10 +253,10 @@ function detectGpuAvailableForAuto(options = {}) {
  *
  * Rules:
  * - Unset `voice.provider` / `tts_provider` / `env.TTS_PROVIDER`: preserves legacy default `'vieneu'`.
- * - Explicit `'auto'`: selects best available/recommended provider from `voice.language` + hardware + local env.
- * - Legacy `'kokoro'`: preserves existing runtime alias to `'f5-tts'` until PR-3 adds native Kokoro-82M.
- * - Registered custom or built-in providers: returns canonical registered ID.
- * - Unimplemented planned providers (`omnivoice`, `qwen3-tts`): throws an actionable error.
+ * - Explicit `'auto'`: selects best available/recommended provider from `voice.language` + hardware + local env
+ *   (EN GPU -> chatterbox, EN CPU -> kokoro, VI -> vieneu, multi -> omnivoice).
+ * - Registered custom or built-in providers (`vieneu`, `chatterbox`, `omnivoice`, `qwen3-tts`, `kokoro`,
+ *   `f5-tts` + aliases `f5`/`f5tts`, `elevenlabs`, `none`): returns canonical registered ID.
  */
 function resolveTtsProviderDetail(storyboardData = {}, env = process.env, options = {}) {
   const raw = (storyboardData && storyboardData.voice && storyboardData.voice.provider)
@@ -267,18 +274,6 @@ function resolveTtsProviderDetail(storyboardData = {}, env = process.env, option
       auto: false,
       language: normalizeLanguageCode(storyboardData),
       reason: 'default_legacy_vieneu',
-      ready: null
-    };
-  }
-
-  // Legacy alias preserved until PR-3 replaces it with native Kokoro-82M
-  if (normalized === 'kokoro') {
-    return {
-      provider: 'f5-tts',
-      requested: 'kokoro',
-      auto: false,
-      language: normalizeLanguageCode(storyboardData),
-      reason: 'legacy_kokoro_alias',
       ready: null
     };
   }
@@ -308,6 +303,7 @@ function resolveTtsProviderDetail(storyboardData = {}, env = process.env, option
 
     if (lang === 'vi') {
       if (isReady('vieneu')) return pick('vieneu', 'auto:vi:vieneu_ready', true);
+      if (isReady('omnivoice')) return pick('omnivoice', 'auto:vi:omnivoice_ready', true);
       if (isReady('elevenlabs')) return pick('elevenlabs', 'auto:vi:elevenlabs_cdp_ready', true);
       return pick('vieneu', 'auto:vi:vieneu_recommended', false);
     }
@@ -315,29 +311,41 @@ function resolveTtsProviderDetail(storyboardData = {}, env = process.env, option
     if (lang === 'en') {
       const chatterboxPreferred = gpuAvailable || Boolean(env && env.CHATTERBOX_PYTHON);
       if (isReady('chatterbox') && chatterboxPreferred) return pick('chatterbox', 'auto:en:chatterbox_ready', true);
+      if (!gpuAvailable && isReady('kokoro')) return pick('kokoro', 'auto:en:kokoro_cpu_ready', true);
+      if (isReady('kokoro')) return pick('kokoro', 'auto:en:kokoro_ready', true);
       if (isReady('f5-tts')) return pick('f5-tts', 'auto:en:f5_ready', true);
       if (isReady('chatterbox')) return pick('chatterbox', 'auto:en:chatterbox_cpu_ready', true);
+      if (isReady('omnivoice')) return pick('omnivoice', 'auto:en:omnivoice_ready', true);
+      if (isReady('qwen3-tts')) return pick('qwen3-tts', 'auto:en:qwen3_tts_ready', true);
       if (isReady('vieneu')) return pick('vieneu', 'auto:en:vieneu_ready', true);
       if (isReady('elevenlabs')) return pick('elevenlabs', 'auto:en:elevenlabs_cdp_ready', true);
       if (gpuAvailable) return pick('chatterbox', 'auto:en:chatterbox_recommended_gpu', false);
-      return pick('f5-tts', 'auto:en:f5_recommended_cpu_fallback', false);
+      return pick('kokoro', 'auto:en:kokoro_recommended_cpu_fallback', false);
     }
 
     if (lang === 'zh') {
+      if (isReady('qwen3-tts')) return pick('qwen3-tts', 'auto:zh:qwen3_tts_ready', true);
+      if (isReady('omnivoice')) return pick('omnivoice', 'auto:zh:omnivoice_ready', true);
       if (isReady('f5-tts')) return pick('f5-tts', 'auto:zh:f5_ready', true);
+      if (isReady('kokoro')) return pick('kokoro', 'auto:zh:kokoro_ready', true);
       if (isReady('elevenlabs')) return pick('elevenlabs', 'auto:zh:elevenlabs_cdp_ready', true);
-      return pick('f5-tts', 'auto:zh:f5_recommended', false);
+      return gpuAvailable
+        ? pick('qwen3-tts', 'auto:zh:qwen3_tts_recommended_gpu', false)
+        : pick('f5-tts', 'auto:zh:f5_recommended', false);
     }
 
     // Multilingual / other languages
+    if (isReady('omnivoice')) return pick('omnivoice', 'auto:multi:omnivoice_ready', true);
+    if (isReady('qwen3-tts')) return pick('qwen3-tts', 'auto:multi:qwen3_tts_ready', true);
     if (isReady('chatterbox') && gpuAvailable) return pick('chatterbox', 'auto:multi:chatterbox_ready', true);
+    if (isReady('kokoro')) return pick('kokoro', 'auto:multi:kokoro_ready', true);
     if (isReady('vieneu')) return pick('vieneu', 'auto:multi:vieneu_ready', true);
     if (isReady('f5-tts')) return pick('f5-tts', 'auto:multi:f5_ready', true);
     if (isReady('chatterbox')) return pick('chatterbox', 'auto:multi:chatterbox_cpu_ready', true);
     if (isReady('elevenlabs')) return pick('elevenlabs', 'auto:multi:elevenlabs_cdp_ready', true);
     return gpuAvailable
-      ? pick('chatterbox', 'auto:multi:chatterbox_recommended_gpu', false)
-      : pick('vieneu', 'auto:multi:vieneu_recommended_onnx', false);
+      ? pick('omnivoice', 'auto:multi:omnivoice_recommended_gpu', false)
+      : pick('kokoro', 'auto:multi:kokoro_recommended_cpu', false);
   }
 
   const matched = getTtsProvider(normalized);
@@ -345,7 +353,7 @@ function resolveTtsProviderDetail(storyboardData = {}, env = process.env, option
     if (!matched.implemented) {
       throw new Error(
         `TTS provider "${matched.id}" is planned and not yet runnable (${matched.requirements_file || 'upcoming'}). ` +
-        `Switch voice.provider to "chatterbox", "vieneu", "f5-tts", "auto", or "elevenlabs".`
+        `Switch voice.provider to "chatterbox", "vieneu", "omnivoice", "qwen3-tts", "kokoro", "f5-tts", "auto", or "elevenlabs".`
       );
     }
     return {
@@ -360,7 +368,7 @@ function resolveTtsProviderDetail(storyboardData = {}, env = process.env, option
 
   const runnableIds = listTtsProviders({ implementedOnly: true, includeNone: false }).map(p => p.id);
   throw new Error(
-    `Unsupported TTS provider "${raw}". Supported providers: ${runnableIds.join(', ')}, auto (aliases: f5, f5tts, kokoro).`
+    `Unsupported TTS provider "${raw}". Supported providers: ${runnableIds.join(', ')}, auto (aliases: f5, f5tts).`
   );
 }
 
@@ -376,10 +384,6 @@ function ttsProviderRequiresBridge(storyboardData = {}, env = process.env, optio
 
 async function synthesizeStoryboard(storyboardData, targetShotIds = null, sbPath = null, options = {}) {
   const env = (options && options.env) || process.env;
-  const rawProvider = (storyboardData && storyboardData.voice && storyboardData.voice.provider)
-    || (storyboardData && storyboardData.tts_provider)
-    || (env && env.TTS_PROVIDER)
-    || '';
   const detail = resolveTtsProviderDetail(storyboardData, env, options);
   const provider = getTtsProvider(detail.provider);
 
@@ -387,9 +391,7 @@ async function synthesizeStoryboard(storyboardData, targetShotIds = null, sbPath
     throw new Error(`TTS provider "${detail.provider}" does not implement synthesizeStoryboard().`);
   }
 
-  if (String(rawProvider).trim().toLowerCase() === 'kokoro') {
-    console.log(`[Notice] Kokoro engine has been completely retired. Upgrading automatically to F5-TTS zero-shot studio clone.`);
-  } else if (detail.auto) {
+  if (detail.auto) {
     console.log(`[TTS Auto-Router] Selected "${detail.provider}" for language="${detail.language}" (${detail.reason}).`);
   }
 
@@ -415,6 +417,9 @@ module.exports = {
   providers: {
     vieneu: vieneuProvider,
     chatterbox: chatterboxProvider,
+    omnivoice: omnivoiceProvider,
+    'qwen3-tts': qwen3TtsProvider,
+    kokoro: kokoroProvider,
     'f5-tts': f5Provider,
     elevenlabs: elevenlabsProvider
   }

@@ -39,6 +39,39 @@
     "sample_rate": 24000,
     "description": "Stock Chatterbox-Turbo English expressive fallback template"
   },
+  "omnivoice_default": {
+    "provider": "omnivoice",
+    "model": "k2-fsa/OmniVoice",
+    "device": "auto",
+    "mode": "voice_design",
+    "voice_design": "warm, clear, neutral narrator, moderate pitch",
+    "ref_audio": null,
+    "language": "auto",
+    "speed": 1.0,
+    "sample_rate": 24000,
+    "description": "Stock OmniVoice 600+ languages multilingual fallback template"
+  },
+  "qwen3_tts_default": {
+    "provider": "qwen3-tts",
+    "model": "Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice",
+    "device": "auto",
+    "speaker": "Vivian",
+    "instruct": "Clear, natural documentary narration.",
+    "ref_audio": null,
+    "language": "auto",
+    "sample_rate": 24000,
+    "description": "Stock Qwen3-TTS CustomVoice / VoiceDesign fallback template"
+  },
+  "kokoro_default": {
+    "provider": "kokoro",
+    "model": "hexgrad/Kokoro-82M",
+    "device": "cpu",
+    "voice": "af_heart",
+    "lang_code": "a",
+    "speed": 1.0,
+    "sample_rate": 24000,
+    "description": "Stock Kokoro-82M 0-VRAM CPU English fallback template"
+  },
   "f5_default": {
     "provider": "f5-tts",
     "mode": "clone",

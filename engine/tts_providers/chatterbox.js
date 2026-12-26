@@ -45,7 +45,7 @@ const METADATA = Object.freeze({
   },
   setup_hint: 'Opt-in: pip install -r requirements/chatterbox.txt; set CHATTERBOX_PYTHON or VIDEOGEN_TTS_PYTHON.',
   fix_command: 'pip install -r requirements/chatterbox.txt',
-  fallback_suggestion: '--tts vieneu (ONNX CPU/GPU), --tts f5-tts, or --tts none'
+  fallback_suggestion: '--tts kokoro (0-VRAM CPU), --tts vieneu (ONNX CPU/GPU), --tts f5-tts, or --tts none'
 });
 
 function resolveChatterboxModel(voiceConfig = {}, env = process.env) {

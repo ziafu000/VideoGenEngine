@@ -17,13 +17,13 @@
 #   English expressive GPU TTS (Chatterbox-Turbo, MIT):
 #     pip install -r requirements/chatterbox.txt
 #
-#   Multilingual 600+ languages (OmniVoice — opt-in / upcoming adapter):
+#   Multilingual 600+ languages zero-shot & Voice Design (OmniVoice, Apache-2.0):
 #     pip install -r requirements/omnivoice.txt
 #
-#   Multilingual expressive & voice design (Qwen3-TTS — opt-in / upcoming adapter):
+#   Multilingual Voice Design / CustomVoice / Base clone (Qwen3-TTS, Apache-2.0):
 #     pip install -r requirements/qwen3-tts.txt
 #
-#   Lightweight fast CPU/GPU TTS (Kokoro-82M — opt-in / upcoming adapter):
+#   Lightweight 0-VRAM CPU English/multilingual fallback (Kokoro-82M, Apache-2.0):
 #     pip install -r requirements/kokoro.txt
 #
 # Point VideoGenEngine at your Python virtual environment via .env:

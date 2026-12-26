@@ -312,7 +312,9 @@ function createSyntheticAudio(outPath, freq = 440, duration = 1.0) {
     assert.strictEqual(tts.resolveTtsProvider({ voice: { provider: 'f5-tts' } }, {}), 'f5-tts');
     assert.strictEqual(tts.resolveTtsProvider({ voice: { provider: 'f5' } }, {}), 'f5-tts');
     assert.strictEqual(tts.resolveTtsProvider({ voice: { provider: 'f5tts' } }, {}), 'f5-tts');
-    assert.strictEqual(tts.resolveTtsProvider({ voice: { provider: 'kokoro' } }, {}), 'f5-tts');
+    assert.strictEqual(tts.resolveTtsProvider({ voice: { provider: 'kokoro' } }, {}), 'kokoro');
+    assert.strictEqual(tts.resolveTtsProvider({ voice: { provider: 'omnivoice' } }, {}), 'omnivoice');
+    assert.strictEqual(tts.resolveTtsProvider({ voice: { provider: 'qwen3-tts' } }, {}), 'qwen3-tts');
     assert.strictEqual(tts.resolveTtsProvider({ voice: { provider: 'elevenlabs' } }, {}), 'elevenlabs');
 
     assert.strictEqual(tts.ttsProviderRequiresBridge({ voice: { provider: 'vieneu' } }, {}), false);
