@@ -45,6 +45,7 @@ function registerProvider(provider) {
     name: provider.name || id,
     requiresBridge: Boolean(provider.requiresBridge),
     bridgeTabs,
+    isPaid: Boolean(provider.isPaid),
     postImageDelayMs,
     capabilities: {
       image: Boolean(caps.image),
@@ -86,8 +87,134 @@ function listProviders() {
     name: p.name,
     requiresBridge: Boolean(p.requiresBridge),
     bridgeTabs: Array.isArray(p.bridgeTabs) ? [...p.bridgeTabs] : [],
+    isPaid: Boolean(p.isPaid),
     capabilities: { ...p.capabilities }
   }));
+}
+
+/**
+ * Determine whether a provider executes billable remote API calls (`gemini`, `gateway`,
+ * or custom providers registered with `isPaid: true`).
+ * `google-flow` CDP, `offline`, and cache hits are NOT classified as paid remote API calls.
+ */
+function isPaidProvider(providerOrId) {
+  if (!providerOrId) return false;
+  if (typeof providerOrId === 'object') {
+    return Boolean(providerOrId.isPaid);
+  }
+  const normId = String(providerOrId).trim().toLowerCase();
+  if (!normId || normId === 'offline' || normId === 'google-flow') return false;
+  const reg = getProvider(normId);
+  if (reg) return Boolean(reg.isPaid);
+  return normId === 'gemini' || normId === 'gateway';
+}
+
+/**
+ * Parse and validate a non-negative integer `--max-paid-calls` / `VIDEOGEN_MAX_PAID_CALLS` value.
+ * Returns `null` when unset (unless `required: true`), or a non-negative integer >= 0.
+ * Throws a structured `INVALID_MAX_PAID_CALLS` error on negative, fractional, or non-numeric input.
+ */
+function parseMaxPaidCalls(rawValue, options = {}) {
+  const source = (options && options.source) || '--max-paid-calls';
+  if (rawValue === undefined || rawValue === null || (typeof rawValue === 'string' && rawValue.trim() === '')) {
+    if (options && options.required) {
+      const err = new Error(`Invalid ${source}: expected a non-negative integer (e.g. 0, 5, 10).`);
+      err.code = 'INVALID_MAX_PAID_CALLS';
+      err.fatal = true;
+      throw err;
+    }
+    return null;
+  }
+
+  const str = typeof rawValue === 'number' ? String(rawValue) : String(rawValue).trim();
+  if (!/^\d+$/.test(str)) {
+    const err = new Error(`Invalid ${source} value "${rawValue}": must be a non-negative integer (0, 1, 2, ...).`);
+    err.code = 'INVALID_MAX_PAID_CALLS';
+    err.fatal = true;
+    throw err;
+  }
+  const num = Number(str);
+  if (!Number.isSafeInteger(num) || num < 0) {
+    const err = new Error(`Invalid ${source} value "${rawValue}": must be a safe non-negative integer.`);
+    err.code = 'INVALID_MAX_PAID_CALLS';
+    err.fatal = true;
+    throw err;
+  }
+  return num;
+}
+
+/**
+ * Resolve effective max paid calls from explicit option (CLI/caller) > env `VIDEOGEN_MAX_PAID_CALLS` > null (unlimited).
+ */
+function resolveMaxPaidCalls(options = {}, env = process.env) {
+  if (options && options.maxPaidCalls !== undefined && options.maxPaidCalls !== null) {
+    return parseMaxPaidCalls(options.maxPaidCalls, { source: '--max-paid-calls' });
+  }
+  const safeEnv = env || process.env;
+  if (safeEnv && safeEnv.VIDEOGEN_MAX_PAID_CALLS !== undefined && String(safeEnv.VIDEOGEN_MAX_PAID_CALLS).trim() !== '') {
+    return parseMaxPaidCalls(safeEnv.VIDEOGEN_MAX_PAID_CALLS, { source: 'VIDEOGEN_MAX_PAID_CALLS' });
+  }
+  return null;
+}
+
+function isMaxPaidCallsError(err) {
+  return Boolean(err && err.code === 'MAX_PAID_CALLS_EXCEEDED');
+}
+
+class PaidCallBudget {
+  constructor(limit = null) {
+    this.limit = limit === null || limit === undefined ? null : parseMaxPaidCalls(limit, { source: '--max-paid-calls' });
+    this.used = 0;
+    this.calls = [];
+  }
+
+  consume(context = {}) {
+    const providerId = typeof context.provider === 'object' && context.provider !== null
+      ? context.provider.id
+      : context.provider;
+    if (!isPaidProvider(context.provider)) {
+      return { charged: false, used: this.used, limit: this.limit };
+    }
+    if (this.limit !== null && this.used + 1 > this.limit) {
+      const modalityLabel = context.modality || 'api';
+      const shotSuffix = context.shotId ? ` for shot "${context.shotId}"` : '';
+      const err = new Error(
+        `Paid API call budget exceeded (${this.used}/${this.limit}) before ${modalityLabel} call to provider "${providerId}"${shotSuffix}. ` +
+        `Aborted fail-closed before sending HTTP request.`
+      );
+      err.code = 'MAX_PAID_CALLS_EXCEEDED';
+      err.limit = this.limit;
+      err.used = this.used;
+      err.provider = providerId || null;
+      err.modality = context.modality || null;
+      err.shotId = context.shotId || null;
+      err.fatal = true;
+      err.retryable = false;
+      err.next_step = `Re-run with --max-paid-calls ${this.used + 1} (or higher), or use cached renders / --provider offline.`;
+      throw err;
+    }
+    this.used += 1;
+    this.calls.push({
+      provider: providerId || null,
+      modality: context.modality || null,
+      model: context.model || null,
+      shotId: context.shotId || null
+    });
+    return { charged: true, used: this.used, limit: this.limit };
+  }
+}
+
+function createPaidCallBudget(limit = null) {
+  return new PaidCallBudget(limit);
+}
+
+function resolveActivePaidCallBudget(options = {}, env = process.env) {
+  if (options && options.paidCallBudget instanceof PaidCallBudget) {
+    return options.paidCallBudget;
+  }
+  const limit = resolveMaxPaidCalls(options, env);
+  if (limit === null) return null;
+  return new PaidCallBudget(limit);
 }
 
 function resolveProvider(id) {
@@ -164,6 +291,16 @@ async function generateImage(options = {}) {
     throw new Error(`Provider "${provider.id}" chưa cài đặt phương thức generateImage().`);
   }
 
+  const budget = resolveActivePaidCallBudget(options, env);
+  if (budget) {
+    budget.consume({
+      provider,
+      modality: 'image',
+      model: target.modelId || target.model,
+      shotId: options.shotId || (shot && shot.id) || null
+    });
+  }
+
   return await provider.generateImage({
     ...options,
     model: target.model,
@@ -209,6 +346,16 @@ async function generateVideo(options = {}) {
     throw new Error(`Provider "${provider.id}" chưa cài đặt phương thức generateVideo().`);
   }
 
+  const budget = resolveActivePaidCallBudget(options, env);
+  if (budget) {
+    budget.consume({
+      provider,
+      modality: 'video',
+      model: target.modelId || target.model,
+      shotId: options.shotId || (shot && shot.id) || null
+    });
+  }
+
   return await provider.generateVideo({
     ...options,
     model: target.model,
@@ -249,6 +396,16 @@ async function generateText(options = {}) {
     throw new Error(`Provider "${provider.id}" chưa cài đặt phương thức generateText().`);
   }
 
+  const budget = resolveActivePaidCallBudget(options, env);
+  if (budget) {
+    budget.consume({
+      provider,
+      modality: 'llm',
+      model: target.modelId || target.model,
+      shotId: options.shotId || (shot && shot.id) || null
+    });
+  }
+
   return await provider.generateText({
     ...options,
     model: target.model,
@@ -281,6 +438,16 @@ async function createCharacterAssets(sb, options = {}) {
 
   if (typeof provider.createCharacterAssets !== 'function') {
     throw new Error(`Provider "${provider.id}" chưa cài đặt phương thức createCharacterAssets().`);
+  }
+
+  const budget = resolveActivePaidCallBudget(options, env);
+  if (budget && Array.isArray(sb && sb.characters) && sb.characters.length > 0) {
+    budget.consume({
+      provider,
+      modality: 'character_sheet',
+      model: target.modelId || target.model,
+      shotId: null
+    });
   }
 
   return await provider.createCharacterAssets(sb, {
@@ -438,6 +605,8 @@ async function renderStoryboard(sb, options = {}) {
     imageModel: cliImageModel,
     videoModel: cliVideoModel
   };
+
+  const activeBudget = resolveActivePaidCallBudget(options, env);
 
   const sbProject = (sb && sb.project) || {};
   const sbGeometry = (sb && sb.geometry) || {};
@@ -682,6 +851,14 @@ async function renderStoryboard(sb, options = {}) {
 
       console.log(`\n>>> [${index + 1}/${shots.length}] Xử lý ${shotId} [${target.qualifiedModel}]...`);
       try {
+        if (activeBudget) {
+          activeBudget.consume({
+            provider,
+            modality: isShotImage ? 'image' : 'video',
+            model: target.modelId || target.model,
+            shotId
+          });
+        }
         if (isShotImage) {
           console.log(`    [-] [${target.provider}/${target.model}] Gửi câu lệnh vẽ ảnh: "${promptText.slice(0, 60)}..."`);
           const imgRes = await provider.generateImage({
@@ -796,7 +973,9 @@ async function renderStoryboard(sb, options = {}) {
     renderDir: epRenderDir,
     results,
     failedCount,
-    failedShotIds
+    failedShotIds,
+    paidCallsUsed: activeBudget ? activeBudget.used : 0,
+    maxPaidCalls: activeBudget ? activeBudget.limit : null
   };
 }
 
@@ -838,6 +1017,12 @@ module.exports = {
   getKnownProviderIds,
   getProvider,
   listProviders,
+  isPaidProvider,
+  parseMaxPaidCalls,
+  resolveMaxPaidCalls,
+  createPaidCallBudget,
+  isMaxPaidCallsError,
+  PaidCallBudget,
   resolveProvider,
   resolveGenerationTarget,
   isOfflineVisualStoryboard,

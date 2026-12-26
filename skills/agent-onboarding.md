@@ -76,15 +76,16 @@ ffmpeg -y -f lavfi -i color=c=#8C4A1C:s=1280x720:d=1 -frames:v 1 renders/hello_w
 
 # Edit storyboards/ep01.json (canonical shots[]: id, duration_sec, prompt, optional voice.{speaker,text,voice_delay_sec}), then preflight:
 ./videogen validate storyboards/ep01.json --json
-./videogen plan storyboards/ep01.json --stage-only --json
+./videogen plan storyboards/ep01.json --stage-only [--max-paid-calls <N>] --json
 
-# Produce local staging bundle:
-./videogen run storyboards/ep01.json --stage-only
+# Produce local staging bundle & run deterministic FFmpeg QC gate:
+./videogen run storyboards/ep01.json --stage-only [--max-paid-calls <N>]
+./videogen qc output/ep01_master_1080p.mp4 --storyboard storyboards/ep01.json --json
 
-# Optional live CDP publish (only after user configures isolated CDP_PUBLISH_* + YOUTUBE_CHANNELS_JSON):
-./videogen upload storyboards/ep01.json [--channel <alias>] [--schedule "DD/MM/YYYY HH:mm"]
-./videogen facebook storyboards/ep01.json [--draft | --schedule "DD/MM/YYYY HH:mm"]
-./videogen tiktok storyboards/ep01.json [--schedule "DD/MM/YYYY HH:mm"]
+# Optional live CDP publish (runs pre-upload QC automatically unless --skip-qc):
+./videogen upload storyboards/ep01.json [--channel <alias>] [--schedule "DD/MM/YYYY HH:mm"] [--skip-qc]
+./videogen facebook storyboards/ep01.json [--draft | --schedule "DD/MM/YYYY HH:mm"] [--skip-qc]
+./videogen tiktok storyboards/ep01.json [--schedule "DD/MM/YYYY HH:mm"] [--skip-qc]
 ```
 
 ---
@@ -100,4 +101,6 @@ ffmpeg -y -f lavfi -i color=c=#8C4A1C:s=1280x720:d=1 -frames:v 1 renders/hello_w
 | `missing_env` (`GEMINI_API_KEY` / `VIDEOGEN_GATEWAY_URL`) | Set key/URL in `.env`, or pass `--provider offline` on `plan`/`run` (or `--visual offline` on `init`). |
 | `missing_dep` / `TTS_MISSING_DEP` | With user consent: run reported `install_cmd` (`pip install -r requirements/<engine>.txt`) + set `env_var` (`VIDEOGEN_TTS_PYTHON`); CPU fallback: `--tts kokoro` (0-VRAM CPU), `--tts vieneu` (`backend: "onnx"`), or `--tts none` (`"tts": false`). |
 | `FILE_EXISTS` on `init` | Pick a new `--slug` or pass `--force`. |
+| `QC_FAILED` (black / frozen / silent / invalid container) | Inspect with `./videogen qc <video.mp4> --storyboard <sb> --json`, fix broken shot/audio and re-run `./videogen assemble`, or pass `--skip-qc` to override intentionally. |
+| `MAX_PAID_CALLS_EXCEEDED` / `budget_exceeded` | Raise `--max-paid-calls <N>` (or `VIDEOGEN_MAX_PAID_CALLS`), reuse cached renders, or switch to `--provider offline`. |
 | `cdp_offline` / CDP isolation error | Prefer headless `gemini`/`gateway` + `--stage-only`; for CDP, separate `CDP_RENDER_*` and `CDP_PUBLISH_*` ports/profiles. |

@@ -682,10 +682,14 @@ async function geminiJsonRequest(url, {
   cfg,
   deadline,
   perRequestTimeoutMs = null,
+  maxRetries = undefined,
   sameOriginOnly = true,
   options = {}
 } = {}) {
   const effectiveDeadline = Number.isFinite(deadline) ? deadline : (Date.now() + cfg.timeoutMs);
+  const effectiveMaxRetries = (typeof maxRetries === 'number' && Number.isFinite(maxRetries) && maxRetries >= 0)
+    ? Math.floor(maxRetries)
+    : cfg.maxRetries;
   const timeoutMsg = `Gemini request timeout after ${cfg.timeoutMs}ms`;
   const deadlineCtx = createDeadlineAbortContext(
     effectiveDeadline,
@@ -714,7 +718,7 @@ async function geminiJsonRequest(url, {
         signal: deadlineCtx.signal
       },
       {
-        maxRetries: cfg.maxRetries,
+        maxRetries: effectiveMaxRetries,
         timeoutMs: cfg.timeoutMs,
         deadline: effectiveDeadline,
         perRequestTimeoutMs: perRequestTimeoutMs || Math.min(cfg.timeoutMs, 120000),
@@ -1931,6 +1935,7 @@ async function generateVideo(options = {}) {
       cfg,
       deadline,
       perRequestTimeoutMs: Math.min(cfg.timeoutMs, 120000),
+      maxRetries: 0, // Never blindly re-POST non-idempotent paid video generation jobs on 5xx/network reset
       sameOriginOnly: true,
       options
     });
@@ -2683,6 +2688,7 @@ const geminiProvider = {
   name: 'Google Gemini API (Headless Interactions + Files API)',
   requiresBridge: false,
   bridgeTabs: [],
+  isPaid: true,
   capabilities: {
     image: true,
     video: true,

@@ -229,6 +229,7 @@ const googleFlowProvider = {
   name: 'Google Flow (Chrome CDP)',
   requiresBridge: true,
   bridgeTabs: ['flow'],
+  isPaid: false,
   postImageDelayMs: 3500,
   capabilities: {
     image: true,

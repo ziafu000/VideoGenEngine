@@ -16,6 +16,7 @@
  *   ./videogen voice <storyboard> [shots]  Synthesize narration (VieNeu, Chatterbox, OmniVoice, Qwen3-TTS, Kokoro, F5-TTS, ElevenLabs, auto)
  *   ./videogen subs <storyboard>           Generate Dual-Zone or Kinetic Shorts ASS subtitles
  *   ./videogen assemble <storyboard>       Composite clips/stills, mix audio, burn subtitles
+ *   ./videogen qc <video> [--storyboard]   Pre-upload FFmpeg quality gate (black/freeze/silence)
  *   ./videogen verify <video> [timestamps] Extract verification keyframes
  *   ./videogen archive <storyboard>        Archive materials & master to configured storage
  *   ./videogen upload <storyboard>         Upload to YouTube Studio via CDP
@@ -39,6 +40,7 @@ const providers = require('./engine/providers');
 const tts = require('./engine/tts');
 const subtitles = require('./engine/subtitles');
 const compositor = require('./engine/compositor');
+const qc = require('./engine/qc');
 const archive = require('./engine/archive');
 const youtube = require('./engine/youtube');
 const stage = require('./engine/stage');
@@ -183,10 +185,11 @@ Commands:
       \${...} placeholders, missing local assets, WPS density overflow, missing
       CLEAN FOOTAGE ONLY / AUDIO: SFX ONLY guardrails, and channel aliases.
 
-  ./videogen plan <storyboard.json> [--provider=<name>] [--model=<id>] [--image-model=<id>] [--platform=<p>] [--stage-only] [--allow-placeholders] [--json]
+  ./videogen plan <storyboard.json> [--provider=<name>] [--model=<id>] [--image-model=<id>] [--platform=<p>] [--max-paid-calls=<N>] [--stage-only] [--allow-placeholders] [--json]
       Zero-side-effect execution planner: runs validate, resolves the 5-level
-      provider/model override chain, inspects env vars & optional Python TTS
-      packages read-only, and reports exact fix_command, CPU fallback, and next_step.
+      provider/model override chain, estimates paid API calls against
+      --max-paid-calls, inspects env vars & optional Python TTS packages
+      read-only, and reports exact fix_command, CPU fallback, and next_step.
 
   ./videogen explainer <transcript.txt | "text"> [--title="..."] [--series="..."] [--ep="..."] [--ratio=16:9|9:16] [--scenes=scenes.json] [--out=storyboard.json]
       Segment a transcript into timed visual clauses (1.5s-2.5s), assign visual
@@ -203,13 +206,14 @@ Commands:
       + OIDN, PBR materials, studio environments, eased camera tracks, reveals,
       backdrop composite & color grading). Saves to renders/<episode>/previz/.
 
-  ./videogen render <storyboard.json> [shot_01 shot_02...] [--provider=<name>] [--model=<id>] [--image-model=<id>] [--with-previz] [--720p] [--force] [--allow-partial]
+  ./videogen render <storyboard.json> [shot_01 shot_02...] [--provider=<name>] [--model=<id>] [--image-model=<id>] [--max-paid-calls=<N>] [--with-previz] [--720p] [--force] [--allow-partial]
       Render image or video shots through the Unified Provider Registry
       (official headless gemini API, HTTP gateway, custom providers, or optional
       google-flow CDP adapter).
       Supports --with-previz to render 3D previz references first, skips valid
-      cached shots unless --force is set, and fails closed by default
-      (--allow-partial continues past shot errors).
+      cached shots unless --force is set, enforces --max-paid-calls <N> before
+      billable remote API calls, and fails closed by default (--allow-partial
+      continues past shot errors).
 
       Resolution options (Google Flow video mode):
         - 1080p (default): Cloud AI Super-Resolution with automatic 720p fallback.
@@ -237,6 +241,11 @@ Commands:
       ffconcat, or silent-cinema xfade with multi-bus audio mixing, optional
       2-pass loudness normalization, and optional burned-in ASS subtitles.
 
+  ./videogen qc <video.mp4> [--storyboard=<path>] [--json]
+      Run deterministic 0-dependency FFmpeg post-render content quality checks
+      (ffprobe container/stream/duration + blackdetect, freezedetect, silencedetect).
+      Mode-aware for silent-cinema (tts: false) and static-cuts/image-mode storyboards.
+
   ./videogen verify <video_file | --shots> [00:01:00 00:02:30...]
       Extract verification keyframes from a master video or QA snapshots for
       rendered shot clips.
@@ -262,31 +271,36 @@ Commands:
       --clean-all to opt into legacy workspace-wide cleanup (still preserves
       .gitkeep and renders/.locks/).
 
-  ./videogen upload <storyboard.json | status> [--channel <id_or_alias>] [--schedule "DD/MM/YYYY HH:mm"] [--stage-only]
+  ./videogen upload <storyboard.json | status> [--channel <id_or_alias>] [--schedule "DD/MM/YYYY HH:mm"] [--stage-only] [--skip-qc]
       Upload or schedule the master video on YouTube Studio via CDP (defaults to
       unlisted unless visibility or --schedule is set; fail-closed channel lock).
+      Runs pre-upload FFmpeg QC gate automatically unless --skip-qc is passed.
       Pass --stage-only to export video.mp4, thumbnail.jpg, and metadata.json to
       output/ready_to_publish/<channel>/<storyboardId>/ without publishing.
 
-  ./videogen facebook <storyboard.json | status> [video_file] [--draft] [--schedule "DD/MM/YYYY HH:mm"] [--stage-only]
-      Upload or schedule a 9:16 vertical video to Facebook Reels via CDP, or
-      export a ready_to_publish bundle with --stage-only.
-
-  ./videogen tiktok <storyboard.json | video.mp4> [thumbnail.jpg] ["caption"] [--schedule "DD/MM/YYYY HH:mm"] [--stage-only]
-      Upload or schedule a vertical clip to TikTok Studio via CDP, or export a
+  ./videogen facebook <storyboard.json | status> [video_file] [--draft] [--schedule "DD/MM/YYYY HH:mm"] [--stage-only] [--skip-qc]
+      Upload or schedule a 9:16 vertical video to Facebook Reels via CDP (runs
+      pre-upload FFmpeg QC unless --skip-qc is passed), or export a
       ready_to_publish bundle with --stage-only.
 
-  ./videogen run <storyboard.json> [--provider=<name>] [--model=<id>] [--image-model=<id>] [--720p] [--draft] [--public] [--visibility=<v>] [--platform=<p>] [--channel=<c>] [--no-upload] [--stage-only] [--skip-render] [--skip-voice] [--force] [--allow-partial] [--write-back-durations]
-      Run the end-to-end production pipeline: Render -> Voice -> Assemble ->
-      Upload (or ready_to_publish staging with --stage-only). Skips Chrome CDP
-      when no browser-backed step is needed, defaults uploads to private, and
-      fails closed on shot/TTS errors unless --allow-partial is passed.
+  ./videogen tiktok <storyboard.json | video.mp4> [thumbnail.jpg] ["caption"] [--schedule "DD/MM/YYYY HH:mm"] [--stage-only] [--skip-qc]
+      Upload or schedule a vertical clip to TikTok Studio via CDP (runs
+      pre-upload FFmpeg QC unless --skip-qc is passed), or export a
+      ready_to_publish bundle with --stage-only.
 
-  ./videogen loop [storyboard_files...] [--provider=<name>] [--model=<id>] [--image-model=<id>] [--draft] [--public] [--visibility=<v>] [--platform=<p>] [--channel=<c>] [--no-upload] [--stage-only] [--skip-render] [--skip-voice] [--720p] [--force] [--allow-partial] [--write-back-durations]
+  ./videogen run <storyboard.json> [--provider=<name>] [--model=<id>] [--image-model=<id>] [--max-paid-calls=<N>] [--720p] [--draft] [--public] [--visibility=<v>] [--platform=<p>] [--channel=<c>] [--no-upload] [--stage-only] [--skip-qc] [--skip-render] [--skip-voice] [--force] [--allow-partial] [--write-back-durations]
+      Run the end-to-end production pipeline: Render -> Voice -> Assemble ->
+      Pre-Upload QC -> Upload (or ready_to_publish staging with --stage-only).
+      Skips Chrome CDP when no browser-backed step is needed, enforces
+      --max-paid-calls <N>, defaults uploads to private, and fails closed on
+      QC/shot/TTS errors unless --skip-qc / --allow-partial is passed.
+
+  ./videogen loop [storyboard_files...] [--provider=<name>] [--model=<id>] [--image-model=<id>] [--max-paid-calls=<N>] [--draft] [--public] [--visibility=<v>] [--platform=<p>] [--channel=<c>] [--no-upload] [--stage-only] [--skip-qc] [--skip-render] [--skip-voice] [--720p] [--force] [--allow-partial] [--write-back-durations]
       Run sequential batch production across specified storyboards or all
       storyboards/*.json, skipping already-valid renders/audio automatically.
-      Applies bounded random jitter between episodes and halts fail-closed on
-      circuit-breaker triggers.
+      Enforces shared --max-paid-calls <N> budget and pre-upload QC gate,
+      applies bounded random jitter between episodes, and halts fail-closed on
+      circuit-breaker or budget triggers.
 ==============================================================================
 `);
 }
@@ -530,7 +544,7 @@ async function main() {
       case 'plan': {
         const parsed = parseAndValidateFlags('plan', args.slice(1), {
           boolFlags: ['--allow-placeholders', '--stage-only', '--json'],
-          valueFlags: ['--provider', '--model', '--image-model', '--platform']
+          valueFlags: ['--provider', '--model', '--image-model', '--platform', '--max-paid-calls']
         });
         const asJson = parsed.flags.has('--json');
         const sbArg = parsed.positional[0];
@@ -544,7 +558,7 @@ async function main() {
               next_step: './videogen plan examples/storyboards/hello_world_offline.json --json'
             }) + '\n');
           } else {
-            console.error('[!] Please provide a storyboard path: ./videogen plan <storyboard.json> [--provider=<name>] [--model=<id>] [--image-model=<id>] [--stage-only] [--json]');
+            console.error('[!] Please provide a storyboard path: ./videogen plan <storyboard.json> [--provider=<name>] [--model=<id>] [--image-model=<id>] [--max-paid-calls=<N>] [--stage-only] [--json]');
           }
           process.exit(1);
         }
@@ -556,7 +570,8 @@ async function main() {
           provider: parsed.values['--provider'] || null,
           model: parsed.values['--model'] || null,
           imageModel: parsed.values['--image-model'] || null,
-          platform: parsed.values['--platform'] || null
+          platform: parsed.values['--platform'] || null,
+          maxPaidCalls: parsed.values['--max-paid-calls'] !== undefined ? parsed.values['--max-paid-calls'] : undefined
         });
 
         if (asJson) {
@@ -576,6 +591,7 @@ async function main() {
             console.log(`  Readiness : ${plan.readiness.toUpperCase()} (${plan.code})`);
             console.log(`  Shots     : ${plan.summary.shots_count} (${plan.summary.total_duration_sec}s total)`);
             console.log(`  Visuals   : ${plan.summary.visual_providers.join(', ')}`);
+            console.log(`  Paid API  : ${plan.summary.estimated_paid_calls} call(s) (limit: ${plan.summary.max_paid_calls === null ? 'unlimited' : plan.summary.max_paid_calls})`);
             console.log(`  TTS       : ${plan.summary.tts_enabled ? `${plan.summary.tts_provider} (${plan.summary.narration_words} words / ${plan.summary.narration_chars} chars)` : 'disabled (silent-cinema)'}`);
             console.log(`  3D Previz : ${plan.summary.previz_shots} shot(s)`);
             console.log(`  Publish   : ${plan.publish.mode} -> [${plan.publish.targets.join(', ')}]`);
@@ -772,13 +788,16 @@ async function main() {
       case 'render': {
         const parsed = parseAndValidateFlags('render', args.slice(1), {
           boolFlags: ['--with-previz', '--720p', '--force', '--allow-partial'],
-          valueFlags: ['--provider', '--model', '--image-model']
+          valueFlags: ['--provider', '--model', '--image-model', '--max-paid-calls']
         });
         const sbArg = parsed.positional[0];
         if (!sbArg) {
-          console.error('[!] Please provide a storyboard path: ./videogen render <storyboard.json> [shots...] [--provider=<name>] [--model=<id>] [--image-model=<id>] [--with-previz] [--720p] [--force] [--allow-partial]');
+          console.error('[!] Please provide a storyboard path: ./videogen render <storyboard.json> [shots...] [--provider=<name>] [--model=<id>] [--image-model=<id>] [--max-paid-calls=<N>] [--with-previz] [--720p] [--force] [--allow-partial]');
           process.exit(1);
         }
+        const maxPaidCalls = parsed.values['--max-paid-calls'] !== undefined
+          ? providers.parseMaxPaidCalls(parsed.values['--max-paid-calls'], { source: '--max-paid-calls', required: true })
+          : undefined;
         const { path: sbPath, data: sb } = loadStoryboard(sbArg);
         const lockId = lifecycle.resolveStoryboardLockId(sb, sbPath);
         const withPreviz = parsed.flags.has('--with-previz');
@@ -822,7 +841,8 @@ async function main() {
             force,
             provider,
             model,
-            imageModel
+            imageModel,
+            maxPaidCalls
           });
           if (renderSummary && renderSummary.failedCount > 0 && !allowPartial) {
             throw new Error(
@@ -953,6 +973,75 @@ async function main() {
         break;
       }
 
+      case 'qc': {
+        const parsed = parseAndValidateFlags('qc', args.slice(1), {
+          boolFlags: ['--json'],
+          valueFlags: ['--storyboard']
+        });
+        const asJson = parsed.flags.has('--json');
+        const videoArg = parsed.positional[0];
+        if (!videoArg) {
+          const payload = {
+            ok: false,
+            code: 'MISSING_ARGUMENT',
+            passed: false,
+            video_path: '',
+            duration_sec: 0,
+            width: 0,
+            height: 0,
+            has_audio: false,
+            metrics: {
+              black_sec: 0,
+              black_ratio: 0,
+              freeze_sec: 0,
+              freeze_ratio: 0,
+              silence_sec: 0,
+              silence_ratio: 0
+            },
+            errors: [{
+              code: 'MISSING_ARGUMENT',
+              message: 'Missing required <video.mp4> argument.',
+              fix_hint: 'Run: ./videogen qc <video.mp4> [--storyboard <path>] [--json]'
+            }],
+            warnings: [],
+            next_step: './videogen qc <video.mp4> --json'
+          };
+          if (asJson) {
+            process.stdout.write(JSON.stringify(payload) + '\n');
+          } else {
+            console.error('[!] Please provide a video path: ./videogen qc <video.mp4> [--storyboard <path>] [--json]');
+          }
+          process.exit(1);
+        }
+
+        const report = qc.runVideoQc(videoArg, {
+          storyboard: parsed.values['--storyboard'] || null,
+          projectDir: config.PROJECT_DIR
+        });
+
+        if (asJson) {
+          process.stdout.write(JSON.stringify(report) + '\n');
+        } else {
+          const m = report.metrics || {};
+          const icon = report.passed ? '✓' : '✗';
+          console.log(`[${icon}] Video QC ${report.passed ? 'PASSED' : 'FAILED'} (${report.code}) — mode=${report.mode}`);
+          console.log(`    Video    : ${report.video_path}`);
+          console.log(`    Stream   : ${report.width}x${report.height} | ${report.duration_sec}s | audio=${report.has_audio ? 'yes' : 'no'}`);
+          console.log(`    Metrics  : black=${m.black_sec}s (${Math.round((m.black_ratio || 0) * 100)}%) | freeze=${m.freeze_sec}s (${Math.round((m.freeze_ratio || 0) * 100)}%) | silence=${m.silence_sec}s (${Math.round((m.silence_ratio || 0) * 100)}%)`);
+          for (const e of report.errors) {
+            console.error(`    [ERROR]  ${e.code}: ${e.message}`);
+            if (e.fix_hint) console.error(`             Fix: ${e.fix_hint}`);
+          }
+          for (const w of report.warnings) {
+            console.warn(`    [WARN]   ${w.code}: ${w.message}`);
+            if (w.fix_hint) console.warn(`             Fix: ${w.fix_hint}`);
+          }
+          console.log(`    Next step: ${report.next_step}`);
+        }
+        if (!report.ok) process.exit(1);
+        break;
+      }
+
       case 'verify': {
         const parsed = parseAndValidateFlags('verify', args.slice(1), {
           boolFlags: ['--shots']
@@ -1068,13 +1157,14 @@ async function main() {
 
       case 'tiktok': {
         const parsed = parseAndValidateFlags('tiktok', args.slice(1), {
-          boolFlags: ['--stage-only'],
+          boolFlags: ['--stage-only', '--skip-qc'],
           valueFlags: ['--schedule', '-s', '--channel']
         });
         const stageOnly = parsed.flags.has('--stage-only');
+        const skipQc = parsed.flags.has('--skip-qc');
         const targetArg = parsed.positional[0];
         if (!targetArg) {
-          console.error('[!] Please provide a video or storyboard path: ./videogen tiktok <storyboard.json | video.mp4> [thumbnail.jpg] ["caption"] [--schedule "DD/MM/YYYY HH:mm"] [--stage-only]');
+          console.error('[!] Please provide a video or storyboard path: ./videogen tiktok <storyboard.json | video.mp4> [thumbnail.jpg] ["caption"] [--schedule "DD/MM/YYYY HH:mm"] [--stage-only] [--skip-qc]');
           process.exit(1);
         }
         if (!stageOnly) {
@@ -1124,6 +1214,12 @@ async function main() {
           });
           console.log(`[✓] Staged ready-to-publish bundle (TikTok --stage-only): ${staged.dir}`);
           break;
+        }
+
+        if (!skipQc) {
+          qc.assertVideoQcPasses(videoArg, { storyboard: storyboardData });
+        } else {
+          console.warn('[!] Pre-upload QC gate skipped (--skip-qc).');
         }
 
         await tiktok.uploadSingleShortToTikTok({
@@ -1215,17 +1311,18 @@ async function main() {
 
       case 'upload': {
         const parsed = parseAndValidateFlags('upload', args.slice(1), {
-          boolFlags: ['--stage-only'],
+          boolFlags: ['--stage-only', '--skip-qc'],
           valueFlags: ['--schedule', '--channel']
         });
         const stageOnly = parsed.flags.has('--stage-only');
+        const skipQc = parsed.flags.has('--skip-qc');
         const sbArg = parsed.positional[0];
         if (sbArg === 'status') {
           await youtube.getStatus();
           break;
         }
         if (!sbArg) {
-          console.error('[!] Please provide a storyboard path or "status": ./videogen upload <storyboard.json | status> [--channel <id_or_alias>] [--schedule "DD/MM/YYYY HH:mm"] [--stage-only]');
+          console.error('[!] Please provide a storyboard path or "status": ./videogen upload <storyboard.json | status> [--channel <id_or_alias>] [--schedule "DD/MM/YYYY HH:mm"] [--stage-only] [--skip-qc]');
           process.exit(1);
         }
         const { data: sb } = loadStoryboard(sbArg);
@@ -1262,6 +1359,12 @@ async function main() {
           break;
         }
 
+        if (!skipQc) {
+          qc.assertVideoQcPasses(latestMaster, { storyboard: sb });
+        } else {
+          console.warn('[!] Pre-upload QC gate skipped (--skip-qc).');
+        }
+
         await youtube.uploadVideo({
           videoPath: latestMaster,
           title,
@@ -1275,16 +1378,17 @@ async function main() {
 
       case 'facebook': {
         const parsed = parseAndValidateFlags('facebook', args.slice(1), {
-          boolFlags: ['--draft', '--stage-only'],
+          boolFlags: ['--draft', '--stage-only', '--skip-qc'],
           valueFlags: ['--schedule', '--channel']
         });
         const isDraft = parsed.flags.has('--draft');
         const stageOnly = parsed.flags.has('--stage-only');
+        const skipQc = parsed.flags.has('--skip-qc');
         const scheduleVal = parsed.values['--schedule'] || null;
         const sbArg = parsed.positional[0];
 
         if (!sbArg) {
-          console.error('[!] Please provide a storyboard path or "status": ./videogen facebook <storyboard.json | status> [video_file] [--draft] [--schedule "DD/MM/YYYY HH:mm"] [--stage-only]');
+          console.error('[!] Please provide a storyboard path or "status": ./videogen facebook <storyboard.json | status> [video_file] [--draft] [--schedule "DD/MM/YYYY HH:mm"] [--stage-only] [--skip-qc]');
           process.exit(1);
         }
 
@@ -1340,6 +1444,12 @@ async function main() {
           break;
         }
 
+        if (!skipQc) {
+          qc.assertVideoQcPasses(videoToUpload, { storyboard: sb });
+        } else {
+          console.warn('[!] Pre-upload QC gate skipped (--skip-qc).');
+        }
+
         await facebook.uploadReel({
           videoPath: videoToUpload,
           draft: isDraft,
@@ -1352,24 +1462,28 @@ async function main() {
       case 'run': {
         const parsed = parseAndValidateFlags('run', args.slice(1), {
           boolFlags: [
-            '--draft', '--public', '--no-upload', '--no-up', '--stage-only',
+            '--draft', '--public', '--no-upload', '--no-up', '--stage-only', '--skip-qc',
             '--skip-render', '--no-render', '--skip-voice', '--no-voice',
             '--720p', '--force', '--allow-partial',
             '--write-back-durations'
           ],
-          valueFlags: ['--provider', '--model', '--image-model', '--visibility', '--platform', '--channel']
+          valueFlags: ['--provider', '--model', '--image-model', '--max-paid-calls', '--visibility', '--platform', '--channel']
         });
         const sbArg = parsed.positional[0];
         if (!sbArg) {
-          console.error('[!] Please provide a storyboard path: ./videogen run <storyboard.json> [--provider=<name>] [--model=<id>] [--image-model=<id>] [--720p] [--draft] [--no-upload] [--stage-only] [--skip-render] [--skip-voice] [--allow-partial]');
+          console.error('[!] Please provide a storyboard path: ./videogen run <storyboard.json> [--provider=<name>] [--model=<id>] [--image-model=<id>] [--max-paid-calls=<N>] [--720p] [--draft] [--no-upload] [--stage-only] [--skip-qc] [--skip-render] [--skip-voice] [--allow-partial]');
           process.exit(1);
         }
 
+        const maxPaidCalls = parsed.values['--max-paid-calls'] !== undefined
+          ? providers.parseMaxPaidCalls(parsed.values['--max-paid-calls'], { source: '--max-paid-calls', required: true })
+          : undefined;
         const isDraft = parsed.flags.has('--draft');
         const isPublic = parsed.flags.has('--public');
         const visibility = isDraft ? 'private' : (isPublic ? 'public' : (parsed.values['--visibility'] || null));
         const noUpload = parsed.flags.has('--no-upload') || parsed.flags.has('--no-up');
         const stageOnly = parsed.flags.has('--stage-only');
+        const skipQc = parsed.flags.has('--skip-qc');
         const skipRender = parsed.flags.has('--skip-render') || parsed.flags.has('--no-render');
         const skipVoice = parsed.flags.has('--skip-voice') || parsed.flags.has('--no-voice');
         const is720p = parsed.flags.has('--720p');
@@ -1420,6 +1534,7 @@ async function main() {
             skipBridge: true,
             skipRender,
             skipVoice,
+            skipQc,
             resolution,
             force,
             allowPartial,
@@ -1428,6 +1543,7 @@ async function main() {
             provider,
             model,
             imageModel,
+            maxPaidCalls,
             writeBackDurations: parsed.flags.has('--write-back-durations')
           });
         });
@@ -1442,18 +1558,22 @@ async function main() {
       case 'loop': {
         const parsed = parseAndValidateFlags('loop', args.slice(1), {
           boolFlags: [
-            '--draft', '--public', '--no-upload', '--no-up', '--stage-only',
+            '--draft', '--public', '--no-upload', '--no-up', '--stage-only', '--skip-qc',
             '--skip-render', '--no-render', '--skip-voice', '--no-voice',
             '--720p', '--force', '--allow-partial',
             '--write-back-durations'
           ],
-          valueFlags: ['--provider', '--model', '--image-model', '--visibility', '--platform', '--channel']
+          valueFlags: ['--provider', '--model', '--image-model', '--max-paid-calls', '--visibility', '--platform', '--channel']
         });
+        const maxPaidCalls = parsed.values['--max-paid-calls'] !== undefined
+          ? providers.parseMaxPaidCalls(parsed.values['--max-paid-calls'], { source: '--max-paid-calls', required: true })
+          : undefined;
         const isDraft = parsed.flags.has('--draft');
         const isPublic = parsed.flags.has('--public');
         const visibility = isDraft ? 'private' : (isPublic ? 'public' : (parsed.values['--visibility'] || null));
         const noUpload = parsed.flags.has('--no-upload') || parsed.flags.has('--no-up');
         const stageOnly = parsed.flags.has('--stage-only');
+        const skipQc = parsed.flags.has('--skip-qc');
         const skipRender = parsed.flags.has('--skip-render') || parsed.flags.has('--no-render');
         const skipVoice = parsed.flags.has('--skip-voice') || parsed.flags.has('--no-voice');
         const is720p = parsed.flags.has('--720p');
@@ -1517,6 +1637,7 @@ async function main() {
           skipBridge: skipBridgeForLoop,
           skipRender,
           skipVoice,
+          skipQc,
           resolution,
           force,
           allowPartial,
@@ -1525,6 +1646,7 @@ async function main() {
           provider,
           model,
           imageModel,
+          maxPaidCalls,
           writeBackDurations: parsed.flags.has('--write-back-durations')
         });
 

@@ -1030,7 +1030,7 @@ async function generateVideo(options = {}) {
     body: submitPayload,
     timeoutMs: cfg.timeoutMs,
     deadline,
-    maxRetries: cfg.maxRetries,
+    maxRetries: 0, // Never blindly re-POST non-idempotent paid video generation jobs on 5xx/network reset
     retryBaseDelayMs: options.retryBaseDelayMs,
     apiKey: cfg.apiKey,
     gatewayBaseUrl: baseUrl,
@@ -1607,6 +1607,7 @@ const gatewayProvider = {
   name: 'HTTP AI Gateway (OpenAI / LiteLLM / Vercel AI Gateway)',
   requiresBridge: false,
   bridgeTabs: [],
+  isPaid: true,
   capabilities: {
     image: true,
     video: true,

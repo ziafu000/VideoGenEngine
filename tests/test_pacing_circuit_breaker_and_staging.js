@@ -31,12 +31,12 @@ console.log('=== RUNNING FLOW PACING, CIRCUIT BREAKER & STAGE-ONLY TEST SUITE ==
 
 const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'videogen-antiban-pr2-'));
 
-function createSyntheticMp4(filePath, color = 'navy') {
+function createSyntheticMp4(filePath, color = 'steelblue') {
   fs.mkdirSync(path.dirname(filePath), { recursive: true });
   execFileSync('ffmpeg', [
     '-nostdin', '-y',
     '-f', 'lavfi', '-i', `color=c=${color}:s=320x180:d=1`,
-    '-f', 'lavfi', '-i', 'anullsrc=r=44100:cl=stereo',
+    '-f', 'lavfi', '-i', 'sine=f=440:d=1',
     '-t', '1',
     '-c:v', 'libx264', '-pix_fmt', 'yuv420p',
     '-c:a', 'aac',

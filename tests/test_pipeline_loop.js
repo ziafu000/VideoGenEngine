@@ -199,6 +199,7 @@ async function testFailClosedAndTiktokAccounting() {
       skipBridge: true,
       skipRender: true,
       skipVoice: true,
+      skipQc: true,
       noUpload: false,
       targetPlatform: 'all'
     });
