@@ -3,7 +3,7 @@
 /**
  * engine/providers/open_media.js: Zero-Dependency Keyless Open-Media Stock Provider.
  *
- * Fetches verified Public Domain / CC0 / CC-BY / CC-BY-SA stock photos and video clips
+ * Fetches verified Public Domain / CC0 / CC-BY stock photos and video clips
  * via Node.js 20+ native `fetch` with zero API keys, zero Chrome CDP, and zero npm deps:
  *   - NASA Image and Video Library (`nasa`)
  *   - Wikimedia Commons (`wikimedia`)
@@ -12,8 +12,8 @@
  * Security & Compliance invariants:
  *   - `isPaid: false`, `requiresBridge: false`, `bridgeTabs: []`
  *   - Strict fail-closed license allowlist (`classifyOpenLicense`): accepts ONLY verified
- *     Public Domain / NASA / US Government / CC0 / CC-BY / CC-BY-SA; rejects missing,
- *     unknown, NC, ND, Fair use, or All rights reserved (`OPEN_MEDIA_NO_LICENSED_MATCH`).
+ *     Public Domain / NASA / US Government / CC0 / CC-BY; rejects missing,
+ *     unknown, NC, ND, SA / ShareAlike, Fair use, or All rights reserved (`OPEN_MEDIA_NO_LICENSED_MATCH`).
  *   - Strict SSRF-safe HTTPS URL & redirect validation across an explicit media host
  *     allowlist plus private/loopback/metadata IP and DNS-rebinding guards.
  *   - Bounded download size (`VIDEOGEN_OPEN_MEDIA_MAX_BYTES`, default 200 MB), atomic
@@ -28,6 +28,7 @@ const dns = require('dns');
 const config = require('../config');
 const lifecycle = require('../lifecycle');
 const { probeVideoStream, probeImageStream } = require('../compositor');
+const catalog = require('./catalog');
 const helpers = require('./helpers');
 
 const USER_AGENT = 'VideoGenEngine/2.0 (open-source headless video engine)';
@@ -58,6 +59,7 @@ const RASTER_IMAGE_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp']);
 const RASTER_IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const VIDEO_EXTS = new Set(['.mp4', '.webm', '.ogv', '.mov']);
 const VIDEO_MIMES = new Set(['video/mp4', 'video/webm', 'video/ogg', 'application/ogg', 'video/quicktime']);
+const HARD_REJECT_LICENSE_REASONS = new Set(['non_commercial', 'no_derivatives', 'share_alike', 'restricted_license']);
 
 function normalizeHost(hostname) {
   return String(hostname || '').trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
@@ -287,6 +289,7 @@ function stripHtmlTags(raw) {
     .replace(/&amp;/gi, '&')
     .replace(/&quot;/gi, '"')
     .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&copy;|&#169;|&#x0*a9;/gi, '©')
     .replace(/&lt;/gi, '<')
     .replace(/&gt;/gi, '>')
     .replace(/\s+/g, ' ')
@@ -300,10 +303,10 @@ function stripHtmlTags(raw) {
  *   - Public Domain (`PD`, `Public domain`, `US Government`, `NASA`, `PDM 1.0`)
  *   - `CC0` / `CC0 1.0`
  *   - `CC-BY` (`CC BY 1.0/2.0/2.5/3.0/4.0`)
- *   - `CC-BY-SA` (`CC BY-SA 1.0/2.0/2.5/3.0/4.0`)
  *
  * Rejects missing/unknown licenses, Non-Commercial (`NC`), No-Derivatives (`ND`),
- * `Fair use`, `All rights reserved`, and unverified/copyrighted terms.
+ * ShareAlike (`SA` / `CC-BY-SA`), `Fair use`, `All rights reserved`, and
+ * unverified/copyrighted terms.
  *
  * @param {string|null|undefined} rawLicense
  * @param {string|null} [source=null]
@@ -339,6 +342,17 @@ function classifyOpenLicense(rawLicense, source = null) {
   }
 
   if (
+    /\bshare[- ]?alike\b/i.test(lower) ||
+    /\bsa\b/i.test(lower) ||
+    /(?:^|[\s/_\-])(?:by|nc|cc)[- ]?sa(?=$|[\s/_\-.])/i.test(lower) ||
+    /creativecommons\.org\/licenses\/[^/\s]*sa(?:\/|$)/i.test(lower)
+  ) {
+    return { allowed: false, normalized: null, reason: 'share_alike' };
+  }
+
+  if (
+    /©|\(\s*c\s*\)/i.test(lower) ||
+    /\b(?:not|never|outside|non|isn't|isnt|aren't|arent|cannot|can't|cant|may\s+not(?:\s+be)?|might\s+not(?:\s+be)?|no\s+longer)\b(?:\s+(?:be|in|a|an|the|under|verified|confirmed|considered|deemed|part|of|as|for|to)){0,4}\s+(?:public\s*domain|pd\b|pd[- ]|u\.?s\.?\s*(?:federal\s+)?gov(?:ernment)?|nasa(?:\s+public\s+domain)?|cc[\s-]*0|cc[\s-]*by|creative\s+commons)/i.test(lower) ||
     /all\s+rights?\s+reserved/i.test(lower) ||
     /\bfair\s+use\b/i.test(lower) ||
     /\bpermission\s+required\b/i.test(lower) ||
@@ -346,7 +360,8 @@ function classifyOpenLicense(rawLicense, source = null) {
     /\bin\s+copyright\b/i.test(lower) ||
     /\brestricted\b/i.test(lower) ||
     /\bunknown\b/i.test(lower) ||
-    /\bcopyrighted\b/i.test(lower)
+    /\bcopyrighted\b/i.test(lower) ||
+    /\b(?:pending|unverified|uncertain|disputed)\b/i.test(lower)
   ) {
     return { allowed: false, normalized: null, reason: 'restricted_license' };
   }
@@ -368,9 +383,9 @@ function classifyOpenLicense(rawLicense, source = null) {
 
   // 2b. NASA / US Government / Public Domain
   const isNasaPd = (
-    /\bnasa\s+public\s+domain\b/i.test(lower) ||
+    /^nasa\s+public\s+domain\.?$/i.test(cleaned) ||
     /\bpd[- ]?usgov[- ]?nasa\b/i.test(lower) ||
-    (srcLower === 'nasa' && /^nasa$/i.test(cleaned))
+    (srcLower === 'nasa' && /^nasa\.?$/i.test(cleaned))
   );
   if (isNasaPd) {
     return { allowed: true, normalized: 'NASA Public Domain', reason: 'verified_public_domain' };
@@ -380,26 +395,16 @@ function classifyOpenLicense(rawLicense, source = null) {
     /\bpublic\s*domain\b/i.test(lower) ||
     /creativecommons\.org\/publicdomain\/mark\/1\.0/i.test(lower) ||
     /\bpdm\s*1\.0\b/i.test(lower) ||
-    /\bu\.?s\.?\s*gov(?:ernment)?\b/i.test(lower) ||
-    /\bpd(?:[- ](?:usgov|us|old|self|author|ineligible|shape|textlogo|art|nasa|gov|1923|1996|expired|user)[a-z0-9-]*)?\b/i.test(lower) ||
+    /^(?:works?\s+of\s+(?:the\s+)?)?u\.?s\.?\s*(?:federal\s+)?gov(?:ernment)?(?:\s+works?)?(?:\s+public\s+domain)?\.?$/i.test(cleaned) ||
+    /^pd\.?$/i.test(cleaned) ||
+    /\bpd[- ](?:usgov|us|old|self|author|ineligible|shape|textlogo|art|nasa|gov|1923|1996|expired|user)[a-z0-9-]*\b/i.test(lower) ||
     /\bno\s+(?:known\s+)?copyright(?:\s+restrictions?)?\b/i.test(lower)
   ) {
     const label = (srcLower === 'nasa' || /\bnasa\b/i.test(lower)) ? 'NASA Public Domain' : 'Public Domain';
     return { allowed: true, normalized: label, reason: 'verified_public_domain' };
   }
 
-  // 2c. CC BY-SA (must check before CC BY)
-  const ccBySaUrlMatch = lower.match(/creativecommons\.org\/licenses\/by-sa\/(1\.0|2\.0|2\.5|3\.0|4\.0)(?:\/|$)/i);
-  if (ccBySaUrlMatch) {
-    return { allowed: true, normalized: `CC BY-SA ${ccBySaUrlMatch[1]}`, reason: 'verified_cc_by_sa' };
-  }
-  const ccBySaTextMatch = lower.match(/\bcc[\s-]*by[\s-]*sa(?:\s*(1\.0|2\.0|2\.5|3\.0|4\.0))?\b/i);
-  if (ccBySaTextMatch) {
-    const ver = ccBySaTextMatch[1] ? ` ${ccBySaTextMatch[1]}` : '';
-    return { allowed: true, normalized: `CC BY-SA${ver}`, reason: 'verified_cc_by_sa' };
-  }
-
-  // 2d. CC BY
+  // 2c. CC BY
   const ccByUrlMatch = lower.match(/creativecommons\.org\/licenses\/by\/(1\.0|2\.0|2\.5|3\.0|4\.0)(?:\/|$)/i);
   if (ccByUrlMatch) {
     return { allowed: true, normalized: `CC BY ${ccByUrlMatch[1]}`, reason: 'verified_cc_by' };
@@ -805,7 +810,10 @@ async function openMediaDownloadBuffer(mediaUrl, ctx) {
 
 function pickNasaAssetUrl(manifestItems, modality) {
   const urls = (Array.isArray(manifestItems) ? manifestItems : [])
-    .map(entry => (entry && typeof entry.href === 'string' ? entry.href.trim() : ''))
+    .map(entry => {
+      if (typeof entry === 'string') return entry.trim();
+      return entry && typeof entry.href === 'string' ? entry.href.trim() : '';
+    })
     .filter(Boolean);
 
   if (modality === 'video') {
@@ -831,7 +839,7 @@ function pickNasaAssetUrl(manifestItems, modality) {
   return scored[0] || null;
 }
 
-async function resolveNasaCandidates({ modality, query, pinnedId, ctx, rejected }) {
+async function resolveNasaCandidates({ modality, query, pinnedId, ctx, rejected, sourceErrors = [] }) {
   const mediaType = modality === 'video' ? 'video' : 'image';
   const searchUrl = pinnedId
     ? `https://images-api.nasa.gov/search?nasa_id=${encodeURIComponent(pinnedId)}`
@@ -859,11 +867,26 @@ async function resolveNasaCandidates({ modality, query, pinnedId, ctx, rejected 
     const assetManifestUrl = (typeof item.href === 'string' && item.href.trim())
       ? item.href.trim()
       : `https://images-api.nasa.gov/asset/${encodeURIComponent(meta.nasa_id)}`;
-    // Validate manifest URL strictly (throws PROVIDER_SSRF_BLOCKED immediately on unsafe URLs)
-    const manifestJson = await openMediaJsonFetch(assetManifestUrl, ctx);
-    const manifestItems = manifestJson && manifestJson.collection && Array.isArray(manifestJson.collection.items)
-      ? manifestJson.collection.items
-      : [];
+    let manifestJson;
+    try {
+      manifestJson = await openMediaJsonFetch(assetManifestUrl, ctx);
+    } catch (err) {
+      if (err && (err.code === 'PROVIDER_SSRF_BLOCKED' || err.fatal === true)) {
+        throw err;
+      }
+      sourceErrors.push({
+        source: 'nasa',
+        asset_id: String(meta.nasa_id),
+        code: err && err.code,
+        message: err && err.message ? err.message : String(err)
+      });
+      continue;
+    }
+    const manifestItems = Array.isArray(manifestJson)
+      ? manifestJson
+      : (manifestJson && manifestJson.collection && Array.isArray(manifestJson.collection.items)
+        ? manifestJson.collection.items
+        : []);
 
     const downloadUrl = pickNasaAssetUrl(manifestItems, modality);
     if (!downloadUrl) continue;
@@ -893,11 +916,11 @@ function classifyWikimediaLicense(extmetadata) {
 
   const textCandidates = [shortName, licenseTag, usageTerms].filter(v => stripHtmlTags(v).length > 0);
 
-  // Defense-in-depth: if ANY metadata field signals NC/ND/restricted, fail closed immediately
+  // Defense-in-depth: if ANY metadata field signals NC/ND/SA/restricted, fail closed immediately
   for (const field of [...textCandidates, licenseUrl]) {
     if (!field) continue;
     const probe = classifyOpenLicense(field, 'wikimedia');
-    if (!probe.allowed && ['non_commercial', 'no_derivatives', 'restricted_license'].includes(probe.reason)) {
+    if (!probe.allowed && HARD_REJECT_LICENSE_REASONS.has(probe.reason)) {
       return { ...probe, licenseUrl };
     }
   }
@@ -1025,7 +1048,7 @@ function classifyArchiveLicense(meta) {
 
   for (const field of fields) {
     const probe = classifyOpenLicense(field, 'archive');
-    if (!probe.allowed && ['non_commercial', 'no_derivatives', 'restricted_license'].includes(probe.reason)) {
+    if (!probe.allowed && HARD_REJECT_LICENSE_REASONS.has(probe.reason)) {
       return { ...probe, licenseUrl };
     }
   }
@@ -1044,7 +1067,7 @@ function classifyArchiveLicense(meta) {
   };
 }
 
-async function resolveArchiveCandidates({ modality, query, pinnedId, ctx, rejected }) {
+async function resolveArchiveCandidates({ modality, query, pinnedId, ctx, rejected, sourceErrors = [] }) {
   let itemSpecs = [];
   if (pinnedId) {
     const slashIdx = pinnedId.indexOf('/');
@@ -1062,9 +1085,8 @@ async function resolveArchiveCandidates({ modality, query, pinnedId, ctx, reject
 
     for (const doc of docs) {
       if (!doc || !doc.identifier) continue;
-      // Pre-filter obvious NC/ND/restricted docs before issuing metadata calls
       const preCheck = classifyArchiveLicense(doc);
-      if (!preCheck.allowed && ['non_commercial', 'no_derivatives', 'restricted_license'].includes(preCheck.reason)) {
+      if (!preCheck.allowed && HARD_REJECT_LICENSE_REASONS.has(preCheck.reason)) {
         rejected.push({
           source: 'archive',
           asset_id: String(doc.identifier),
@@ -1080,7 +1102,21 @@ async function resolveArchiveCandidates({ modality, query, pinnedId, ctx, reject
   const candidates = [];
   for (const spec of itemSpecs) {
     const metaUrl = `https://archive.org/metadata/${encodeURIComponent(spec.identifier)}`;
-    const metaJson = await openMediaJsonFetch(metaUrl, ctx);
+    let metaJson;
+    try {
+      metaJson = await openMediaJsonFetch(metaUrl, ctx);
+    } catch (err) {
+      if (err && (err.code === 'PROVIDER_SSRF_BLOCKED' || err.fatal === true)) {
+        throw err;
+      }
+      sourceErrors.push({
+        source: 'archive',
+        asset_id: String(spec.identifier),
+        code: err && err.code,
+        message: err && err.message ? err.message : String(err)
+      });
+      continue;
+    }
     const meta = (metaJson && metaJson.metadata) || {};
 
     const lic = classifyArchiveLicense(meta);
@@ -1161,14 +1197,54 @@ function readAttributionSidecar(assetPath) {
   return null;
 }
 
-function collectAttributionsFromDir(renderDir, shots = []) {
+function removeAttributionSidecar(assetPath) {
+  if (!assetPath) return false;
+  const sidecarPath = getAttributionSidecarPath(assetPath);
+  try {
+    if (fs.existsSync(sidecarPath)) {
+      fs.unlinkSync(sidecarPath);
+      return true;
+    }
+  } catch {}
+  return false;
+}
+
+function isExistingFile(filePath) {
+  try {
+    return Boolean(filePath && fs.existsSync(filePath) && fs.statSync(filePath).isFile());
+  } catch {
+    return false;
+  }
+}
+
+function resolveShotExtensionsForAttribution(shot, storyboard) {
+  if (storyboard && typeof storyboard === 'object') {
+    const modality = catalog.inferModality(shot || {}, storyboard);
+    return modality === 'image' ? ['.png'] : ['.mp4'];
+  }
+  const s = shot && typeof shot === 'object' ? shot : {};
+  const explicitModality = s.modality || s.type;
+  if (typeof explicitModality === 'string') {
+    const norm = explicitModality.trim().toLowerCase();
+    if (norm === 'image') return ['.png'];
+    if (norm === 'video') return ['.mp4'];
+  }
+  if (!s.flow_prompt && s.image_prompt) return ['.png'];
+  return ['.mp4', '.png'];
+}
+
+function collectAttributionsFromDir(renderDir, shots = [], options = {}) {
   if (!renderDir || !fs.existsSync(renderDir)) return [];
   const records = [];
   const seenFiles = new Set();
+  const storyboard = options && options.storyboard && typeof options.storyboard === 'object'
+    ? options.storyboard
+    : null;
 
-  const tryReadForShot = (shotId) => {
-    for (const ext of ['.mp4', '.png']) {
+  const tryReadForShot = (shotId, exts) => {
+    for (const ext of exts) {
       const assetPath = path.join(renderDir, `${shotId}${ext}`);
+      if (!isExistingFile(assetPath)) continue;
       const sidecar = getAttributionSidecarPath(assetPath);
       if (seenFiles.has(sidecar)) continue;
       const rec = readAttributionSidecar(assetPath);
@@ -1179,13 +1255,15 @@ function collectAttributionsFromDir(renderDir, shots = []) {
     }
   };
 
-  if (Array.isArray(shots)) {
+  if (Array.isArray(shots) && shots.length > 0) {
     for (let i = 0; i < shots.length; i++) {
       const s = shots[i] || {};
       const rawId = s.id || `shot_${String(i + 1).padStart(2, '0')}`;
       const shotId = config.sanitizeIdentifier(rawId, `shot_${i + 1}`);
-      tryReadForShot(shotId);
+      const exts = resolveShotExtensionsForAttribution(s, storyboard);
+      tryReadForShot(shotId, exts);
     }
+    return records;
   }
 
   try {
@@ -1193,17 +1271,17 @@ function collectAttributionsFromDir(renderDir, shots = []) {
       .filter(f => f.endsWith('.attribution.json'))
       .sort();
     for (const file of entries) {
-      const fullSidecar = path.join(renderDir, file);
+      const baseAsset = file.replace(/\.attribution\.json$/, '');
+      const assetPath = path.join(renderDir, baseAsset);
+      if (!isExistingFile(assetPath)) continue;
+      const fullSidecar = getAttributionSidecarPath(assetPath);
       if (seenFiles.has(fullSidecar)) continue;
-      try {
-        const parsed = JSON.parse(fs.readFileSync(fullSidecar, 'utf8'));
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && parsed.provider === 'open-media') {
-          const baseAsset = file.replace(/\.attribution\.json$/, '');
-          const shotId = path.basename(baseAsset, path.extname(baseAsset));
-          seenFiles.add(fullSidecar);
-          records.push({ shot_id: shotId, ...parsed });
-        }
-      } catch {}
+      const parsed = readAttributionSidecar(assetPath);
+      if (parsed) {
+        const shotId = path.basename(baseAsset, path.extname(baseAsset));
+        seenFiles.add(fullSidecar);
+        records.push({ shot_id: shotId, ...parsed });
+      }
     }
   } catch {}
 
@@ -1213,7 +1291,7 @@ function collectAttributionsFromDir(renderDir, shots = []) {
 function isNonMp4VideoUrl(urlStr) {
   try {
     const ext = path.extname(new URL(urlStr).pathname).toLowerCase();
-    return ext === '.webm' || ext === '.ogv' || ext === '.ogg';
+    return ext === '.webm' || ext === '.ogv' || ext === '.ogg' || ext === '.mov';
   } catch {
     return false;
   }
@@ -1260,11 +1338,11 @@ async function materializeMediaCandidate(candidate, { outputPath, modality, seen
         });
       }
 
-      // Normalize WebM/OGV videos cleanly to MP4 when targeting .mp4 outputPath
       if (tmpExt !== '.mp4' && path.extname(outputPath).toLowerCase() === '.mp4') {
         lifecycle.runExecFileSync('ffmpeg', [
           '-nostdin', '-y',
           '-i', config.toWinPath(tmpRaw),
+          '-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2',
           '-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p',
           '-c:a', 'aac', '-movflags', '+faststart',
           config.toWinPath(tmpNormalized)
@@ -1423,7 +1501,8 @@ async function resolveAndFetchOpenMedia(modality, options = {}) {
           query,
           pinnedId: selector.mode === 'pinned' ? selector.pinnedId : null,
           ctx,
-          rejected
+          rejected,
+          sourceErrors
         });
       } else if (source === 'wikimedia') {
         candidates = await resolveWikimediaCandidates({
@@ -1439,7 +1518,8 @@ async function resolveAndFetchOpenMedia(modality, options = {}) {
           query,
           pinnedId: selector.mode === 'pinned' ? selector.pinnedId : null,
           ctx,
-          rejected
+          rejected,
+          sourceErrors
         });
       }
     } catch (err) {
@@ -1563,6 +1643,7 @@ module.exports = {
   getAttributionSidecarPath,
   writeAttributionSidecar,
   readAttributionSidecar,
+  removeAttributionSidecar,
   collectAttributionsFromDir,
   validateRequest,
   generateImage,

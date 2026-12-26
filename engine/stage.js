@@ -281,6 +281,7 @@ function collectStagedAttributions({ attributions = null, storyboard = {}, story
     for (const item of attributions) {
       pushRecord(item);
     }
+    return combined;
   }
 
   if (rendersDir && fs.existsSync(rendersDir)) {
@@ -300,11 +301,11 @@ function collectStagedAttributions({ attributions = null, storyboard = {}, story
       const epRenderDir = path.resolve(rendersDir, dirId);
       if (!config.isPathContained(rendersDir, epRenderDir) || epRenderDir === path.resolve(rendersDir)) continue;
       if (!fs.existsSync(epRenderDir)) continue;
-      const found = collectAttributionsFromDir(epRenderDir, sb.shots || []);
+      const found = collectAttributionsFromDir(epRenderDir, sb.shots || [], { storyboard: sb });
       for (const rec of found) {
         pushRecord(rec);
       }
-      if (found.length > 0) break;
+      break;
     }
   }
 

@@ -265,6 +265,19 @@ registerProvider(gatewayProvider);
 registerProvider(geminiProvider);
 registerProvider(openMediaProvider);
 
+function cleanupStaleAttributionSidecars(outFile, providerId) {
+  if (!outFile) return;
+  if (providerId !== 'open-media') {
+    openMediaProvider.removeAttributionSidecar(outFile);
+  }
+  const ext = path.extname(outFile).toLowerCase();
+  const altExt = ext === '.png' ? '.mp4' : (ext === '.mp4' ? '.png' : null);
+  if (altExt) {
+    const altFile = path.join(path.dirname(outFile), `${path.basename(outFile, ext)}${altExt}`);
+    openMediaProvider.removeAttributionSidecar(altFile);
+  }
+}
+
 /**
  * Single image generation entry point via Unified Provider Registry.
  */
@@ -304,7 +317,7 @@ async function generateImage(options = {}) {
     });
   }
 
-  return await provider.generateImage({
+  const imgRes = await provider.generateImage({
     ...options,
     model: target.model,
     modelId: target.modelId,
@@ -312,6 +325,10 @@ async function generateImage(options = {}) {
     provider: provider.id,
     env
   });
+  if (options.outputPath) {
+    cleanupStaleAttributionSidecars(options.outputPath, provider.id);
+  }
+  return imgRes;
 }
 
 /**
@@ -359,7 +376,7 @@ async function generateVideo(options = {}) {
     });
   }
 
-  return await provider.generateVideo({
+  const vidRes = await provider.generateVideo({
     ...options,
     model: target.model,
     modelId: target.modelId,
@@ -368,6 +385,10 @@ async function generateVideo(options = {}) {
     ingredients,
     env
   });
+  if (options.outputPath) {
+    cleanupStaleAttributionSidecars(options.outputPath, provider.id);
+  }
+  return vidRes;
 }
 
 /**
@@ -828,6 +849,7 @@ async function renderStoryboard(sb, options = {}) {
       if (!force) {
         if (isShotImage) {
           if (cachedSkip) {
+            cleanupStaleAttributionSidecars(outFile, target.provider);
             console.log(`[✓] [${index + 1}/${shots.length}] ${shotId}: Đã tồn tại với nội dung & model đồng nhất (${target.qualifiedModel}), bỏ qua.`);
             results.push({
               shotId,
@@ -841,6 +863,7 @@ async function renderStoryboard(sb, options = {}) {
           }
         } else if (fs.existsSync(outFile)) {
           if (cachedSkip) {
+            cleanupStaleAttributionSidecars(outFile, target.provider);
             const existingProbe = cacheDecision.probe;
             console.log(`[✓] [${index + 1}/${shots.length}] ${shotId}: Đã tồn tại & đạt kiểm định ffprobe (${existingProbe.width}x${existingProbe.height}, ${existingProbe.duration.toFixed(2)}s), bỏ qua (dùng --force để render lại).`);
             results.push({
@@ -918,6 +941,7 @@ async function renderStoryboard(sb, options = {}) {
             useJev,
             obstacleFn
           });
+          cleanupStaleAttributionSidecars(outFile, target.provider);
           try { lifecycle.writeFileAtomically(hashFile, contentHash, 'utf8'); } catch {}
           results.push({
             shotId,
@@ -977,6 +1001,7 @@ async function renderStoryboard(sb, options = {}) {
             useJev,
             obstacleFn
           });
+          cleanupStaleAttributionSidecars(outFile, target.provider);
           try { lifecycle.writeFileAtomically(hashFile, contentHash, 'utf8'); } catch {}
           results.push({
             shotId,

@@ -60,6 +60,21 @@ function makeSyntheticMp4(outPath, { color = 'navy', freq = 440, duration = 2 } 
   return fs.readFileSync(outPath);
 }
 
+function makeSyntheticMov(outPath, { width = 321, height = 181, color = 'crimson', freq = 330, duration = 1 } = {}) {
+  fs.mkdirSync(path.dirname(outPath), { recursive: true });
+  execFileSync('ffmpeg', [
+    '-nostdin', '-y',
+    '-f', 'lavfi', '-i', `testsrc2=s=${width}x${height}:r=24:d=${duration}`,
+    '-f', 'lavfi', '-i', `sine=f=${freq}:d=${duration}`,
+    '-vf', `drawbox=x=0:y=0:w=20:h=20:color=${color}@0.9:t=fill`,
+    '-t', String(duration),
+    '-c:v', 'mpeg4', '-q:v', '5',
+    '-c:a', 'aac', '-shortest',
+    config.toWinPath(outPath)
+  ], { stdio: 'ignore' });
+  return fs.readFileSync(outPath);
+}
+
 function makeSyntheticPng(outPath, color = '#1E3A5F') {
   fs.mkdirSync(path.dirname(outPath), { recursive: true });
   execFileSync('ffmpeg', [
@@ -119,6 +134,7 @@ function mockRedirectResponse(location, status = 302) {
     // Generate synthetic media fixtures once
     const mp4Nasa = makeSyntheticMp4(path.join(tmpDir, 'fix_nasa.mp4'), { color: 'blue', freq: 440 });
     const mp4Archive = makeSyntheticMp4(path.join(tmpDir, 'fix_archive.mp4'), { color: 'green', freq: 520 });
+    const movOddWiki = makeSyntheticMov(path.join(tmpDir, 'fix_wiki_odd.mov'), { width: 321, height: 181, color: 'crimson', freq: 330 });
     const pngNasa = makeSyntheticPng(path.join(tmpDir, 'fix_nasa.png'), '#1E3A5F');
     const pngWiki = makeSyntheticPng(path.join(tmpDir, 'fix_wiki.png'), '#8C4A1C');
     const pngArchive = makeSyntheticPng(path.join(tmpDir, 'fix_archive.png'), '#2E6F40');
@@ -184,11 +200,7 @@ function mockRedirectResponse(location, status = 302) {
       ['CC BY 2.0', 'wikimedia', 'CC BY 2.0'],
       ['CC BY 3.0', 'wikimedia', 'CC BY 3.0'],
       ['CC BY 4.0', 'wikimedia', 'CC BY 4.0'],
-      ['https://creativecommons.org/licenses/by/4.0/', 'archive', 'CC BY 4.0'],
-      ['CC BY-SA 2.0', 'wikimedia', 'CC BY-SA 2.0'],
-      ['CC BY-SA 3.0', 'wikimedia', 'CC BY-SA 3.0'],
-      ['CC BY-SA 4.0', 'wikimedia', 'CC BY-SA 4.0'],
-      ['https://creativecommons.org/licenses/by-sa/4.0/', 'archive', 'CC BY-SA 4.0']
+      ['https://creativecommons.org/licenses/by/4.0/', 'archive', 'CC BY 4.0']
     ];
     for (const [raw, src, expectedNorm] of acceptedCases) {
       const res = openMedia.classifyOpenLicense(raw, src);
@@ -207,10 +219,30 @@ function mockRedirectResponse(location, status = 302) {
       ['https://creativecommons.org/licenses/by-nc/4.0/', 'archive', 'non_commercial'],
       ['CC BY-ND 4.0', 'wikimedia', 'no_derivatives'],
       ['https://creativecommons.org/licenses/by-nd/4.0/', 'archive', 'no_derivatives'],
+      ['CC BY-SA 2.0', 'wikimedia', 'share_alike'],
+      ['CC BY-SA 3.0', 'wikimedia', 'share_alike'],
+      ['CC BY-SA 4.0', 'wikimedia', 'share_alike'],
+      ['CC-BY-SA', 'wikimedia', 'share_alike'],
+      ['Creative Commons Attribution-ShareAlike 4.0', 'wikimedia', 'share_alike'],
+      ['https://creativecommons.org/licenses/by-sa/4.0/', 'archive', 'share_alike'],
       ['Fair use', 'wikimedia', 'restricted_license'],
       ['All rights reserved', 'archive', 'restricted_license'],
       ['Copyrighted free use', 'wikimedia', 'restricted_license'],
       ['Editorial use only', 'wikimedia', 'restricted_license'],
+      ['Not in the public domain', 'wikimedia', 'restricted_license'],
+      ['This file is not public domain', 'archive', 'restricted_license'],
+      ['May not be in the public domain', 'wikimedia', 'restricted_license'],
+      ['Outside the public domain', 'wikimedia', 'restricted_license'],
+      ['© 2024 Example Corp. Not a US Government work.', 'wikimedia', 'restricted_license'],
+      ['(c) 2024 Example Corp. Public domain', 'archive', 'restricted_license'],
+      ['&copy; 2024 Example Corp', 'wikimedia', 'restricted_license'],
+      ['Not PD', 'wikimedia', 'restricted_license'],
+      ['PD status pending', 'wikimedia', 'restricted_license'],
+      ['Public domain status pending', 'archive', 'restricted_license'],
+      ['Not CC BY 4.0', 'wikimedia', 'restricted_license'],
+      ['Not NASA Public Domain', 'nasa', 'restricted_license'],
+      ['File is PD', 'wikimedia', 'unverified_license'],
+      ['US Government contractor agreement', 'wikimedia', 'unverified_license'],
       ['Proprietary custom license', 'archive', 'unverified_license']
     ];
     for (const [raw, src, expectedReason] of rejectedCases) {
@@ -530,7 +562,244 @@ function mockRedirectResponse(location, status = 302) {
     });
     assert.deepStrictEqual(autoOrderCalled, ['nasa', 'wikimedia', 'archive'], 'auto mode must query nasa -> wikimedia -> archive in order');
     assert.strictEqual(autoRes.source, 'archive');
-    console.log('  [PASS] NASA, Wikimedia, Internet Archive & auto source order verified.\n');
+
+    // 4f. Real NASA collection.json string-array manifest contract (independent oracle: images-assets.nasa.gov/.../collection.json)
+    const nasaCollectionArrayFetch = async (url) => {
+      const u = String(url);
+      if (u.startsWith('https://images-api.nasa.gov/search')) {
+        if (u.includes('media_type=video')) {
+          return mockJsonResponse({
+            collection: {
+              items: [{
+                href: 'https://images-assets.nasa.gov/video/NHQ_2024_01/collection.json',
+                data: [{
+                  nasa_id: 'NHQ_2024_01',
+                  media_type: 'video',
+                  title: 'ISS Earth Horizon Flyover',
+                  center: 'HQ'
+                }]
+              }]
+            }
+          });
+        }
+        return mockJsonResponse({
+          collection: {
+            items: [{
+              href: 'https://images-assets.nasa.gov/image/PIA99001/collection.json',
+              data: [{
+                nasa_id: 'PIA99001',
+                media_type: 'image',
+                title: 'Mars Crater Rim',
+                photographer: 'NASA/JPL'
+              }]
+            }]
+          }
+        });
+      }
+      if (u === 'https://images-assets.nasa.gov/video/NHQ_2024_01/collection.json') {
+        return mockJsonResponse([
+          'https://images-assets.nasa.gov/video/NHQ_2024_01/NHQ_2024_01~thumb.jpg',
+          'https://images-assets.nasa.gov/video/NHQ_2024_01/NHQ_2024_01~medium.mp4',
+          'https://images-assets.nasa.gov/video/NHQ_2024_01/NHQ_2024_01~large.mp4'
+        ]);
+      }
+      if (u === 'https://images-assets.nasa.gov/image/PIA99001/collection.json') {
+        return mockJsonResponse([
+          'https://images-assets.nasa.gov/image/PIA99001/PIA99001~thumb.jpg',
+          'https://images-assets.nasa.gov/image/PIA99001/PIA99001~large.png'
+        ]);
+      }
+      if (u === 'https://images-assets.nasa.gov/video/NHQ_2024_01/NHQ_2024_01~large.mp4') {
+        return mockBinaryResponse(mp4Nasa);
+      }
+      if (u === 'https://images-assets.nasa.gov/image/PIA99001/PIA99001~large.png') {
+        return mockBinaryResponse(pngNasa);
+      }
+      throw new Error(`Unexpected NASA collection.json fetch URL: ${u}`);
+    };
+    const nasaArrayVidOut = path.join(tmpDir, 'out_nasa_array_vid.mp4');
+    const nasaArrayVidRes = await openMedia.generateVideo({
+      prompt: 'ISS earth flyover',
+      model: 'nasa',
+      outputPath: nasaArrayVidOut,
+      fetchFn: nasaCollectionArrayFetch
+    });
+    assert.strictEqual(nasaArrayVidRes.asset_id, 'NHQ_2024_01');
+    assert.strictEqual(nasaArrayVidRes.license, 'NASA Public Domain');
+    assert.ok(fs.existsSync(nasaArrayVidOut));
+
+    const nasaArrayImgOut = path.join(tmpDir, 'out_nasa_array_img.png');
+    const nasaArrayImgRes = await openMedia.generateImage({
+      prompt: 'Mars crater rim',
+      model: 'nasa',
+      outputPath: nasaArrayImgOut,
+      fetchFn: nasaCollectionArrayFetch
+    });
+    assert.strictEqual(nasaArrayImgRes.asset_id, 'PIA99001');
+    assert.ok(fs.existsSync(nasaArrayImgOut));
+
+    // 4g. Per-item manifest/metadata failure isolation in NASA and Internet Archive
+    const nasaPartialFailFetch = async (url) => {
+      const u = String(url);
+      if (u.startsWith('https://images-api.nasa.gov/search')) {
+        return mockJsonResponse({
+          collection: {
+            items: [
+              {
+                href: 'https://images-assets.nasa.gov/image/GOOD1/collection.json',
+                data: [{ nasa_id: 'GOOD1', media_type: 'image', title: 'Valid First Item', center: 'JPL' }]
+              },
+              {
+                href: 'https://images-assets.nasa.gov/image/BROKEN2/collection.json',
+                data: [{ nasa_id: 'BROKEN2', media_type: 'image', title: 'Broken Second Item', center: 'JPL' }]
+              }
+            ]
+          }
+        });
+      }
+      if (u === 'https://images-assets.nasa.gov/image/GOOD1/collection.json') {
+        return mockJsonResponse(['https://images-assets.nasa.gov/image/GOOD1/GOOD1~large.png']);
+      }
+      if (u === 'https://images-assets.nasa.gov/image/BROKEN2/collection.json') {
+        return mockJsonResponse({ error: 'not found' }, 404);
+      }
+      if (u === 'https://images-assets.nasa.gov/image/GOOD1/GOOD1~large.png') {
+        return mockBinaryResponse(pngNasa);
+      }
+      throw new Error(`Unexpected NASA partial-fail URL: ${u}`);
+    };
+    const nasaIsolatedOut = path.join(tmpDir, 'out_nasa_isolated.png');
+    const nasaIsolatedRes = await openMedia.generateImage({
+      prompt: 'nebula isolated test',
+      model: 'nasa',
+      outputPath: nasaIsolatedOut,
+      maxRetries: 0,
+      fetchFn: nasaPartialFailFetch
+    });
+    assert.strictEqual(nasaIsolatedRes.asset_id, 'GOOD1', 'Broken second NASA manifest must not discard valid first candidate');
+
+    const archivePartialFailFetch = async (url) => {
+      const u = String(url);
+      if (u.startsWith('https://archive.org/advancedsearch.php')) {
+        return mockJsonResponse({
+          response: {
+            docs: [
+              { identifier: 'good_archive_item', title: 'Good Archive Item', licenseurl: 'https://creativecommons.org/publicdomain/mark/1.0/' },
+              { identifier: 'broken_archive_item', title: 'Broken Archive Item', licenseurl: 'https://creativecommons.org/publicdomain/mark/1.0/' }
+            ]
+          }
+        });
+      }
+      if (u === 'https://archive.org/metadata/good_archive_item') {
+        return mockJsonResponse({
+          metadata: { title: 'Good Archive Item', creator: 'Archive PD', licenseurl: 'https://creativecommons.org/publicdomain/mark/1.0/' },
+          files: [{ name: 'frame.png', format: 'PNG' }]
+        });
+      }
+      if (u === 'https://archive.org/metadata/broken_archive_item') {
+        return {
+          ok: true,
+          status: 200,
+          headers: { get: () => 'application/json' },
+          text: async () => '{invalid json'
+        };
+      }
+      if (u === 'https://archive.org/download/good_archive_item/frame.png') {
+        return mockBinaryResponse(pngArchive);
+      }
+      throw new Error(`Unexpected Archive partial-fail URL: ${u}`);
+    };
+    const archIsolatedOut = path.join(tmpDir, 'out_archive_isolated.png');
+    const archIsolatedRes = await openMedia.generateImage({
+      prompt: 'archive isolated test',
+      model: 'archive',
+      outputPath: archIsolatedOut,
+      maxRetries: 0,
+      fetchFn: archivePartialFailFetch
+    });
+    assert.strictEqual(archIsolatedRes.asset_id, 'good_archive_item', 'Broken Archive metadata item must not discard valid sibling candidate');
+
+    // SSRF-blocked manifest URL on second item must still abort immediately (never swallowed)
+    const nasaSsrfSecondItemFetch = async (url) => {
+      const u = String(url);
+      if (u.startsWith('https://images-api.nasa.gov/search')) {
+        return mockJsonResponse({
+          collection: {
+            items: [
+              {
+                href: 'https://images-assets.nasa.gov/image/GOOD1/collection.json',
+                data: [{ nasa_id: 'GOOD1', media_type: 'image', title: 'Valid First' }]
+              },
+              {
+                href: 'https://169.254.169.254/latest/meta-data/',
+                data: [{ nasa_id: 'SSRF2', media_type: 'image', title: 'SSRF Second' }]
+              }
+            ]
+          }
+        });
+      }
+      if (u === 'https://images-assets.nasa.gov/image/GOOD1/collection.json') {
+        return mockJsonResponse(['https://images-assets.nasa.gov/image/GOOD1/GOOD1~large.png']);
+      }
+      throw new Error(`SSRF URL should never be fetched: ${u}`);
+    };
+    await assert.rejects(
+      () => openMedia.generateImage({
+        prompt: 'ssrf second item test',
+        model: 'nasa',
+        outputPath: path.join(tmpDir, 'out_nasa_ssrf_second.png'),
+        fetchFn: nasaSsrfSecondItemFetch
+      }),
+      (err) => err && err.code === 'PROVIDER_SSRF_BLOCKED'
+    );
+
+    // 4h. Odd-dimension QuickTime .mov candidate normalized to H.264/MP4 with even dimensions
+    const movNormalizeFetch = async (url) => {
+      const u = String(url);
+      if (u.startsWith('https://commons.wikimedia.org/w/api.php')) {
+        return mockJsonResponse({
+          query: {
+            pages: [{
+              title: 'File:Odd_Sample.mov',
+              imageinfo: [{
+                url: 'https://upload.wikimedia.org/wikipedia/commons/9/99/Odd_Sample.mov',
+                descriptionurl: 'https://commons.wikimedia.org/wiki/File:Odd_Sample.mov',
+                mime: 'video/quicktime',
+                extmetadata: {
+                  LicenseShortName: { value: 'CC0 1.0' },
+                  Artist: { value: 'Open Contributor' }
+                }
+              }]
+            }]
+          }
+        });
+      }
+      if (u === 'https://upload.wikimedia.org/wikipedia/commons/9/99/Odd_Sample.mov') {
+        return mockBinaryResponse(movOddWiki);
+      }
+      throw new Error(`Unexpected .mov fetch URL: ${u}`);
+    };
+    const movNormalizedOut = path.join(tmpDir, 'out_wiki_mov_norm.mp4');
+    const movNormalizedRes = await openMedia.generateVideo({
+      prompt: 'odd dimension quicktime sample',
+      model: 'wikimedia',
+      outputPath: movNormalizedOut,
+      fetchFn: movNormalizeFetch
+    });
+    assert.strictEqual(movNormalizedRes.width % 2, 0, `Normalized width must be even, got ${movNormalizedRes.width}`);
+    assert.strictEqual(movNormalizedRes.height % 2, 0, `Normalized height must be even, got ${movNormalizedRes.height}`);
+    assert.strictEqual(movNormalizedRes.width, 320);
+    assert.strictEqual(movNormalizedRes.height, 180);
+    const ffprobeNorm = JSON.parse(execFileSync('ffprobe', [
+      '-v', 'error',
+      '-show_entries', 'format=format_name:stream=codec_name,width,height',
+      '-select_streams', 'v:0',
+      '-of', 'json',
+      config.toWinPath(movNormalizedOut)
+    ], { encoding: 'utf8' }));
+    assert.strictEqual(ffprobeNorm.streams[0].codec_name, 'h264', 'Normalized .mov output must be H.264');
+    assert.ok(String(ffprobeNorm.format.format_name || '').includes('mp4'), 'Normalized .mov output must be an MP4 container');
+    console.log('  [PASS] NASA, Wikimedia, Internet Archive, collection.json arrays, per-item isolation & .mov normalization verified.\n');
 
     // =========================================================================
     // Test 5: Fail-closed `OPEN_MEDIA_NO_LICENSED_MATCH` when all fail license
@@ -557,6 +826,17 @@ function mockRedirectResponse(location, status = 302) {
                   mime: 'image/png',
                   extmetadata: {}
                 }]
+              },
+              {
+                title: 'File:ShareAlikeConflict.png',
+                imageinfo: [{
+                  url: 'https://upload.wikimedia.org/wikipedia/commons/c/ShareAlikeConflict.png',
+                  mime: 'image/png',
+                  extmetadata: {
+                    LicenseShortName: { value: 'CC BY 4.0' },
+                    LicenseUrl: { value: 'https://creativecommons.org/licenses/by-sa/4.0/' }
+                  }
+                }]
               }
             ]
           }
@@ -573,7 +853,7 @@ function mockRedirectResponse(location, status = 302) {
         outputPath: failOut,
         fetchFn: allUnlicensedFetch
       }),
-      (err) => err && err.code === 'OPEN_MEDIA_NO_LICENSED_MATCH' && Array.isArray(err.rejectedCandidates) && err.rejectedCandidates.length === 2
+      (err) => err && err.code === 'OPEN_MEDIA_NO_LICENSED_MATCH' && Array.isArray(err.rejectedCandidates) && err.rejectedCandidates.length === 3
     );
     assert.strictEqual(fs.existsSync(failOut), false, 'Must not leave media file on disk on license rejection');
     assert.strictEqual(fs.existsSync(`${failOut}.attribution.json`), false, 'Must not write attribution sidecar on failure');
@@ -798,7 +1078,130 @@ function mockRedirectResponse(location, status = 302) {
     });
     const plainMeta = JSON.parse(fs.readFileSync(plainStage.metadataPath, 'utf8'));
     assert.strictEqual(plainMeta.attributions, undefined, 'Non-open-media staging metadata must omit attributions');
-    console.log('  [PASS] Cache-hit attribution, stage.js propagation & --max-paid-calls 0 verified.\n');
+
+    // Stale/orphaned attribution sidecar leak prevention:
+    // (a) Explicit empty attributions[] passed to stagePublishBundle is authoritative (never re-merges disk sidecars)
+    const explicitEmptyStage = stage.stagePublishBundle({
+      videoPath: masterVideo,
+      storyboard: omStoryboard,
+      storyboardId: 'open_media_space_ep',
+      channel: 'explicit_empty_check',
+      attributions: [],
+      rendersDir,
+      outputDir,
+      extractFallbackThumbnail: false
+    });
+    const explicitEmptyMeta = JSON.parse(fs.readFileSync(explicitEmptyStage.metadataPath, 'utf8'));
+    assert.strictEqual(explicitEmptyMeta.attributions, undefined, 'Explicit attributions: [] must not merge stale disk sidecars');
+
+    // (b) Removing shot_02 from storyboard scopes disk sidecar discovery to active shots only
+    const trimmedStoryboard = {
+      ...omStoryboard,
+      shots: [omStoryboard.shots[0]]
+    };
+    const trimmedStage = stage.stagePublishBundle({
+      videoPath: masterVideo,
+      storyboard: trimmedStoryboard,
+      storyboardId: 'open_media_space_ep',
+      channel: 'trimmed_shots_check',
+      rendersDir,
+      outputDir,
+      extractFallbackThumbnail: false
+    });
+    const trimmedMeta = JSON.parse(fs.readFileSync(trimmedStage.metadataPath, 'utf8'));
+    assert.strictEqual(trimmedMeta.attributions.length, 1, 'Removed shot_02 sidecar must not leak into staged metadata');
+    assert.strictEqual(trimmedMeta.attributions[0].shot_id, 'shot_01');
+
+    // (c) Switching shot_02 to a non-open-media provider deletes its stale .attribution.json sidecar,
+    //     and switching shot_01 modality from video (.mp4) to image (.png) deletes shot_01.mp4.attribution.json
+    const epRenderDir = path.join(rendersDir, 'open_media_space_ep');
+    providers.registerProvider({
+      id: 'mock-non-om-test',
+      name: 'Mock Non-Open-Media',
+      requiresBridge: false,
+      isPaid: false,
+      capabilities: { image: true, video: true },
+      generateImage: async ({ outputPath }) => {
+        fs.writeFileSync(outputPath, pngWiki);
+        return { path: outputPath };
+      },
+      generateVideo: async ({ outputPath }) => {
+        fs.writeFileSync(outputPath, mp4Archive);
+        return { path: outputPath };
+      }
+    });
+    try {
+      const switchedStoryboard = {
+        ...omStoryboard,
+        shots: [
+          { id: 'shot_01', type: 'image', duration_sec: 3, provider: 'open-media', open_media_id: 'nasa:IMG999', prompt: 'Saturn rings' },
+          { id: 'shot_02', duration_sec: 3, provider: 'mock-non-om-test', prompt: 'Synthetic replacement' }
+        ]
+      };
+      const switchedRun = await providers.renderStoryboard(switchedStoryboard, {
+        rendersDir,
+        fetchFn: mockFetch,
+        env: {}
+      });
+      assert.strictEqual(switchedRun.failedCount, 0);
+      assert.strictEqual(switchedRun.attributions.length, 1);
+      assert.strictEqual(switchedRun.attributions[0].shot_id, 'shot_01');
+      assert.strictEqual(switchedRun.attributions[0].asset_id, 'IMG999');
+      assert.strictEqual(
+        fs.existsSync(path.join(epRenderDir, 'shot_02.mp4.attribution.json')),
+        false,
+        'Overwriting shot_02 with non-open-media provider must delete stale shot_02.mp4.attribution.json'
+      );
+      assert.strictEqual(
+        fs.existsSync(path.join(epRenderDir, 'shot_01.mp4.attribution.json')),
+        false,
+        'Switching shot_01 from video (.mp4) to image (.png) must delete stale shot_01.mp4.attribution.json'
+      );
+
+      // Orphaned sidecar whose asset file was deleted must be ignored by collectAttributionsFromDir
+      const orphanDir = path.join(tmpDir, 'orphan_renders');
+      fs.mkdirSync(orphanDir, { recursive: true });
+      openMedia.writeAttributionSidecar(path.join(orphanDir, 'ghost_shot.mp4'), {
+        provider: 'open-media',
+        source: 'nasa',
+        asset_id: 'GHOST1',
+        title: 'Deleted Asset',
+        creator: 'NASA',
+        license: 'NASA Public Domain',
+        license_url: '',
+        source_url: '',
+        media_type: 'video',
+        fetched_at: new Date().toISOString()
+      });
+      assert.deepStrictEqual(
+        openMedia.collectAttributionsFromDir(orphanDir, [{ id: 'ghost_shot' }]),
+        [],
+        'collectAttributionsFromDir must ignore sidecars when the asset file does not exist'
+      );
+      assert.deepStrictEqual(
+        openMedia.collectAttributionsFromDir(orphanDir, []),
+        [],
+        'collectAttributionsFromDir fallback sweep must also ignore sidecars without an existing asset file'
+      );
+
+      // Standalone staging from disk after provider/modality switch reflects only active shot_01 image attribution
+      const postSwitchStage = stage.stagePublishBundle({
+        videoPath: masterVideo,
+        storyboard: switchedStoryboard,
+        storyboardId: 'open_media_space_ep',
+        channel: 'post_switch_check',
+        rendersDir,
+        outputDir,
+        extractFallbackThumbnail: false
+      });
+      const postSwitchMeta = JSON.parse(fs.readFileSync(postSwitchStage.metadataPath, 'utf8'));
+      assert.strictEqual(postSwitchMeta.attributions.length, 1);
+      assert.strictEqual(postSwitchMeta.attributions[0].shot_id, 'shot_01');
+      assert.strictEqual(postSwitchMeta.attributions[0].asset_id, 'IMG999');
+    } finally {
+      providers.unregisterProvider('mock-non-om-test');
+    }
+    console.log('  [PASS] Cache-hit attribution, stale sidecar cleanup, stage.js propagation & --max-paid-calls 0 verified.\n');
 
     // =========================================================================
     // Test 8: Schema & validator checks for `shots[].open_media_id`
