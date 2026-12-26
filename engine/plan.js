@@ -4,7 +4,8 @@
  * engine/plan.js: Zero-Side-Effect Production Preflight & Execution Planner (`./videogen plan`).
  *
  * Runs schema/linter validation first, resolves the 5-level provider/model override chain
- * (CLI > Shot > Storyboard > .env > Default), computes runtime/narration/3D/publish scope,
+ * (CLI > Shot > Storyboard > .env > Default), estimates billable remote API calls against
+ * `--max-paid-calls` / `VIDEOGEN_MAX_PAID_CALLS`, computes runtime/narration/3D/publish scope,
  * checks required env vars and optional Python packages read-only (bounded timeout), and
  * outputs exact fix_command, lighter CPU fallback_suggestion, and next_step before spending
  * API quota or render time.

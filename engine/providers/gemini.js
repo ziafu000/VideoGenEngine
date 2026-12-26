@@ -20,6 +20,7 @@
  *   - Locks default base URL to `https://generativelanguage.googleapis.com`; loopback override allowed
  *     ONLY via explicit injected `options.baseUrl` (never untrusted storyboard URLs) to prevent API-key SSRF.
  *   - Enforces symlink-safe path containment & byte limits on local media and atomic writes (`lifecycle.writeFileAtomically`).
+ *   - Non-idempotent paid video-generation POST creation forces `maxRetries: 0` (keeping read-only GET poll/download retries intact).
  */
 
 const fs = require('fs');

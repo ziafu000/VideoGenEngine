@@ -7,8 +7,8 @@
  *   - Unified master assembly via `compositor.assembleStoryboard()` (video-concat, static-cuts, silent-cinema)
  *   - Per-storyboard atomic lockfile protection (`engine/lifecycle.js`)
  *   - Selective render Chrome CDP bridge preflight (skipped when render/TTS are headless) & fail-closed publish CDP isolation preflight
- *   - Fail-closed defaults on shot/TTS/assembly errors (opt-in `allowPartial`)
- *   - Bounded random inter-episode pacing (`FLOW_JITTER_MIN_MS`/`FLOW_JITTER_MAX_MS`) & fail-closed Flow circuit-breaker halt propagation
+ *   - Fail-closed defaults on shot/TTS/assembly errors (opt-in `allowPartial`), pre-upload FFmpeg QC gate (`engine/qc.js`, opt-out `skipQc`), and shared `--max-paid-calls` budget (`PaidCallBudget`)
+ *   - Bounded random inter-episode pacing (`FLOW_JITTER_MIN_MS`/`FLOW_JITTER_MAX_MS`) & fail-closed Flow circuit-breaker / paid-budget halt propagation
  *   - Optional synchronization to Windows Downloads
  *   - Multi-platform distribution / upload (YouTube Studio, Facebook Reels, and/or TikTok Studio) or local `--stage-only` bundle export (`engine/stage.js`)
  *

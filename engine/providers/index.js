@@ -7,6 +7,7 @@
  * Enforces:
  *   - 5-level override resolution (`CLI > Shot > Storyboard > .env > Default`)
  *   - Pre-render fail-fast capability validation (`image`, `video`, `video_ingredients`, `character_sheet`, `llm`)
+ *   - Fail-closed paid-call budget cap (`--max-paid-calls` / `VIDEOGEN_MAX_PAID_CALLS`, `PaidCallBudget`) before billable remote calls
  *   - Content-hash caching incorporating `provider` and normalized `model`
  *   - Shared post-render MD5 zero-dupe guard and `ffprobe` validation
  */
