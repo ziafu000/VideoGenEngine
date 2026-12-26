@@ -287,7 +287,7 @@ def extract_waveform_and_sr(result, default_sr: int = 24000):
 
 
 def save_wav_audio(wav, sample_rate: int, temp_wav: Path):
-    """Save waveform array/tensor to WAV using soundfile (with torchaudio/wave fallback)."""
+    """Save waveform array/tensor to WAV using soundfile (with torchaudio fallback)."""
     data = wav
     if hasattr(data, "detach"):
         data = data.detach().cpu().numpy()

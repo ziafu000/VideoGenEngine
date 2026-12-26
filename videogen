@@ -13,7 +13,7 @@
  *   ./videogen plan <sb> [--json]          Zero-side-effect execution plan & dependency preflight
  *   ./videogen bridge [status]             Check or start optional Chrome CDP bridge
  *   ./videogen render <storyboard> [shots] Render visuals via Unified Provider Registry
- *   ./videogen voice <storyboard> [shots]  Synthesize narration (VieNeu, Chatterbox, F5-TTS, ElevenLabs, auto)
+ *   ./videogen voice <storyboard> [shots]  Synthesize narration (VieNeu, Chatterbox, OmniVoice, Qwen3-TTS, Kokoro, F5-TTS, ElevenLabs, auto)
  *   ./videogen subs <storyboard>           Generate Dual-Zone or Kinetic Shorts ASS subtitles
  *   ./videogen assemble <storyboard>       Composite clips/stills, mix audio, burn subtitles
  *   ./videogen verify <video> [timestamps] Extract verification keyframes

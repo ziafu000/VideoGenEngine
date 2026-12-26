@@ -18,9 +18,9 @@
   },
 
   "voice": {
-    "provider": "${auto_OR_chatterbox_OR_vieneu_OR_f5-tts_OR_elevenlabs}",
+    "provider": "${auto_OR_chatterbox_OR_vieneu_OR_omnivoice_OR_qwen3-tts_OR_kokoro_OR_f5-tts_OR_elevenlabs}",
     "profile": "${VOICE_PROFILE_ID}",
-    "language": "${LANGUAGE_CODE:en|vi}",
+    "language": "${LANGUAGE_CODE:en|vi|multi}",
     "target_density_wps": 2.5,
     "settings": {
       "backend": "auto",
