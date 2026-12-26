@@ -307,13 +307,17 @@ function buildStarterStoryboard(options = {}) {
   };
 
   if (!isSilent) {
+    const presetTtsProvider = typeof presetVoice.provider === 'string'
+      ? presetVoice.provider.trim().toLowerCase()
+      : '';
+    const samePresetTts = !presetTtsProvider || presetTtsProvider === tts;
     const voiceObj = {
       provider: tts,
       language: lang,
       target_density_wps: typeof presetVoice.target_density_wps === 'number' ? presetVoice.target_density_wps : 2.5
     };
     if (tts === 'vieneu') {
-      voiceObj.profile = typeof presetVoice.profile === 'string' && presetVoice.profile.trim()
+      voiceObj.profile = samePresetTts && typeof presetVoice.profile === 'string' && presetVoice.profile.trim()
         ? presetVoice.profile.trim()
         : 'default';
       voiceObj.settings = {
@@ -330,10 +334,10 @@ function buildStarterStoryboard(options = {}) {
       };
     }
     if (tts === 'omnivoice') {
-      voiceObj.model = typeof presetVoice.model === 'string' && presetVoice.model.trim()
+      voiceObj.model = samePresetTts && typeof presetVoice.model === 'string' && presetVoice.model.trim()
         ? presetVoice.model.trim()
         : 'k2-fsa/OmniVoice';
-      voiceObj.voice_design = typeof presetVoice.voice_design === 'string' && presetVoice.voice_design.trim()
+      voiceObj.voice_design = samePresetTts && typeof presetVoice.voice_design === 'string' && presetVoice.voice_design.trim()
         ? presetVoice.voice_design.trim()
         : 'warm, clear, neutral narrator, moderate pitch';
       voiceObj.settings = {
@@ -342,13 +346,13 @@ function buildStarterStoryboard(options = {}) {
       };
     }
     if (tts === 'qwen3-tts') {
-      voiceObj.model = typeof presetVoice.model === 'string' && presetVoice.model.trim()
+      voiceObj.model = samePresetTts && typeof presetVoice.model === 'string' && presetVoice.model.trim()
         ? presetVoice.model.trim()
         : 'Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice';
-      voiceObj.speaker = typeof presetVoice.speaker === 'string' && presetVoice.speaker.trim()
+      voiceObj.speaker = samePresetTts && typeof presetVoice.speaker === 'string' && presetVoice.speaker.trim()
         ? presetVoice.speaker.trim()
         : 'Vivian';
-      voiceObj.instruct = typeof presetVoice.instruct === 'string' && presetVoice.instruct.trim()
+      voiceObj.instruct = samePresetTts && typeof presetVoice.instruct === 'string' && presetVoice.instruct.trim()
         ? presetVoice.instruct.trim()
         : 'Clear, natural documentary narration with balanced pacing.';
       voiceObj.settings = {
@@ -356,7 +360,7 @@ function buildStarterStoryboard(options = {}) {
       };
     }
     if (tts === 'kokoro') {
-      voiceObj.voice = typeof presetVoice.voice === 'string' && presetVoice.voice.trim()
+      voiceObj.voice = samePresetTts && typeof presetVoice.voice === 'string' && presetVoice.voice.trim()
         ? presetVoice.voice.trim()
         : 'af_heart';
       voiceObj.settings = {
@@ -365,7 +369,7 @@ function buildStarterStoryboard(options = {}) {
       };
     }
     if (tts === 'elevenlabs') {
-      storyboard.voice_profiles = isPlainObject(preset.voice_profiles)
+      storyboard.voice_profiles = samePresetTts && isPlainObject(preset.voice_profiles)
         ? preset.voice_profiles
         : { narrator: { voice: 'Brian', speed: 1.0 } };
     }

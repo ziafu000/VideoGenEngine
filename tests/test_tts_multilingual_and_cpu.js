@@ -247,6 +247,74 @@ function runCli(args, envOverrides = {}) {
       });
       assert.strictEqual(planReady.readiness, 'ready');
     }
+
+    // Channel preset TTS override must not leak provider-specific fields across different TTS engines
+    const cbPreset = {
+      voice: {
+        provider: 'chatterbox',
+        model: 'turbo',
+        voice_design: 'wrong_design',
+        speaker: 'WrongSpeaker',
+        instruct: 'wrong_instruct',
+        voice: 'WrongVoice',
+        profile: 'wrong_profile'
+      },
+      voice_profiles: { narrator: { voice: 'ForeignVoice', speed: 1.2 } }
+    };
+    const omniFromCb = initMod.buildStarterStoryboard({ slug: 'omni_over_cb', lang: 'multi', visual: 'gemini', tts: 'omnivoice', preset: cbPreset });
+    assert.strictEqual(omniFromCb.storyboard.voice.model, 'k2-fsa/OmniVoice');
+    assert.notStrictEqual(omniFromCb.storyboard.voice.voice_design, 'wrong_design');
+
+    const qwenFromCb = initMod.buildStarterStoryboard({ slug: 'qwen_over_cb', lang: 'en', visual: 'gemini', tts: 'qwen3-tts', preset: cbPreset });
+    assert.strictEqual(qwenFromCb.storyboard.voice.model, 'Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice');
+    assert.strictEqual(qwenFromCb.storyboard.voice.speaker, 'Vivian');
+    assert.notStrictEqual(qwenFromCb.storyboard.voice.instruct, 'wrong_instruct');
+
+    const kokoroFromVn = initMod.buildStarterStoryboard({
+      slug: 'kokoro_over_vn',
+      lang: 'en',
+      visual: 'gemini',
+      tts: 'kokoro',
+      preset: { voice: { provider: 'vieneu', voice: 'ForeignPresetVoice', profile: 'vn_custom' } }
+    });
+    assert.strictEqual(kokoroFromVn.storyboard.voice.voice, 'af_heart');
+
+    const vnFromCb = initMod.buildStarterStoryboard({ slug: 'vn_over_cb', lang: 'vi', visual: 'gemini', tts: 'vieneu', preset: cbPreset });
+    assert.strictEqual(vnFromCb.storyboard.voice.profile, 'default');
+
+    const elFromCb = initMod.buildStarterStoryboard({ slug: 'el_over_cb', lang: 'en', visual: 'gemini', tts: 'elevenlabs', preset: cbPreset });
+    assert.strictEqual(elFromCb.storyboard.voice_profiles.narrator.voice, 'Brian');
+
+    // Same-provider presets still inherit provider-specific fields
+    const omniSamePreset = initMod.buildStarterStoryboard({
+      slug: 'omni_same',
+      lang: 'vi',
+      visual: 'gemini',
+      tts: 'omnivoice',
+      preset: { voice: { provider: 'omnivoice', model: 'splendor1811/omnivoice-vietnamese', voice_design: 'calm narrator' } }
+    });
+    assert.strictEqual(omniSamePreset.storyboard.voice.model, 'splendor1811/omnivoice-vietnamese');
+    assert.strictEqual(omniSamePreset.storyboard.voice.voice_design, 'calm narrator');
+
+    const qwenSamePreset = initMod.buildStarterStoryboard({
+      slug: 'qwen_same',
+      lang: 'en',
+      visual: 'gemini',
+      tts: 'qwen3-tts',
+      preset: { voice: { provider: 'qwen3-tts', model: 'Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign', speaker: 'Ryan', instruct: 'crisp' } }
+    });
+    assert.strictEqual(qwenSamePreset.storyboard.voice.model, 'Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign');
+    assert.strictEqual(qwenSamePreset.storyboard.voice.speaker, 'Ryan');
+    assert.strictEqual(qwenSamePreset.storyboard.voice.instruct, 'crisp');
+
+    const kokoroSamePreset = initMod.buildStarterStoryboard({
+      slug: 'kokoro_same',
+      lang: 'en',
+      visual: 'gemini',
+      tts: 'kokoro',
+      preset: { voice: { provider: 'kokoro', voice: 'bf_emma' } }
+    });
+    assert.strictEqual(kokoroSamePreset.storyboard.voice.voice, 'bf_emma');
     console.log('  [PASS] init, validate & plan verified for all 3 engines.\n');
 
     // =========================================================================
