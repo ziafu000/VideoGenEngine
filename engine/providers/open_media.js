@@ -57,6 +57,12 @@ const NASA_LICENSE_URL = 'https://www.nasa.gov/nasa-brand-center/images-and-medi
 
 const RASTER_IMAGE_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp']);
 const RASTER_IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+const TARGET_IMAGE_CODEC_BY_EXT = Object.freeze({
+  '.png': 'png',
+  '.jpg': 'mjpeg',
+  '.jpeg': 'mjpeg',
+  '.webp': 'webp'
+});
 const VIDEO_EXTS = new Set(['.mp4', '.webm', '.ogv', '.mov']);
 const VIDEO_MIMES = new Set(['video/mp4', 'video/webm', 'video/ogg', 'application/ogg', 'video/quicktime']);
 const HARD_REJECT_LICENSE_REASONS = new Set(['non_commercial', 'no_derivatives', 'share_alike', 'restricted_license']);
@@ -374,7 +380,7 @@ function classifyOpenLicense(rawLicense, source = null) {
   // 2. Explicit allowlist patterns
   // 2a. CC0 / Public Domain Dedication
   if (
-    /\bcc[\s-]*0(?:\s*1\.0)?\b/i.test(lower) ||
+    /\bcc[\s-]*0(?:[\s-]*1\.0)?\b/i.test(lower) ||
     /creativecommons\.org\/publicdomain\/zero\/1\.0/i.test(lower) ||
     /\bpublic\s+domain\s+dedication\b/i.test(lower)
   ) {
@@ -394,7 +400,7 @@ function classifyOpenLicense(rawLicense, source = null) {
   if (
     /\bpublic\s*domain\b/i.test(lower) ||
     /creativecommons\.org\/publicdomain\/mark\/1\.0/i.test(lower) ||
-    /\bpdm\s*1\.0\b/i.test(lower) ||
+    /\bpdm[\s-]*1\.0\b/i.test(lower) ||
     /^(?:works?\s+of\s+(?:the\s+)?)?u\.?s\.?\s*(?:federal\s+)?gov(?:ernment)?(?:\s+works?)?(?:\s+public\s+domain)?\.?$/i.test(cleaned) ||
     /^pd\.?$/i.test(cleaned) ||
     /\bpd[- ](?:usgov|us|old|self|author|ineligible|shape|textlogo|art|nasa|gov|1923|1996|expired|user)[a-z0-9-]*\b/i.test(lower) ||
@@ -409,7 +415,7 @@ function classifyOpenLicense(rawLicense, source = null) {
   if (ccByUrlMatch) {
     return { allowed: true, normalized: `CC BY ${ccByUrlMatch[1]}`, reason: 'verified_cc_by' };
   }
-  const ccByTextMatch = lower.match(/\bcc[\s-]*by(?:\s*(1\.0|2\.0|2\.5|3\.0|4\.0))?\b/i);
+  const ccByTextMatch = lower.match(/\bcc[\s-]*by(?:[\s-]*(1\.0|2\.0|2\.5|3\.0|4\.0))?\b/i);
   if (ccByTextMatch) {
     const ver = ccByTextMatch[1] ? ` ${ccByTextMatch[1]}` : '';
     return { allowed: true, normalized: `CC BY${ver}`, reason: 'verified_cc_by' };
@@ -1288,6 +1294,14 @@ function collectAttributionsFromDir(renderDir, shots = [], options = {}) {
   return records;
 }
 
+function getImageDownloadExt(urlStr) {
+  try {
+    const ext = path.extname(new URL(urlStr).pathname).toLowerCase();
+    if (RASTER_IMAGE_EXTS.has(ext)) return ext;
+  } catch {}
+  return '.img';
+}
+
 function isNonMp4VideoUrl(urlStr) {
   try {
     const ext = path.extname(new URL(urlStr).pathname).toLowerCase();
@@ -1311,16 +1325,17 @@ async function materializeMediaCandidate(candidate, { outputPath, modality, seen
   lifecycle.assertSafeWriteTarget(outputPath);
   fs.mkdirSync(path.dirname(outputPath), { recursive: true });
 
+  const targetExt = path.extname(outputPath).toLowerCase() || (modality === 'video' ? '.mp4' : '.png');
   const tmpExt = modality === 'video'
     ? (isNonMp4VideoUrl(candidate.download_url) ? path.extname(new URL(candidate.download_url).pathname).toLowerCase() : '.mp4')
-    : (path.extname(outputPath) || '.png');
+    : getImageDownloadExt(candidate.download_url);
   const tmpRaw = path.join(
     path.dirname(outputPath),
     `.${path.basename(outputPath)}.tmp.${process.pid}.${Date.now()}${tmpExt}`
   );
   const tmpNormalized = path.join(
     path.dirname(outputPath),
-    `.${path.basename(outputPath)}.norm.${process.pid}.${Date.now()}.mp4`
+    `.${path.basename(outputPath)}.norm.${process.pid}.${Date.now()}${modality === 'video' ? '.mp4' : targetExt}`
   );
 
   try {
@@ -1338,7 +1353,7 @@ async function materializeMediaCandidate(candidate, { outputPath, modality, seen
         });
       }
 
-      if (tmpExt !== '.mp4' && path.extname(outputPath).toLowerCase() === '.mp4') {
+      if (tmpExt !== '.mp4' && targetExt === '.mp4') {
         lifecycle.runExecFileSync('ffmpeg', [
           '-nostdin', '-y',
           '-i', config.toWinPath(tmpRaw),
@@ -1392,7 +1407,6 @@ async function materializeMediaCandidate(candidate, { outputPath, modality, seen
       };
     }
 
-    // Image modality: validate via ffprobe image stream probe
     const imgProbe = probeImageStream(tmpRaw);
     if (!imgProbe.valid) {
       throw helpers.createProviderError(`Downloaded open-media image failed ffprobe validation: ${imgProbe.reason}`, {
@@ -1403,7 +1417,33 @@ async function materializeMediaCandidate(candidate, { outputPath, modality, seen
       });
     }
 
-    const md5 = await helpers.hashFileMd5Stream(tmpRaw);
+    let finalImgProbe = imgProbe;
+    const expectedCodec = TARGET_IMAGE_CODEC_BY_EXT[targetExt] || null;
+    const actualCodec = String(imgProbe.codec || '').trim().toLowerCase();
+    if (expectedCodec && actualCodec !== expectedCodec) {
+      lifecycle.runExecFileSync('ffmpeg', [
+        '-nostdin', '-y',
+        '-i', config.toWinPath(tmpRaw),
+        '-frames:v', '1',
+        config.toWinPath(tmpNormalized)
+      ], { stdio: ['ignore', 'ignore', 'pipe'], timeoutKind: 'ffmpeg' });
+      const normImgProbe = probeImageStream(tmpNormalized);
+      if (!normImgProbe.valid || String(normImgProbe.codec || '').trim().toLowerCase() !== expectedCodec) {
+        throw helpers.createProviderError(
+          `Normalized open-media image failed ffprobe validation: ${normImgProbe.reason || `expected ${expectedCodec}, got ${normImgProbe.codec}`}`,
+          {
+            code: 'PROVIDER_INVALID_MEDIA',
+            provider: 'open-media',
+            fatal: false,
+            retryable: false
+          }
+        );
+      }
+      finalTmp = tmpNormalized;
+      finalImgProbe = normImgProbe;
+    }
+
+    const md5 = await helpers.hashFileMd5Stream(finalTmp);
     if (seenHashes && seenHashes.has(md5)) {
       throw helpers.createProviderError(`Duplicate image MD5 detected (${md5}) for open-media asset "${candidate.asset_id}".`, {
         code: 'OPEN_MEDIA_DUPLICATE_HASH',
@@ -1413,7 +1453,7 @@ async function materializeMediaCandidate(candidate, { outputPath, modality, seen
       });
     }
 
-    fs.renameSync(tmpRaw, outputPath);
+    fs.renameSync(finalTmp, outputPath);
     if (seenHashes) seenHashes.add(md5);
 
     const attribution = buildAttributionRecord(candidate);
@@ -1422,8 +1462,8 @@ async function materializeMediaCandidate(candidate, { outputPath, modality, seen
     return {
       path: outputPath,
       md5,
-      width: imgProbe.width,
-      height: imgProbe.height,
+      width: finalImgProbe.width,
+      height: finalImgProbe.height,
       provider: 'open-media',
       source: candidate.source,
       asset_id: candidate.asset_id,

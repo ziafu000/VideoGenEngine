@@ -25,6 +25,7 @@ const config = require('../engine/config');
 const providers = require('../engine/providers');
 const openMedia = require('../engine/providers/open_media');
 const helpers = require('../engine/providers/helpers');
+const compositor = require('../engine/compositor');
 const stage = require('../engine/stage');
 const capabilities = require('../engine/capabilities');
 const initMod = require('../engine/init');
@@ -86,6 +87,28 @@ function makeSyntheticPng(outPath, color = '#1E3A5F') {
   return fs.readFileSync(outPath);
 }
 
+function makeSyntheticJpg(outPath, color = '#4A2C7A') {
+  fs.mkdirSync(path.dirname(outPath), { recursive: true });
+  execFileSync('ffmpeg', [
+    '-nostdin', '-y',
+    '-f', 'lavfi', '-i', `color=c=${color}:s=320x180:d=1`,
+    '-frames:v', '1',
+    config.toWinPath(outPath)
+  ], { stdio: 'ignore' });
+  return fs.readFileSync(outPath);
+}
+
+function makeSyntheticWav(outPath, { freq = 440, duration = 4 } = {}) {
+  fs.mkdirSync(path.dirname(outPath), { recursive: true });
+  execFileSync('ffmpeg', [
+    '-nostdin', '-y',
+    '-f', 'lavfi', '-i', `sine=f=${freq}:d=${duration}`,
+    '-t', String(duration),
+    config.toWinPath(outPath)
+  ], { stdio: 'ignore' });
+  return outPath;
+}
+
 function mockJsonResponse(body, status = 200, headers = {}) {
   const map = new Map(Object.entries({ 'content-type': 'application/json', ...headers }).map(([k, v]) => [k.toLowerCase(), String(v)]));
   const textBody = JSON.stringify(body);
@@ -136,6 +159,7 @@ function mockRedirectResponse(location, status = 302) {
     const mp4Archive = makeSyntheticMp4(path.join(tmpDir, 'fix_archive.mp4'), { color: 'green', freq: 520 });
     const movOddWiki = makeSyntheticMov(path.join(tmpDir, 'fix_wiki_odd.mov'), { width: 321, height: 181, color: 'crimson', freq: 330 });
     const pngNasa = makeSyntheticPng(path.join(tmpDir, 'fix_nasa.png'), '#1E3A5F');
+    const jpgNasa = makeSyntheticJpg(path.join(tmpDir, 'fix_nasa.jpg'), '#4A2C7A');
     const pngWiki = makeSyntheticPng(path.join(tmpDir, 'fix_wiki.png'), '#8C4A1C');
     const pngArchive = makeSyntheticPng(path.join(tmpDir, 'fix_archive.png'), '#2E6F40');
 
@@ -194,12 +218,19 @@ function mockRedirectResponse(location, status = 302) {
       ['NASA', 'nasa', 'NASA Public Domain'],
       ['No known copyright restrictions', 'archive', 'Public Domain'],
       ['https://creativecommons.org/publicdomain/mark/1.0/', 'archive', 'Public Domain'],
+      ['PDM-1.0', 'archive', 'Public Domain'],
       ['CC0', 'wikimedia', 'CC0 1.0'],
       ['CC0 1.0', 'wikimedia', 'CC0 1.0'],
+      ['CC0-1.0', 'wikimedia', 'CC0 1.0'],
       ['https://creativecommons.org/publicdomain/zero/1.0/', 'archive', 'CC0 1.0'],
       ['CC BY 2.0', 'wikimedia', 'CC BY 2.0'],
       ['CC BY 3.0', 'wikimedia', 'CC BY 3.0'],
       ['CC BY 4.0', 'wikimedia', 'CC BY 4.0'],
+      ['CC-BY-1.0', 'wikimedia', 'CC BY 1.0'],
+      ['cc-by-2.0', 'wikimedia', 'CC BY 2.0'],
+      ['cc-by-2.5', 'wikimedia', 'CC BY 2.5'],
+      ['cc-by-3.0', 'wikimedia', 'CC BY 3.0'],
+      ['CC-BY-4.0', 'wikimedia', 'CC BY 4.0'],
       ['https://creativecommons.org/licenses/by/4.0/', 'archive', 'CC BY 4.0']
     ];
     for (const [raw, src, expectedNorm] of acceptedCases) {
@@ -223,6 +254,7 @@ function mockRedirectResponse(location, status = 302) {
       ['CC BY-SA 3.0', 'wikimedia', 'share_alike'],
       ['CC BY-SA 4.0', 'wikimedia', 'share_alike'],
       ['CC-BY-SA', 'wikimedia', 'share_alike'],
+      ['CC-BY-SA-4.0', 'wikimedia', 'share_alike'],
       ['Creative Commons Attribution-ShareAlike 4.0', 'wikimedia', 'share_alike'],
       ['https://creativecommons.org/licenses/by-sa/4.0/', 'archive', 'share_alike'],
       ['Fair use', 'wikimedia', 'restricted_license'],
@@ -240,6 +272,7 @@ function mockRedirectResponse(location, status = 302) {
       ['PD status pending', 'wikimedia', 'restricted_license'],
       ['Public domain status pending', 'archive', 'restricted_license'],
       ['Not CC BY 4.0', 'wikimedia', 'restricted_license'],
+      ['Not CC-BY-4.0', 'wikimedia', 'restricted_license'],
       ['Not NASA Public Domain', 'nasa', 'restricted_license'],
       ['File is PD', 'wikimedia', 'unverified_license'],
       ['US Government contractor agreement', 'wikimedia', 'unverified_license'],
@@ -799,7 +832,107 @@ function mockRedirectResponse(location, status = 302) {
     ], { encoding: 'utf8' }));
     assert.strictEqual(ffprobeNorm.streams[0].codec_name, 'h264', 'Normalized .mov output must be H.264');
     assert.ok(String(ffprobeNorm.format.format_name || '').includes('mp4'), 'Normalized .mov output must be an MP4 container');
-    console.log('  [PASS] NASA, Wikimedia, Internet Archive, collection.json arrays, per-item isolation & .mov normalization verified.\n');
+
+    // 4i. JPEG stock photo normalized to genuine PNG for .png outputPath (and PNG -> .jpg),
+    //     plus mixed NASA JPEG + Wikimedia PNG assembly via compositor.assembleStaticCuts
+    const jpgToPngFetch = async (url) => {
+      const u = String(url);
+      if (u.startsWith('https://images-api.nasa.gov/search')) {
+        return mockJsonResponse({
+          collection: {
+            items: [{
+              href: 'https://images-assets.nasa.gov/image/JPG100/collection.json',
+              data: [{ nasa_id: 'JPG100', media_type: 'image', title: 'Jupiter Cloud Deck', center: 'JPL' }]
+            }]
+          }
+        });
+      }
+      if (u === 'https://images-assets.nasa.gov/image/JPG100/collection.json') {
+        return mockJsonResponse(['https://images-assets.nasa.gov/image/JPG100/JPG100~large.jpg']);
+      }
+      if (u === 'https://images-assets.nasa.gov/image/JPG100/JPG100~large.jpg') {
+        return mockBinaryResponse(jpgNasa);
+      }
+      if (u.startsWith('https://commons.wikimedia.org/w/api.php')) {
+        return mockJsonResponse({
+          query: {
+            pages: [{
+              title: 'File:Spdx_Sample.png',
+              imageinfo: [{
+                url: 'https://upload.wikimedia.org/wikipedia/commons/5/55/Spdx_Sample.png',
+                descriptionurl: 'https://commons.wikimedia.org/wiki/File:Spdx_Sample.png',
+                mime: 'image/png',
+                extmetadata: {
+                  License: { value: 'cc-by-4.0' },
+                  Artist: { value: 'SPDX Photographer' }
+                }
+              }]
+            }]
+          }
+        });
+      }
+      if (u === 'https://upload.wikimedia.org/wikipedia/commons/5/55/Spdx_Sample.png') {
+        return mockBinaryResponse(pngWiki);
+      }
+      throw new Error(`Unexpected jpg-to-png fetch URL: ${u}`);
+    };
+
+    const mixedStaticDir = path.join(tmpDir, 'mixed_static_renders');
+    fs.mkdirSync(mixedStaticDir, { recursive: true });
+    const shot1FromJpg = path.join(mixedStaticDir, 'shot_01.png');
+    const shot2FromPng = path.join(mixedStaticDir, 'shot_02.png');
+
+    await openMedia.generateImage({
+      prompt: 'Jupiter cloud bands',
+      model: 'nasa',
+      outputPath: shot1FromJpg,
+      fetchFn: jpgToPngFetch
+    });
+    const probeShot1 = compositor.probeImageStream(shot1FromJpg);
+    assert.strictEqual(probeShot1.valid, true);
+    assert.strictEqual(probeShot1.codec, 'png', `JPEG downloaded to .png must be normalized to png codec, got ${probeShot1.codec}`);
+
+    const spdxWikiRes = await openMedia.generateImage({
+      prompt: 'SPDX CC-BY-4.0 image',
+      model: 'wikimedia',
+      outputPath: shot2FromPng,
+      fetchFn: jpgToPngFetch
+    });
+    assert.strictEqual(spdxWikiRes.license, 'CC BY 4.0', 'Wikimedia extmetadata.License "cc-by-4.0" must preserve version "CC BY 4.0"');
+    const spdxSidecar = JSON.parse(fs.readFileSync(`${shot2FromPng}.attribution.json`, 'utf8'));
+    assert.strictEqual(spdxSidecar.license, 'CC BY 4.0');
+
+    // Also verify PNG source normalized to mjpeg when outputPath targets .jpg
+    const pngToJpgOut = path.join(tmpDir, 'out_png_as_jpg.jpg');
+    await openMedia.generateImage({
+      prompt: 'PNG saved to jpg',
+      model: 'wikimedia',
+      outputPath: pngToJpgOut,
+      fetchFn: jpgToPngFetch
+    });
+    const probeAsJpg = compositor.probeImageStream(pngToJpgOut);
+    assert.strictEqual(probeAsJpg.valid, true);
+    assert.strictEqual(probeAsJpg.codec, 'mjpeg', `PNG downloaded to .jpg must be normalized to mjpeg codec, got ${probeAsJpg.codec}`);
+
+    // End-to-end static-cuts assembly of NASA-JPEG-derived shot_01.png + Wikimedia-PNG shot_02.png
+    const mixedAudioPath = makeSyntheticWav(path.join(tmpDir, 'mixed_static_audio.wav'), { freq: 440, duration: 4 });
+    const mixedOutMp4 = path.join(tmpDir, 'mixed_static_master.mp4');
+    compositor.assembleStaticCuts({
+      shots: [
+        { imagePath: shot1FromJpg, duration: 2 },
+        { imagePath: shot2FromPng, duration: 2 }
+      ],
+      audioMasterPath: mixedAudioPath,
+      outputPath: mixedOutMp4,
+      aspectRatio: '16:9'
+    });
+    const mixedProbe = compositor.probeVideoStream(mixedOutMp4);
+    assert.strictEqual(mixedProbe.valid, true, `Mixed JPEG+PNG assembleStaticCuts failed: ${mixedProbe.reason}`);
+    assert.ok(
+      mixedProbe.duration >= 3.5,
+      `Mixed JPEG+PNG static-cut video must preserve full ~4s duration (not truncate to 1 frame), got ${mixedProbe.duration}s`
+    );
+    console.log('  [PASS] NASA, Wikimedia, Internet Archive, collection.json arrays, per-item isolation, .mov & image format normalization verified.\n');
 
     // =========================================================================
     // Test 5: Fail-closed `OPEN_MEDIA_NO_LICENSED_MATCH` when all fail license
