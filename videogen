@@ -529,7 +529,7 @@ async function main() {
       case 'plan': {
         const parsed = parseAndValidateFlags('plan', args.slice(1), {
           boolFlags: ['--allow-placeholders', '--stage-only', '--json'],
-          valueFlags: ['--provider', '--model', '--image-model', '--video-model', '--platform']
+          valueFlags: ['--provider', '--model', '--image-model', '--platform']
         });
         const asJson = parsed.flags.has('--json');
         const sbArg = parsed.positional[0];
@@ -555,7 +555,6 @@ async function main() {
           provider: parsed.values['--provider'] || null,
           model: parsed.values['--model'] || null,
           imageModel: parsed.values['--image-model'] || null,
-          videoModel: parsed.values['--video-model'] || null,
           platform: parsed.values['--platform'] || null
         });
 
@@ -800,7 +799,7 @@ async function main() {
             });
           }
 
-          if (config.isOfflineVisualStoryboard(sb, provider)) {
+          if (providers.isOfflineVisualStoryboard(sb, { provider, model, imageModel })) {
             console.log(`[i] Offline visual mode: skipping remote render (place local stills/clips in renders/${lockId}/, then run ./videogen assemble or ./videogen run --stage-only).`);
             return;
           }
@@ -1391,7 +1390,8 @@ async function main() {
           model,
           imageModel
         };
-        const renderNeedsBridge = !skipRender && providers.storyboardRequiresBridge(loadedSb, renderBridgeOpts);
+        const effectiveSkipRender = skipRender || providers.isOfflineVisualStoryboard(loadedSb, renderBridgeOpts);
+        const renderNeedsBridge = !effectiveSkipRender && providers.storyboardRequiresBridge(loadedSb, renderBridgeOpts);
         const voiceNeedsBridge = !effectiveSkipVoice && tts.ttsProviderRequiresBridge(loadedSb);
 
         const runReport = await lifecycle.withStoryboardLock(lockId, async () => {
@@ -1484,7 +1484,8 @@ async function main() {
           const loadedList = sbArgs.map(p => loadStoryboard(p).data);
           for (const data of loadedList) {
             const sbSilent = compositor.isSilentCinemaStoryboard(data);
-            const sbRenderNeedsBridge = !skipRender && providers.storyboardRequiresBridge(data, renderBridgeOpts);
+            const sbSkipRender = skipRender || providers.isOfflineVisualStoryboard(data, renderBridgeOpts);
+            const sbRenderNeedsBridge = !sbSkipRender && providers.storyboardRequiresBridge(data, renderBridgeOpts);
             const sbVoiceNeedsBridge = !(skipVoice || sbSilent) && tts.ttsProviderRequiresBridge(data);
             if (sbRenderNeedsBridge) {
               renderNeedsBridge = true;

@@ -12,7 +12,9 @@ const { listPages, verifyCdpIsolation, resolveCdpUrl } = require('./cdp');
 async function collectDoctorReport(options = {}) {
   const silent = Boolean(options && (options.silent || options.json));
   const log = silent ? () => {} : (msg) => console.log(msg);
-  const env = (options && options.env) || process.env;
+  const hasExplicitEnv = Boolean(options && options.env);
+  const env = hasExplicitEnv ? options.env : process.env;
+  const cdpEnvOpt = hasExplicitEnv ? { env } : {};
   const projectDir = (options && options.projectDir) || config.PROJECT_DIR;
 
   log(`\n============================================================`);
@@ -196,13 +198,14 @@ async function collectDoctorReport(options = {}) {
   let renderPages = [];
   let hasFlowTab = false;
   let hasElevenTab = false;
-  const renderUrl = resolveCdpUrl({ context: 'render', env });
-  const publishUrl = resolveCdpUrl({ context: 'publish', env });
+  let renderUrl = resolveCdpUrl({ context: 'render', ...cdpEnvOpt });
+  const publishUrl = resolveCdpUrl({ context: 'publish', ...cdpEnvOpt });
 
   try {
     const bridge = require('./bridge');
-    await bridge.isBridgeRunning({ context: 'render', env });
-    const activeRenderUrl = resolveCdpUrl({ context: 'render', env });
+    await bridge.isBridgeRunning({ context: 'render', ...cdpEnvOpt });
+    const activeRenderUrl = resolveCdpUrl({ context: 'render', ...cdpEnvOpt });
+    renderUrl = activeRenderUrl;
     const res = await fetch(`${activeRenderUrl}/json/version`, { signal: AbortSignal.timeout(2000) });
     if (res.ok) {
       const data = await res.json();
@@ -268,7 +271,7 @@ async function collectDoctorReport(options = {}) {
   // 5c. Fail-Closed CDP Render vs. Publish Context Isolation Preflight
   const cdpIso = await checkCdpIsolation({
     silent,
-    env,
+    ...cdpEnvOpt,
     checkRenderTargets: renderOnline,
     listRenderPages: renderOnline ? async () => renderPages : undefined
   });

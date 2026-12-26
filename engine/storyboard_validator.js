@@ -22,6 +22,7 @@ const ALLOWED_TTS_PROVIDERS = Object.freeze([
 ]);
 const PLANNED_TTS_PROVIDERS = Object.freeze(['chatterbox', 'omnivoice', 'qwen3-tts', 'kokoro']);
 const ALLOWED_VISIBILITIES = Object.freeze(['public', 'unlisted', 'private', 'scheduled']);
+const ALLOWED_DISTRIBUTION_MODES = Object.freeze(['stage_only', 'cdp_upload']);
 const ALLOWED_RENDER_MODES = Object.freeze(['video', 'image']);
 const ALLOWED_PACING = Object.freeze(['motion_video', 'static_cuts', 'hard_cuts']);
 const ALLOWED_FLOW_MODES = Object.freeze(['text', 'ingredients', 'frames']);
@@ -436,6 +437,25 @@ function validateStoryboard(sb, options = {}) {
     checkEnum(sb.closing_card.position, ALLOWED_CLOSING_CARD_POSITIONS, '$.closing_card.position', true);
     checkBoolean(sb.closing_card.box, '$.closing_card.box');
     checkNumberRange(sb.closing_card.max_chars_per_line, '$.closing_card.max_chars_per_line', { min: 8, integer: true });
+  }
+
+  if (isPlainObject(sb.visuals)) {
+    checkString(sb.visuals.provider, '$.visuals.provider', { allowNull: false, nonEmpty: true });
+  }
+
+  if (isPlainObject(sb.distribution)) {
+    checkEnum(sb.distribution.mode, ALLOWED_DISTRIBUTION_MODES, '$.distribution.mode', true, 'invalid distribution mode');
+    if (sb.distribution.targets !== undefined) {
+      if (!Array.isArray(sb.distribution.targets)) {
+        pushErr('$.distribution.targets', 'must be an array of non-empty strings');
+      } else {
+        for (let i = 0; i < sb.distribution.targets.length; i++) {
+          if (typeof sb.distribution.targets[i] !== 'string' || sb.distribution.targets[i].trim().length === 0) {
+            pushErr(`$.distribution.targets[${i}]`, 'must be a non-empty string');
+          }
+        }
+      }
+    }
   }
 
   if (isPlainObject(sb.youtube)) {
@@ -1043,5 +1063,6 @@ module.exports = {
   ALLOWED_TTS_PROVIDERS,
   PLANNED_TTS_PROVIDERS,
   ALLOWED_VISIBILITIES,
+  ALLOWED_DISTRIBUTION_MODES,
   PLACEHOLDER_REGEX
 };

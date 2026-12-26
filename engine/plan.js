@@ -29,13 +29,13 @@ function getDisplayPath(filePath, projectDir = config.PROJECT_DIR) {
  */
 async function planStoryboard(input, options = {}) {
   const projectDir = (options && options.projectDir) || config.PROJECT_DIR;
-  const env = (options && options.env) || process.env;
+  const hasExplicitEnv = Boolean(options && options.env);
+  const env = hasExplicitEnv ? options.env : process.env;
   const providersMod = (options && options.providersModule) || providers;
   const cliOpts = {
     provider: options.provider || null,
     model: options.model || null,
-    imageModel: options.imageModel || null,
-    videoModel: options.videoModel || null
+    imageModel: options.imageModel || null
   };
 
   let sb = null;
@@ -129,11 +129,11 @@ async function planStoryboard(input, options = {}) {
     (sb.project && sb.project.tts === false) ||
     String(sb.mode || (sb.project && sb.project.mode) || '').toLowerCase() === 'cinema_silent';
 
-  const sbVisualProvider = String(
-    cliOpts.provider || (sb.visuals && sb.visuals.provider) || sb.provider || (sb.project && sb.project.provider) || ''
-  ).trim().toLowerCase();
-  const isOfflineVisual = config.isOfflineVisualStoryboard(sb, cliOpts.provider) ||
-    (isSilent && !cliOpts.provider && !(sb.visuals && sb.visuals.provider) && !sb.provider && !(sb.project && sb.project.provider));
+  const cliProvLower = typeof cliOpts.provider === 'string' ? cliOpts.provider.trim().toLowerCase() : '';
+  const hasAnyCliVisualOverride = Boolean(cliOpts.provider || cliOpts.model || cliOpts.imageModel);
+  const hasAnyEnvVisualOverride = Boolean(
+    env.VIDEOGEN_DEFAULT_PROVIDER || env.VIDEOGEN_DEFAULT_VIDEO_MODEL || env.VIDEOGEN_DEFAULT_IMAGE_MODEL
+  );
 
   const defaultDur = Number(
     (sb.timeline && sb.timeline.duration_per_shot_sec) ||
@@ -166,20 +166,32 @@ async function planStoryboard(input, options = {}) {
     const hasPreviz = Boolean(s.previz && typeof s.previz === 'object');
     if (hasPreviz) previzCount++;
 
-    const shotExplicitProvider = String(s.provider || (s.visuals && s.visuals.provider) || '').trim().toLowerCase();
     let target;
-    if (shotExplicitProvider === 'offline' || (isOfflineVisual && !shotExplicitProvider && !cliOpts.provider)) {
+    if (cliProvLower === 'offline') {
       target = {
         provider: 'offline',
         modality: 'offline',
         modelId: 'offline_stills',
         model: 'offline_stills',
         qualifiedModel: 'offline/stills',
-        sources: { provider: shotExplicitProvider === 'offline' ? 'shot' : (sbVisualProvider === 'offline' ? 'storyboard' : 'default'), model: 'default' }
+        sources: { provider: 'cli', model: 'default' }
       };
     } else {
       try {
         target = providersMod.resolveGenerationTarget(s, sb, cliOpts, env);
+        if (
+          target.provider === 'offline' ||
+          (isSilent && target.sources.provider === 'default' && !hasAnyCliVisualOverride && !hasAnyEnvVisualOverride)
+        ) {
+          target = {
+            provider: 'offline',
+            modality: 'offline',
+            modelId: 'offline_stills',
+            model: 'offline_stills',
+            qualifiedModel: 'offline/stills',
+            sources: { provider: target.provider === 'offline' ? target.sources.provider : 'default', model: 'default' }
+          };
+        }
       } catch (err) {
         configErrors.push({
           code: 'PROVIDER_CONFIG_ERROR',
@@ -222,10 +234,17 @@ async function planStoryboard(input, options = {}) {
     });
   }
 
+  const isOfflineVisual = usedVisualProviders.size > 0
+    ? Array.from(usedVisualProviders).every(p => p === 'offline')
+    : providersMod.isOfflineVisualStoryboard(sb, cliOpts, env);
+
   // Step 3: Resolve TTS engine
+  const defaultTtsProvider = hasExplicitEnv
+    ? (env.TTS_PROVIDER || 'vieneu')
+    : (env.TTS_PROVIDER || config.TTS_PROVIDER || 'vieneu');
   const rawTts = isSilent
     ? 'none'
-    : String((sb.voice && sb.voice.provider) || sb.tts_provider || env.TTS_PROVIDER || config.TTS_PROVIDER || 'vieneu').trim().toLowerCase();
+    : String((sb.voice && sb.voice.provider) || sb.tts_provider || defaultTtsProvider).trim().toLowerCase();
   const ttsSpec = capabilities.getTtsEngineSpec(rawTts);
   const effectiveTtsId = ttsSpec ? ttsSpec.id : rawTts;
   if (effectiveTtsId === 'elevenlabs') {
@@ -334,7 +353,7 @@ async function planStoryboard(input, options = {}) {
         status: 'invalid_config',
         detail: `Visual provider "${pid}" is not registered (known: ${knownList}, offline).`,
         fix_command: 'Set visuals.provider to "gemini", "gateway", "google-flow", or "offline"',
-        fallback_suggestion: 'Pass --provider gemini, --provider gateway, or --visual offline.'
+        fallback_suggestion: 'Pass --provider gemini, --provider gateway, or set visuals.provider to "offline" (or scaffold via ./videogen init --visual offline).'
       });
       continue;
     }
@@ -398,7 +417,7 @@ async function planStoryboard(input, options = {}) {
         status: (providerObj.requiresBridge && status !== 'ready') ? 'optional_cdp' : status,
         detail: capabilities.maskUrlValue(h.detail || `Custom provider "${pid}"`),
         fix_command: null,
-        fallback_suggestion: 'Use --provider gemini, --provider gateway, or --visual offline.'
+        fallback_suggestion: 'Use --provider gemini, --provider gateway, or set visuals.provider to "offline" (or scaffold via ./videogen init --visual offline).'
       });
     }
   }
@@ -460,7 +479,7 @@ async function planStoryboard(input, options = {}) {
   }
 
   // Channel alias check when CDP upload is planned
-  if (requiresCdpPublish && rawChannel && !channelResolved) {
+  if (requiresCdpPublish && publishTargets.includes('youtube') && rawChannel && !channelResolved) {
     pushReq({
       id: 'publish:youtube_channel',
       domain: 'publish',

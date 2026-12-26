@@ -290,6 +290,27 @@ async function createCharacterAssets(sb, options = {}) {
   });
 }
 
+function isOfflineVisualStoryboard(sb = {}, cliOptions = {}, env = process.env) {
+  const safeCli = typeof cliOptions === 'string'
+    ? { provider: cliOptions }
+    : (cliOptions && typeof cliOptions === 'object' ? cliOptions : {});
+
+  const cliProv = typeof safeCli.provider === 'string' ? safeCli.provider.trim().toLowerCase() : '';
+  if (cliProv === 'offline') return true;
+
+  const shots = Array.isArray(sb && sb.shots) ? sb.shots : [];
+  const sampleShots = shots.length > 0 ? shots : [{}];
+  for (const s of sampleShots) {
+    try {
+      const t = resolveGenerationTarget(s, sb, safeCli, env);
+      if (t.provider !== 'offline') return false;
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
 /**
  * Determine whether any targeted shot (or character sheet) in a storyboard requires the Chrome CDP bridge.
  */
@@ -795,6 +816,7 @@ module.exports = {
   listProviders,
   resolveProvider,
   resolveGenerationTarget,
+  isOfflineVisualStoryboard,
   validateCapabilities,
   storyboardRequiresBridge,
   getRequiredBridgeTabs,

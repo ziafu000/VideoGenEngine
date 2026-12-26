@@ -21,6 +21,7 @@ const doctor = require('../engine/doctor');
 const capabilities = require('../engine/capabilities');
 const initMod = require('../engine/init');
 const planMod = require('../engine/plan');
+const providers = require('../engine/providers');
 const tts = require('../engine/tts');
 const validator = require('../engine/storyboard_validator');
 
@@ -198,6 +199,55 @@ function runCli(args, envOverrides = {}) {
     assert.strictEqual(docGwCheck && docGwCheck.status, 'invalid_config', 'doctor checks[provider_gateway] must preserve invalid_config');
     const docHwCheck = docInvalidGw.checks.find(c => c.id === 'hardware');
     assert.ok(!String(docHwCheck && docHwCheck.fallback_suggestion || '').includes('kokoro.txt'), 'doctor CPU fallback must not recommend planned requirements/kokoro.txt');
+
+    // Without explicit options.env, doctor must discover native port-9222 Chrome, propagate activeRenderUrl,
+    // and execute live render-tab publish-route isolation checks
+    const origFetchDoc = global.fetch;
+    const savedCdpState = {
+      CDP_URL: config.CDP_URL,
+      CDP_RENDER_URL: config.CDP_RENDER_URL,
+      CDP_PORT: config.CDP_PORT,
+      CDP_RENDER_PORT: config.CDP_RENDER_PORT
+    };
+    const origEnvRenderPort = process.env.CDP_RENDER_PORT;
+    const origEnvLegacyPort = process.env.CDP_PORT;
+    const origEnvRenderHost = process.env.CDP_RENDER_HOST;
+    const origEnvWinHost = process.env.WIN_HOST;
+    delete process.env.CDP_RENDER_PORT;
+    delete process.env.CDP_PORT;
+    process.env.CDP_RENDER_HOST = '127.0.0.1';
+    delete process.env.WIN_HOST;
+    try {
+      global.fetch = async (url) => {
+        const u = String(url);
+        if (u.startsWith('http://127.0.0.1:9222/json/version')) {
+          return { ok: true, status: 200, json: async () => ({ Browser: 'Chrome/Native9222' }) };
+        }
+        if (u.startsWith('http://127.0.0.1:9222/json/list')) {
+          return {
+            ok: true,
+            status: 200,
+            json: async () => [{ id: 'tab1', type: 'page', title: 'Studio', url: 'https://studio.youtube.com/channel/test' }]
+          };
+        }
+        throw new Error('ECONNREFUSED');
+      };
+      const docNative9222 = await doctor.collectDoctorReport({ silent: true, skipGpuProbe: true });
+      assert.strictEqual(docNative9222.cdp.render.online, true, 'doctor must detect native Chrome on port 9222');
+      assert.strictEqual(docNative9222.cdp.render.url, 'http://127.0.0.1:9222', 'doctor cdp.render.url must reflect discovered port 9222');
+      const renderCheck = docNative9222.checks.find(c => c.id === 'cdp_render');
+      assert.strictEqual(renderCheck && renderCheck.status, 'ready');
+      assert.ok(renderCheck && renderCheck.message.includes('127.0.0.1:9222'), 'cdp_render check must report discovered port 9222');
+      assert.strictEqual(docNative9222.cdp.isolation.ok, false, 'live render-tab isolation check must run against port 9222 and fail on studio.youtube.com tab');
+      assert.ok(docNative9222.cdp.isolation.violations.some(v => v.code === 'CDP_RENDER_HOSTS_PUBLISH_ROUTES'));
+    } finally {
+      global.fetch = origFetchDoc;
+      Object.assign(config, savedCdpState);
+      if (origEnvRenderPort !== undefined) process.env.CDP_RENDER_PORT = origEnvRenderPort; else delete process.env.CDP_RENDER_PORT;
+      if (origEnvLegacyPort !== undefined) process.env.CDP_PORT = origEnvLegacyPort; else delete process.env.CDP_PORT;
+      if (origEnvRenderHost !== undefined) process.env.CDP_RENDER_HOST = origEnvRenderHost; else delete process.env.CDP_RENDER_HOST;
+      if (origEnvWinHost !== undefined) process.env.WIN_HOST = origEnvWinHost; else delete process.env.WIN_HOST;
+    }
     console.log('  [PASS] ./videogen doctor --json verified cleanly.\n');
 
     // =========================================================================
@@ -287,6 +337,21 @@ function runCli(args, envOverrides = {}) {
       probeCdpFn: async () => ({ online: false, browser: null, status: 'cdp_offline' })
     });
     assert.ok(provGwOnly.next_step.includes('--visual gateway'), `Expected --visual gateway in next_step when only gateway is ready, got: ${provGwOnly.next_step}`);
+
+    // Explicit options.env must not leak module-cached config.TTS_PROVIDER
+    const origConfigTtsProvider = config.TTS_PROVIDER;
+    try {
+      config.TTS_PROVIDER = 'elevenlabs';
+      const provCleanEnv = await capabilities.buildProvidersReport({
+        env: {},
+        skipGpuProbe: true,
+        skipPythonProbe: true,
+        probeCdpFn: async () => ({ online: false, browser: null, status: 'cdp_offline' })
+      });
+      assert.strictEqual(provCleanEnv.defaults.tts_provider, 'vieneu', 'providers report with explicit env: {} must not leak config.TTS_PROVIDER');
+    } finally {
+      config.TTS_PROVIDER = origConfigTtsProvider;
+    }
     console.log('  [PASS] ./videogen providers --json 6-domain metadata & ordering verified.\n');
 
     // =========================================================================
@@ -514,6 +579,22 @@ function runCli(args, envOverrides = {}) {
     }
     assert.strictEqual(tts.resolveTtsProvider({ voice: { provider: 'kokoro' } }, {}), 'f5-tts');
 
+    // Schema v2 & validator enforce distribution.mode, distribution.targets, and visuals.provider
+    const schemaV2 = JSON.parse(fs.readFileSync(path.join(PROJECT_DIR, 'examples', 'storyboards', 'schema_v2.json'), 'utf8'));
+    assert.deepStrictEqual(schemaV2.properties.distribution.properties.mode.enum, ['stage_only', 'cdp_upload']);
+    const badDistLint = validator.lintStoryboard({
+      version: '2.0',
+      project_name: 'bad_dist',
+      visuals: { provider: '' },
+      distribution: { mode: 'cdp', targets: 'youtube' },
+      shots: [{ id: 'shot_01', duration_sec: 5, prompt: 'Test. CLEAN FOOTAGE ONLY. AUDIO: SFX ONLY.' }]
+    }, { projectDir: PROJECT_DIR, checkAssets: false });
+    assert.strictEqual(badDistLint.ok, false);
+    const badDistPaths = badDistLint.errors.map(e => e.path);
+    assert.ok(badDistPaths.includes('/visuals/provider'), `Expected /visuals/provider error in ${JSON.stringify(badDistPaths)}`);
+    assert.ok(badDistPaths.includes('/distribution/mode'), `Expected /distribution/mode error in ${JSON.stringify(badDistPaths)}`);
+    assert.ok(badDistPaths.includes('/distribution/targets'), `Expected /distribution/targets error in ${JSON.stringify(badDistPaths)}`);
+
     // Missing file & invalid JSON exit non-zero while still emitting valid JSON
     const missingVal = runCli(['validate', path.join(tmpDir, 'does_not_exist.json'), '--json']);
     assert.strictEqual(missingVal.status, 1);
@@ -587,7 +668,79 @@ function runCli(args, envOverrides = {}) {
     }, { projectDir: PROJECT_DIR, env: {} });
     assert.strictEqual(typoPlan.readiness, 'needs_setup');
     assert.strictEqual(typoPlan.code, 'PLAN_NEEDS_SETUP');
-    assert.ok(typoPlan.requirements.some(r => r.id === 'visual:gemni' && r.status === 'invalid_config' && r.ok === false));
+    const typoReq = typoPlan.requirements.find(r => r.id === 'visual:gemni');
+    assert.ok(typoReq && typoReq.status === 'invalid_config' && typoReq.ok === false);
+    assert.ok(!String(typoReq.fallback_suggestion || '').includes('or --visual offline'), 'plan fallback_suggestion must not suggest invalid --visual flag for plan/run');
+
+    // Level-1 CLI precedence over shot/storyboard offline provider (including qualified --model and --provider offline)
+    const shotOfflineSb = {
+      version: '2.0',
+      project_name: 'shot_offline_override',
+      tts: false,
+      mode: 'cinema_silent',
+      visuals: { provider: 'offline' },
+      shots: [{ id: 'shot_01', provider: 'offline', duration_sec: 5, prompt: 'Test. CLEAN FOOTAGE ONLY. AUDIO: SFX ONLY.' }]
+    };
+    const cliBeatsShotOffline = await planMod.planStoryboard(shotOfflineSb, {
+      projectDir: PROJECT_DIR,
+      provider: 'gemini',
+      env: { GEMINI_API_KEY: 'sample_key_placeholder' }
+    });
+    assert.strictEqual(cliBeatsShotOffline.shots[0].provider, 'gemini', 'Level-1 CLI --provider must beat shot provider: offline');
+    assert.strictEqual(cliBeatsShotOffline.shots[0].provider_source, 'cli');
+    assert.strictEqual(providers.isOfflineVisualStoryboard(shotOfflineSb, { provider: 'gemini' }), false);
+
+    const cliModelBeatsSbOffline = await planMod.planStoryboard({
+      ...shotOfflineSb,
+      shots: [{ id: 'shot_01', duration_sec: 5, prompt: 'Test. CLEAN FOOTAGE ONLY. AUDIO: SFX ONLY.' }]
+    }, {
+      projectDir: PROJECT_DIR,
+      model: 'gemini/gemini-omni-1.2-flash',
+      env: { GEMINI_API_KEY: 'sample_key_placeholder' }
+    });
+    assert.strictEqual(cliModelBeatsSbOffline.shots[0].provider, 'gemini', 'Level-1 CLI qualified --model must beat storyboard visuals.provider: offline');
+    assert.strictEqual(cliModelBeatsSbOffline.shots[0].provider_source, 'cli');
+    assert.strictEqual(providers.isOfflineVisualStoryboard(shotOfflineSb, { model: 'gemini/gemini-omni-1.2-flash' }), false);
+
+    const cliOfflineBeatsShotFlow = await planMod.planStoryboard({
+      version: '2.0',
+      project_name: 'cli_offline_override',
+      tts: false,
+      mode: 'cinema_silent',
+      visuals: { provider: 'gemini', model: 'gemini-omni-1.2-flash' },
+      shots: [{ id: 'shot_01', provider: 'google-flow', duration_sec: 5, prompt: 'Test. CLEAN FOOTAGE ONLY. AUDIO: SFX ONLY.' }]
+    }, {
+      projectDir: PROJECT_DIR,
+      provider: 'offline',
+      env: {}
+    });
+    assert.strictEqual(cliOfflineBeatsShotFlow.shots[0].provider, 'offline');
+    assert.strictEqual(cliOfflineBeatsShotFlow.shots[0].qualified_model, 'offline/stills');
+    assert.strictEqual(cliOfflineBeatsShotFlow.shots[0].provider_source, 'cli');
+    assert.strictEqual(providers.isOfflineVisualStoryboard({
+      visuals: { provider: 'gemini' },
+      shots: [{ id: 'shot_01', provider: 'google-flow' }]
+    }, { provider: 'offline' }), true);
+
+    // Explicit options.env in plan must not leak module-cached config.TTS_PROVIDER
+    const origConfigTtsInPlan = config.TTS_PROVIDER;
+    try {
+      config.TTS_PROVIDER = 'elevenlabs';
+      const isolatedTtsPlan = await planMod.planStoryboard({
+        version: '2.0',
+        project_name: 'isolated_tts_env',
+        visuals: { provider: 'gemini', model: 'gemini-omni-1.2-flash' },
+        shots: [{ id: 'shot_01', duration_sec: 5, prompt: 'Test. CLEAN FOOTAGE ONLY. AUDIO: SFX ONLY.', voice: { text: 'Hello.' } }]
+      }, {
+        projectDir: PROJECT_DIR,
+        env: { GEMINI_API_KEY: 'sample_key_placeholder' },
+        checkPythonPkg: () => true
+      });
+      assert.strictEqual(isolatedTtsPlan.summary.tts_provider, 'vieneu', 'plan with explicit env must not leak config.TTS_PROVIDER');
+      assert.strictEqual(isolatedTtsPlan.summary.requires_cdp_render, false);
+    } finally {
+      config.TTS_PROVIDER = origConfigTtsInPlan;
+    }
 
     // Invalid VIDEOGEN_GATEWAY_URL fails readiness via providers.healthCheck with invalid_config
     const invalidGwPlan = await planMod.planStoryboard({
@@ -664,6 +817,20 @@ function runCli(args, envOverrides = {}) {
     assert.strictEqual(stageOverridePlan.readiness, 'ready');
     assert.ok(stageOverridePlan.next_step.includes('--stage-only'));
 
+    // Non-YouTube CDP target (--platform tiktok / facebook) must NOT fail on unmapped youtube.channel
+    for (const nonYtPlat of ['tiktok', 'facebook']) {
+      const nonYtPlan = await planMod.planStoryboard(cdpPreflightSb, {
+        storyboardPath: path.join(PROJECT_DIR, 'storyboards', 'pub_mode_test.json'),
+        projectDir: PROJECT_DIR,
+        platform: nonYtPlat,
+        env: { GEMINI_API_KEY: 'sample_key_placeholder', YOUTUBE_CHANNELS_JSON: '' }
+      });
+      assert.strictEqual(nonYtPlan.publish.mode, 'cdp_upload');
+      assert.deepStrictEqual(nonYtPlan.publish.targets, [nonYtPlat]);
+      assert.strictEqual(nonYtPlan.readiness, 'ready', `--platform ${nonYtPlat} must not require YouTube channel alias mapping`);
+      assert.ok(!nonYtPlan.requirements.some(r => r.id === 'publish:youtube_channel'));
+    }
+
     // CLI override level 1 takes precedence over shot/storyboard
     const cliOverridePlan = await planMod.planStoryboard(planSb, {
       storyboardPath: path.join(PROJECT_DIR, 'storyboards', 'plan_demo.json'),
@@ -703,6 +870,10 @@ function runCli(args, envOverrides = {}) {
     const titleFlagRes = runCli(['init', '--slug', 'no_title_flag', '--title', 'Custom Title', '--json']);
     assert.strictEqual(titleFlagRes.status, 1, 'init must reject unrequired --title flag');
     assert.match(titleFlagRes.stderr, /Unknown flag/i);
+
+    const planVideoModelRes = runCli(['plan', 'examples/storyboards/hello_world_offline.json', '--video-model', 'omni-1.2', '--json']);
+    assert.strictEqual(planVideoModelRes.status, 1, 'plan must reject unrequired --video-model flag');
+    assert.match(planVideoModelRes.stderr, /Unknown flag/i);
 
     const loadedPreset = initMod.loadChannelPreset('examples/channel_preset.example.json', { projectDir: PROJECT_DIR });
     assert.strictEqual(loadedPreset.data.distribution.mode, 'stage_only');

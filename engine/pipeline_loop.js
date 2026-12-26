@@ -270,7 +270,7 @@ async function runPipelineForStoryboard(sbPath, options = {}) {
   console.log(`============================================================`);
 
   const shots = sb.shots || [];
-  const effectiveSkipRender = Boolean(skipRender || config.isOfflineVisualStoryboard(sb, provider));
+  const effectiveSkipRender = Boolean(skipRender || providers.isOfflineVisualStoryboard(sb, { provider, model, imageModel }, env));
 
   // Ensure bridge connection ONLY when a browser-backed step is actually required
   const renderBridgeOpts = {

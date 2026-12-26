@@ -975,18 +975,6 @@ function resolveStoryboardFile(storyboardArg, projectDir = null) {
   return null;
 }
 
-function isOfflineVisualStoryboard(sb = {}, cliProvider = null) {
-  const effective = String(
-    cliProvider || (sb && sb.visuals && sb.visuals.provider) || (sb && sb.provider) || (sb && sb.project && sb.project.provider) || ''
-  ).trim().toLowerCase();
-  if (effective !== 'offline') return false;
-  const shots = Array.isArray(sb && sb.shots) ? sb.shots : [];
-  return !shots.some(s => {
-    const sp = String((s && (s.provider || (s.visuals && s.visuals.provider))) || '').trim().toLowerCase();
-    return sp && sp !== 'offline';
-  });
-}
-
 function defineLazyProperty(obj, key, compute) {
   let computed = false;
   let value;
@@ -1060,7 +1048,6 @@ const configExports = {
   toWinPath,
   parseEnvLine,
   resolveStoryboardFile,
-  isOfflineVisualStoryboard,
   sanitizeIdentifier,
   isPathContained
 };

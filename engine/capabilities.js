@@ -418,7 +418,9 @@ async function probeCdpEndpoint(url, options = {}) {
  * Presents official headless APIs (`gemini`, `gateway`) and `offline` smoke test ahead of optional CDP (`google-flow`).
  */
 async function buildProvidersReport(options = {}) {
-  const env = (options && options.env) || process.env;
+  const hasExplicitEnv = Boolean(options && options.env);
+  const env = hasExplicitEnv ? options.env : process.env;
+  const cdpEnvOpt = hasExplicitEnv ? { env } : {};
   const providersMod = (options && options.providersModule) || require('./providers');
   const previzMod = (options && options.previzModule) || require('./previz');
   const formaMod = (options && options.formaModule) || require('./forma');
@@ -429,8 +431,8 @@ async function buildProvidersReport(options = {}) {
   const hardware = (options && options.hardware) || detectHardware(options);
   const ffmpegProbe = (options && options.ffmpegProbe) || detectBinaryVersion('ffmpeg', ['-version'], options);
 
-  const renderUrl = cdpMod.resolveCdpUrl({ context: 'render', env });
-  const publishUrl = cdpMod.resolveCdpUrl({ context: 'publish', env });
+  const renderUrl = cdpMod.resolveCdpUrl({ context: 'render', ...cdpEnvOpt });
+  const publishUrl = cdpMod.resolveCdpUrl({ context: 'publish', ...cdpEnvOpt });
   const renderCdpOnline = Boolean(health['google-flow'] && health['google-flow'].ready);
   const publishProbe = await probeCdpEndpoint(publishUrl, options);
   const publishCdpOnline = Boolean(publishProbe && publishProbe.online);
@@ -711,12 +713,15 @@ async function buildProvidersReport(options = {}) {
     }
   ];
 
+  const defaultTtsProvider = hasExplicitEnv
+    ? (env.TTS_PROVIDER || 'vieneu')
+    : (env.TTS_PROVIDER || config.TTS_PROVIDER || 'vieneu');
   const defaults = {
     provider: providersMod.resolveGenerationTarget({}, {}, { modality: 'video' }, env).provider,
     image_model: providersMod.resolveGenerationTarget({}, {}, { modality: 'image' }, env).qualifiedModel,
     video_model: providersMod.resolveGenerationTarget({}, {}, { modality: 'video' }, env).qualifiedModel,
     llm_model: providersMod.resolveGenerationTarget({}, {}, { modality: 'llm' }, env).qualifiedModel,
-    tts_provider: String(env.TTS_PROVIDER || config.TTS_PROVIDER || 'vieneu'),
+    tts_provider: String(defaultTtsProvider),
     publish_mode: 'stage_only'
   };
 
