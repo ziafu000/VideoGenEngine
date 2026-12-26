@@ -409,6 +409,9 @@ async function runPipelineForStoryboard(sbPath, options = {}) {
       if (generatedDir) voiceDir = generatedDir;
     } catch (err) {
       if (!allowPartial) {
+        if (tts.isTtsMissingDepError(err)) {
+          throw err;
+        }
         throw new Error(
           `Tổng hợp giọng đọc (TTS) thất bại: ${err.message}. ` +
           `Dừng pipeline (fail-closed). Dùng --allow-partial để tiếp tục với audio hiện có.`
@@ -785,8 +788,14 @@ async function runLoop(storyboardPaths = [], options = {}) {
         throw err;
       }
 
-      console.error(`\n❌ LỖI TRONG QUY TRÌNH TẠI ${sbItem}: ${err.message}`);
-      failed.push({ storyboard: sbItem, error: err.message });
+      if (tts.isTtsMissingDepError(err) && typeof err.toJSON === 'function') {
+        const details = err.toJSON();
+        console.error(`\n❌ LỖI TRONG QUY TRÌNH TẠI ${sbItem}: TTS MISSING DEPENDENCY:`, JSON.stringify(details));
+        failed.push({ storyboard: sbItem, error: err.message, errorDetails: details });
+      } else {
+        console.error(`\n❌ LỖI TRONG QUY TRÌNH TẠI ${sbItem}: ${err.message}`);
+        failed.push({ storyboard: sbItem, error: err.message });
+      }
 
       const hitQuota = stopOnQuota && isQuotaError(err);
 

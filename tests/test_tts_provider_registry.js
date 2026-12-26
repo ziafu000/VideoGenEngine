@@ -283,6 +283,55 @@ function runCli(args, envOverrides = {}) {
       });
       assert.strictEqual(loopCapturedEnv, customLoopEnv, 'pipeline_loop must forward options.env to tts.generateAllVoices');
       assert.strictEqual(assembleCapturedEnv, customLoopEnv, 'pipeline_loop must forward options.env to compositor.assembleStoryboard');
+
+      // pipeline_loop preserves structured TTS_MISSING_DEP error on runPipelineForStoryboard and attaches errorDetails in runLoop
+      const missingDepTtsId = `loop-miss-tts-${process.pid}`;
+      ttsProviders.registerTtsProvider({
+        id: missingDepTtsId,
+        name: 'Loop Missing Dep TTS',
+        implemented: true,
+        requiresBridge: false,
+        async synthesizeStoryboard() {
+          throw tts.buildMissingTtsDepError({
+            provider: missingDepTtsId,
+            missing_package: 'sample-tts-pkg',
+            install_cmd: 'pip install -r requirements/chatterbox.txt',
+            env_var: 'CHATTERBOX_PYTHON',
+            fallback_suggestion: '--tts none'
+          });
+        }
+      });
+      try {
+        await assert.rejects(
+          () => pipelineLoop.runPipelineForStoryboard(loopSbPath, {
+            skipRender: true,
+            noUpload: true,
+            skipBridge: true,
+            lockDir: loopLockDir,
+            env: { TTS_PROVIDER: missingDepTtsId }
+          }),
+          (err) => tts.isTtsMissingDepError(err)
+            && typeof err.toJSON === 'function'
+            && err.toJSON().missing_package === 'sample-tts-pkg'
+            && err.toJSON().install_cmd === 'pip install -r requirements/chatterbox.txt',
+          'runPipelineForStoryboard must rethrow TTS_MISSING_DEP directly without stripping structured fields'
+        );
+
+        const loopRes = await pipelineLoop.runLoop([loopSbPath], {
+          skipRender: true,
+          noUpload: true,
+          skipBridge: true,
+          delayMs: 0,
+          lockDir: loopLockDir,
+          env: { TTS_PROVIDER: missingDepTtsId }
+        });
+        assert.strictEqual(loopRes.success, false);
+        assert.strictEqual(loopRes.failed.length, 1);
+        assert.ok(loopRes.failed[0].errorDetails && loopRes.failed[0].errorDetails.code === 'TTS_MISSING_DEP', 'runLoop must attach errorDetails: err.toJSON() on TTS_MISSING_DEP');
+        assert.strictEqual(loopRes.failed[0].errorDetails.missing_package, 'sample-tts-pkg');
+      } finally {
+        ttsProviders.unregisterTtsProvider(missingDepTtsId);
+      }
     } finally {
       compositor.assembleStoryboard = origAssemble;
       if (origProcessTtsEnv === undefined) delete process.env.TTS_PROVIDER; else process.env.TTS_PROVIDER = origProcessTtsEnv;
@@ -728,8 +777,14 @@ function runCli(args, envOverrides = {}) {
     const chatterboxPy = path.join(PROJECT_DIR, 'engine', 'tts_providers', 'chatterbox_engine.py');
     const vieneuPy = path.join(PROJECT_DIR, 'engine', 'vieneu_engine.py');
 
-    // 5a. py_compile syntax verification
+    // 5a. py_compile & Python 3.10 AST grammar compatibility check (rejects Py3.12-only f-string backslashes)
     execFileSync(PY_CMD, ['-m', 'py_compile', chatterboxPy, vieneuPy], { stdio: 'pipe' });
+    execFileSync(PY_CMD, [
+      '-c',
+      'import ast, pathlib, sys\nfor p in sys.argv[1:]:\n    ast.parse(pathlib.Path(p).read_text(encoding="utf-8"), filename=p, feature_version=(3, 10))\n',
+      chatterboxPy,
+      vieneuPy
+    ], { stdio: 'pipe' });
 
     // 5b. --help works with zero heavy packages installed (and omits removed standard-mode flags)
     const cbHelp = spawnSync(PY_CMD, [chatterboxPy, '--help'], { encoding: 'utf8' });
@@ -880,7 +935,7 @@ function runCli(args, envOverrides = {}) {
     const cbBatchFile = path.join(cbOutDir, 'batch.json');
     fs.writeFileSync(cbBatchFile, JSON.stringify([
       { text: '{\\b1}Hi there [ chuckle ], testing [laugh] tags!', output: cbWavOut },
-      { text: 'Second shot [cough] to mp3.', output: cbMp3Out }
+      { text: 'Second shot [cough] and [  Clear   Throat  ] to mp3.', output: cbMp3Out }
     ]), 'utf8');
 
     const cbRunRes = spawnSync(PY_CMD, [
@@ -897,7 +952,7 @@ function runCli(args, envOverrides = {}) {
     const loggedCalls = fs.readFileSync(cbCallLog, 'utf8').trim().split('\n').map(l => JSON.parse(l));
     assert.strictEqual(loggedCalls.length, 2);
     assert.strictEqual(loggedCalls[0].text, 'Hi there [chuckle], testing [laugh] tags!');
-    assert.strictEqual(loggedCalls[1].text, 'Second shot [cough] to mp3.');
+    assert.strictEqual(loggedCalls[1].text, 'Second shot [cough] and [clear throat] to mp3.');
     assert.strictEqual(loggedCalls[0].audio_prompt_path, refWav);
     assert.strictEqual(loggedCalls[0].temperature, 0.75);
 

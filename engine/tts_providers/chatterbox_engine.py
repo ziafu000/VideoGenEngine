@@ -93,7 +93,7 @@ def normalize_chatterbox_text(text: str) -> str:
     cleaned = re.sub(r"\{\\[^}]+\}", "", str(text))
     cleaned = cleaned.replace("\\N", " ")
     cleaned = _PARALINGUISTIC_TAG_RE.sub(
-        lambda m: f"[{re.sub(r'\\s+', ' ', m.group(1).strip().lower())}]",
+        lambda m: "[" + " ".join(m.group(1).lower().split()) + "]",
         cleaned,
     )
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
