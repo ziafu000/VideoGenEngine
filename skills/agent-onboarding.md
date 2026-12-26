@@ -96,7 +96,7 @@ ffmpeg -y -f lavfi -i color=c=#8C4A1C:s=1280x720:d=1 -frames:v 1 renders/hello_w
 | `WPS_DENSITY_OVERFLOW` | Trim `/shots/<i>/voice/text` to suggested word count or raise `/shots/<i>/duration_sec`. |
 | `MISSING_PROMPT_GUARDRAIL` | Append `CLEAN FOOTAGE ONLY. STRICTLY NO ON-SCREEN TEXT. AUDIO: SFX ONLY.` to `/shots/<i>/prompt`. |
 | `UNCONFIGURED_CHANNEL_ALIAS` | Map alias in `.env` `YOUTUBE_CHANNELS_JSON`, or pass `--stage-only`. |
-| `missing_env` (`GEMINI_API_KEY` / `VIDEOGEN_GATEWAY_URL`) | Set key/URL in `.env`, or use `--visual offline`. |
-| `missing_dep` (Python TTS) | With user consent: `pip install -r requirements/<engine>.txt` + set `VIDEOGEN_TTS_PYTHON`; CPU fallback: `--tts none`. |
+| `missing_env` (`GEMINI_API_KEY` / `VIDEOGEN_GATEWAY_URL`) | Set key/URL in `.env`, or pass `--provider offline` on `plan`/`run` (or `--visual offline` on `init`). |
+| `missing_dep` (Python TTS) | With user consent: `pip install -r requirements/<engine>.txt` + set `VIDEOGEN_TTS_PYTHON`; CPU fallback: `--tts none` on `init` or `"tts": false` in storyboard. |
 | `FILE_EXISTS` on `init` | Pick a new `--slug` or pass `--force`. |
 | `cdp_offline` / CDP isolation error | Prefer headless `gemini`/`gateway` + `--stage-only`; for CDP, separate `CDP_RENDER_*` and `CDP_PUBLISH_*` ports/profiles. |
