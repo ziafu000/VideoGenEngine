@@ -390,7 +390,7 @@ def synthesize_item(
                 "speaker": speaker,
                 "instruct": instruct,
                 "ref_audio": ref_audio,
-                "ref_text": ref_text,
+                "ref_text": ref_text if ref_text else None,
             },
         )
         return engine.generate(**kwargs)
@@ -527,7 +527,12 @@ def main():
             continue
 
         item_ref = validate_safe_ref_audio(item["ref_audio"], project_dir) if item.get("ref_audio") else global_ref_audio
-        item_ref_text = item.get("ref_text") if item.get("ref_text") is not None else args.ref_text
+        if item.get("ref_text") is not None:
+            item_ref_text = item.get("ref_text")
+        elif item_ref != global_ref_audio:
+            item_ref_text = ""
+        else:
+            item_ref_text = args.ref_text
         item_speaker = item.get("speaker") or args.speaker
         item_instruct = item.get("instruct") or item.get("voice_design") or args.instruct
         item_lang = normalize_qwen_language(item.get("language") or args.language)

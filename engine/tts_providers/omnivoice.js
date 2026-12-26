@@ -93,7 +93,7 @@ async function generateAllVoicesOmniVoice(storyboardData, targetShotIds = null, 
   const rawRef = voiceConfig.ref_audio || settings.ref_audio || (env && env.OMNIVOICE_REF_AUDIO) || null;
   const refAudio = resolveOptionalRefAudio(rawRef, (options && options.projectDir) || config.PROJECT_DIR);
   const refAudioFingerprint = refAudio ? helpers.computeRefAudioFingerprint(refAudio) : '';
-  const refText = voiceConfig.ref_text || settings.ref_text || (env && env.OMNIVOICE_REF_TEXT) || '';
+  const refText = String(voiceConfig.ref_text || settings.ref_text || (env && env.OMNIVOICE_REF_TEXT) || '').trim();
   const instruct = String(
     voiceConfig.voice_design
     || voiceConfig.instruct
@@ -158,7 +158,9 @@ async function generateAllVoicesOmniVoice(storyboardData, targetShotIds = null, 
       ? resolveOptionalRefAudio(s.voice.ref_audio, (options && options.projectDir) || config.PROJECT_DIR)
       : refAudio;
     const shotRefFp = shotRef ? helpers.computeRefAudioFingerprint(shotRef) : refAudioFingerprint;
-    const shotRefText = (s.voice && s.voice.ref_text !== undefined) ? String(s.voice.ref_text || '') : refText;
+    const shotRefText = (s.voice && s.voice.ref_text !== undefined)
+      ? String(s.voice.ref_text || '').trim()
+      : (shotRef !== refAudio ? '' : refText);
     const shotInstruct = String(
       (s.voice && (s.voice.voice_design || s.voice.instruct)) || instruct
     ).trim();
@@ -211,7 +213,7 @@ async function generateAllVoicesOmniVoice(storyboardData, targetShotIds = null, 
       text: voiceoverText,
       output: destFile,
       ...(shotRef && shotRef !== refAudio ? { ref_audio: shotRef } : {}),
-      ...(shotRefText && shotRefText !== refText ? { ref_text: shotRefText } : {}),
+      ...(shotRefText !== refText || shotRef !== refAudio ? { ref_text: shotRefText } : {}),
       ...(shotInstruct && shotInstruct !== instruct ? { instruct: shotInstruct } : {}),
       ...(shotLang !== language ? { language: shotLang } : {}),
       ...(shotSpeed !== null ? { speed: shotSpeed } : {}),
@@ -248,7 +250,7 @@ async function generateAllVoicesOmniVoice(storyboardData, targetShotIds = null, 
       output: item.output,
       force: true,
       ...(item.ref_audio ? { ref_audio: item.ref_audio } : {}),
-      ...(item.ref_text ? { ref_text: item.ref_text } : {}),
+      ...(item.ref_text !== undefined ? { ref_text: item.ref_text } : {}),
       ...(item.instruct ? { instruct: item.instruct } : {}),
       ...(item.language ? { language: item.language } : {}),
       ...(item.speed !== undefined ? { speed: item.speed } : {}),

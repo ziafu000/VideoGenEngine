@@ -928,7 +928,7 @@ function lintStoryboard(sb, options = {}) {
         severity: 'warning',
         path: ptr,
         message: `TTS "${matchedTts.id}" does not have a native runtime adapter yet${reqHint}.`,
-        fix_hint: `Switch ${ptr} to an implemented backend ("chatterbox", "vieneu", "f5-tts", or "auto"), or set "tts": false.`
+        fix_hint: `Switch ${ptr} to an implemented backend ("chatterbox", "vieneu", "omnivoice", "qwen3-tts", "kokoro", "f5-tts", or "auto"), or set "tts": false.`
       });
     }
   }

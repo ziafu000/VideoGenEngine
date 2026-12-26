@@ -367,7 +367,9 @@ function runCli(args, envOverrides = {}) {
 
     const callLogFile = path.join(tmpDir, 'py_calls.jsonl');
     const fakeRefWav = path.join(tmpDir, 'ref_sample.wav');
+    const fakeRefWavB = path.join(tmpDir, 'ref_sample_b.wav');
     createSyntheticWav(fakeRefWav, 0.5, 330);
+    createSyntheticWav(fakeRefWavB, 0.5, 495);
 
     // Pure-stdlib soundfile stub writing valid PCM WAV (works even if numpy/soundfile are absent from system python)
     fs.writeFileSync(path.join(stubDir, 'soundfile.py'), [
@@ -433,7 +435,7 @@ function runCli(args, envOverrides = {}) {
       '        log_path = os.environ.get("VG_STUB_LOG")',
       '        if log_path:',
       '            with open(log_path, "a", encoding="utf-8") as f:',
-      '                f.write(json.dumps({"engine": "omnivoice", "model": self.model_id, "text": text, "language": language, "ref_audio": ref_audio, "instruct": instruct, "speed": speed}) + "\\n")',
+      '                f.write(json.dumps({"engine": "omnivoice", "model": self.model_id, "text": text, "language": language, "ref_audio": ref_audio, "ref_text": ref_text, "instruct": instruct, "speed": speed}) + "\\n")',
       '        freq = 320.0 + (sum(ord(c) for c in text) % 240)',
       '        samples = [0.25 * math.sin(2.0 * math.pi * freq * i / 24000.0) for i in range(12000)]',
       '        return [samples]'
@@ -467,7 +469,19 @@ function runCli(args, envOverrides = {}) {
 
     fs.writeFileSync(path.join(stubDir, 'kokoro', '__init__.py'), [
       'import json, math, os',
+      'class _KokoroResult:',
+      '    def __init__(self, graphemes, phonemes, audio):',
+      '        self.graphemes = graphemes',
+      '        self.phonemes = phonemes',
+      '        self.audio = audio',
+      '    def __iter__(self):',
+      '        return iter((self.graphemes, self.phonemes, self.audio))',
+      '    def __len__(self):',
+      '        return 3',
+      '    def __getitem__(self, idx):',
+      '        return (self.graphemes, self.phonemes, self.audio)[idx]',
       'class KPipeline:',
+      '    Result = _KokoroResult',
       '    def __init__(self, lang_code="a", device="cpu"):',
       '        self.lang_code = lang_code',
       '        self.device = device',
@@ -479,8 +493,8 @@ function runCli(args, envOverrides = {}) {
       '        freq = 400.0 + (sum(ord(c) for c in text) % 240)',
       '        c1 = [0.25 * math.sin(2.0 * math.pi * freq * i / 24000.0) for i in range(6000)]',
       '        c2 = [0.25 * math.sin(2.0 * math.pi * (freq + 30.0) * i / 24000.0) for i in range(6000)]',
-      '        yield ("chunk1", "ph1", c1)',
-      '        yield ("chunk2", "ph2", c2)'
+      '        yield _KokoroResult("chunk1", "ph1", c1)',
+      '        yield _KokoroResult("chunk2", "ph2", c2)'
     ].join('\n') + '\n', 'utf8');
 
     const prevPyPath = process.env.PYTHONPATH;
@@ -587,6 +601,42 @@ function runCli(args, envOverrides = {}) {
       assert.ok(fs.existsSync(path.join(kokoroAudioDir, 'kokoro_cpu', 'voice_shot_01.mp3')));
       assert.ok(fs.existsSync(path.join(kokoroAudioDir, 'kokoro_cpu', 'voice_shot_02.mp3')));
 
+      // 5d. Per-shot ref_text clearing and ref_audio override must never inherit mismatched storyboard ref_text
+      await tts.generateAllVoices({
+        version: '2.0',
+        project_name: 'omni_ref_override',
+        voice: {
+          provider: 'omnivoice',
+          ref_audio: fakeRefWav,
+          ref_text: 'Storyboard reference transcript A.',
+          language: 'en',
+          settings: { device: 'cpu' }
+        },
+        shots: [
+          { id: 'shot_01', duration_sec: 4, voice: { text: 'Default storyboard clone shot.' } },
+          { id: 'shot_02', duration_sec: 4, voice: { text: 'Explicitly cleared ref text shot.', ref_text: '' } },
+          { id: 'shot_03', duration_sec: 4, voice: { text: 'Overridden ref audio without ref text shot.', ref_audio: fakeRefWavB } }
+        ]
+      }, null, null, { audioDir: omniAudioDir, pythonBin: PY_CMD, checkPythonPkg: () => true });
+
+      await tts.generateAllVoices({
+        version: '2.0',
+        project_name: 'qwen_ref_override',
+        voice: {
+          provider: 'qwen3-tts',
+          model: 'Qwen/Qwen3-TTS-12Hz-0.6B-Base',
+          ref_audio: fakeRefWav,
+          ref_text: 'Storyboard reference transcript A.',
+          language: 'en',
+          settings: { device: 'cpu' }
+        },
+        shots: [
+          { id: 'shot_01', duration_sec: 4, voice: { text: 'Qwen default clone shot.' } },
+          { id: 'shot_02', duration_sec: 4, voice: { text: 'Qwen cleared ref text shot.', ref_text: null } },
+          { id: 'shot_03', duration_sec: 4, voice: { text: 'Qwen overridden ref audio shot.', ref_audio: fakeRefWavB } }
+        ]
+      }, null, null, { audioDir: qwenAudioDir, pythonBin: PY_CMD, checkPythonPkg: () => true });
+
       // Verify recorded Python stub calls
       const calls = fs.readFileSync(callLogFile, 'utf8').trim().split('\n').map(l => JSON.parse(l));
       const omniCall = calls.find(c => c.engine === 'omnivoice');
@@ -594,6 +644,16 @@ function runCli(args, envOverrides = {}) {
       assert.strictEqual(omniCall.language, 'vi');
       assert.strictEqual(omniCall.instruct, 'female, young adult, calm warm narrator');
       assert.strictEqual(omniCall.speed, 1.05);
+
+      const omniDefShot = calls.find(c => c.engine === 'omnivoice' && c.text === 'Default storyboard clone shot.');
+      const omniClearedShot = calls.find(c => c.engine === 'omnivoice' && c.text === 'Explicitly cleared ref text shot.');
+      const omniSwappedShot = calls.find(c => c.engine === 'omnivoice' && c.text === 'Overridden ref audio without ref text shot.');
+      assert.strictEqual(omniDefShot.ref_audio, path.resolve(fakeRefWav));
+      assert.strictEqual(omniDefShot.ref_text, 'Storyboard reference transcript A.');
+      assert.strictEqual(omniClearedShot.ref_audio, path.resolve(fakeRefWav));
+      assert.strictEqual(omniClearedShot.ref_text, null);
+      assert.strictEqual(omniSwappedShot.ref_audio, path.resolve(fakeRefWavB));
+      assert.strictEqual(omniSwappedShot.ref_text, null);
 
       const qwenCustomCall = calls.find(c => c.engine === 'qwen3-tts' && c.method === 'custom_voice');
       assert.strictEqual(qwenCustomCall.speaker, 'Vivian', 'Generic shot speaker "narrator" must not override voice.speaker "Vivian"');
@@ -607,11 +667,91 @@ function runCli(args, envOverrides = {}) {
       assert.strictEqual(qwenCloneCall.ref_audio, path.resolve(fakeRefWav));
       assert.strictEqual(qwenCloneCall.ref_text, 'Reference transcript line.');
 
+      const qwenDefShot = calls.find(c => c.engine === 'qwen3-tts' && c.text === 'Qwen default clone shot.');
+      const qwenClearedShot = calls.find(c => c.engine === 'qwen3-tts' && c.text === 'Qwen cleared ref text shot.');
+      const qwenSwappedShot = calls.find(c => c.engine === 'qwen3-tts' && c.text === 'Qwen overridden ref audio shot.');
+      assert.strictEqual(qwenDefShot.ref_text, 'Storyboard reference transcript A.');
+      assert.strictEqual(qwenDefShot.x_vector_only_mode, null);
+      assert.strictEqual(qwenClearedShot.ref_text, null);
+      assert.strictEqual(qwenClearedShot.x_vector_only_mode, true);
+      assert.strictEqual(qwenSwappedShot.ref_audio, path.resolve(fakeRefWavB));
+      assert.strictEqual(qwenSwappedShot.ref_text, null);
+      assert.strictEqual(qwenSwappedShot.x_vector_only_mode, true);
+
       const kokoroCall = calls.find(c => c.engine === 'kokoro');
       assert.strictEqual(kokoroCall.lang_code, 'b');
       assert.strictEqual(kokoroCall.voice, 'bf_emma');
       assert.strictEqual(kokoroCall.device, 'cpu');
       assert.strictEqual(kokoroCall.speed, 1.1);
+
+      // Non-numeric KOKORO_SPEED env must not crash --help or explicit --speed
+      const badEnvHelp = spawnSync(PY_CMD, [kokoroPy, '--help'], {
+        encoding: 'utf8',
+        env: { ...process.env, KOKORO_SPEED: 'fast' }
+      });
+      assert.strictEqual(badEnvHelp.status, 0, `kokoro_engine.py --help must tolerate invalid KOKORO_SPEED: ${badEnvHelp.stderr}`);
+
+      const badEnvExplicitSpeedOut = path.join(tmpDir, 'kokoro_bad_env_speed.wav');
+      const badEnvExplicitSpeed = spawnSync(PY_CMD, [
+        kokoroPy, '--text', 'Explicit speed overrides bad env.', '--output', badEnvExplicitSpeedOut, '--speed', '1.2', '--device', 'cpu'
+      ], { encoding: 'utf8', env: { ...process.env, KOKORO_SPEED: '1.0x' } });
+      assert.strictEqual(badEnvExplicitSpeed.status, 0, `kokoro_engine.py must allow --speed when KOKORO_SPEED is invalid: ${badEnvExplicitSpeed.stderr}`);
+      assert.ok(fs.existsSync(badEnvExplicitSpeedOut));
+
+      // NaN CLI speed and invalid per-item batch speed must fail closed with TTS_INVALID_ARGUMENT
+      for (const pyScript of [kokoroPy, omniPy]) {
+        const nanCli = spawnSync(PY_CMD, [
+          pyScript, '--text', 'NaN speed test.', '--output', path.join(tmpDir, 'nan_speed.wav'), '--speed', 'nan', '--device', 'cpu'
+        ], { encoding: 'utf8', env: { ...process.env } });
+        assert.strictEqual(nanCli.status, 1, `${path.basename(pyScript)} --speed nan must exit 1`);
+        assert.ok(nanCli.stderr.includes('TTS_INVALID_ARGUMENT'), `${path.basename(pyScript)} --speed nan must emit TTS_INVALID_ARGUMENT`);
+
+        for (const badSpeed of [0, -1, 5.0, 'fast', true]) {
+          const badBatchPath = path.join(tmpDir, `bad_speed_${path.basename(pyScript, '.py')}_${String(badSpeed)}.json`);
+          fs.writeFileSync(badBatchPath, JSON.stringify([
+            { text: 'Bad batch speed.', output: path.join(tmpDir, 'bad_batch.wav'), speed: badSpeed }
+          ]), 'utf8');
+          const batchFail = spawnSync(PY_CMD, [pyScript, '--batch-json', badBatchPath, '--device', 'cpu'], {
+            encoding: 'utf8',
+            env: { ...process.env }
+          });
+          assert.strictEqual(batchFail.status, 1, `${path.basename(pyScript)} batch speed=${JSON.stringify(badSpeed)} must exit 1`);
+          assert.ok(batchFail.stderr.includes('TTS_INVALID_ARGUMENT'), `${path.basename(pyScript)} batch speed=${JSON.stringify(badSpeed)} must emit TTS_INVALID_ARGUMENT`);
+        }
+      }
+
+      // Planned-TTS hints in plan.js and storyboard_validator.js must include omnivoice, qwen3-tts, and kokoro
+      ttsProviders.registerTtsProvider({
+        id: 'tmp-planned-tts',
+        implemented: false,
+        requirements_file: 'requirements/tmp-planned.txt'
+      });
+      try {
+        const plannedSb = {
+          version: '2.0',
+          project_name: 'planned_hint_check',
+          visuals: { provider: 'offline' },
+          voice: { provider: 'tmp-planned-tts', language: 'en' },
+          shots: [{ id: 'shot_01', duration_sec: 4, voice: { text: 'Check planned hint.' } }]
+        };
+        const plannedSbPath = path.join(tmpDir, 'planned_hint_check.json');
+        fs.writeFileSync(plannedSbPath, JSON.stringify(plannedSb), 'utf8');
+        const valPlanned = validator.lintStoryboard(plannedSb);
+        const plannedWarn = valPlanned.warnings.find(w => w.code === 'PLANNED_TTS_PROVIDER');
+        assert.ok(plannedWarn, 'Expected PLANNED_TTS_PROVIDER warning');
+        for (const id of ['omnivoice', 'qwen3-tts', 'kokoro']) {
+          assert.ok(plannedWarn.fix_hint.includes(id), `validator planned TTS hint must include ${id}`);
+        }
+        const planPlanned = await planMod.planStoryboard(plannedSbPath, { projectDir: PROJECT_DIR, env: {} });
+        const plannedReq = planPlanned.requirements.find(r => r.id === 'tts:tmp-planned-tts');
+        assert.ok(plannedReq, 'Expected planned TTS requirement');
+        for (const id of ['omnivoice', 'qwen3-tts', 'kokoro']) {
+          assert.ok(plannedReq.fix_command.includes(id), `plan.js planned TTS fix_command must include ${id}`);
+          assert.ok(plannedReq.fallback_suggestion.includes(id), `plan.js planned TTS fallback_suggestion must include ${id}`);
+        }
+      } finally {
+        ttsProviders.unregisterTtsProvider('tmp-planned-tts');
+      }
 
       // Explicit --device cuda without CUDA must fail closed with TTS_DEVICE_UNAVAILABLE on all 3 scripts
       for (const pyScript of [omniPy, qwenPy, kokoroPy]) {

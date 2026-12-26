@@ -466,8 +466,8 @@ async function planStoryboard(input, options = {}) {
         ok: false,
         status: 'planned',
         detail: `TTS provider "${ttsSpec.id}" does not have a native runtime adapter yet (upcoming opt-in: ${ttsSpec.requirements_file}).`,
-        fix_command: ttsSpec.fix_command || 'Switch voice.provider to "chatterbox", "vieneu", or "f5-tts", or set "tts": false',
-        fallback_suggestion: 'Switch voice.provider to "chatterbox", "vieneu", or "f5-tts", or set "tts": false for zero-install CPU execution.'
+        fix_command: ttsSpec.fix_command || 'Switch voice.provider to "chatterbox", "vieneu", "omnivoice", "qwen3-tts", "kokoro", or "f5-tts", or set "tts": false',
+        fallback_suggestion: 'Switch voice.provider to "chatterbox", "vieneu", "omnivoice", "qwen3-tts", "kokoro", or "f5-tts", or set "tts": false for zero-install CPU execution.'
       });
     } else if (ttsSpec.import_name) {
       const pyBin = config.resolveTtsPython(ttsSpec.id, { env });

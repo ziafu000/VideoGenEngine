@@ -13,6 +13,7 @@ Features:
 import argparse
 import inspect
 import json
+import math
 import os
 import re
 import shutil
@@ -78,6 +79,32 @@ def _parse_positive_int_env(name: str, default: int) -> int:
         return val if val > 0 else default
     except ValueError:
         return default
+
+
+def _parse_positive_float_env(name: str, default: float, max_val: float = 4.0) -> float:
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        val = float(raw)
+        return val if (math.isfinite(val) and 0 < val <= max_val) else default
+    except ValueError:
+        return default
+
+
+def validate_speed(raw_speed, label: str = "--speed") -> float:
+    if isinstance(raw_speed, bool):
+        emit_structured_error("TTS_INVALID_ARGUMENT", f"Invalid {label} {raw_speed!r}. Must be a finite number > 0 and <= 4.0.")
+        sys.exit(1)
+    try:
+        val = float(raw_speed)
+    except (TypeError, ValueError):
+        emit_structured_error("TTS_INVALID_ARGUMENT", f"Invalid {label} {raw_speed!r}. Must be a finite number > 0 and <= 4.0.")
+        sys.exit(1)
+    if not math.isfinite(val) or val <= 0 or val > 4.0:
+        emit_structured_error("TTS_INVALID_ARGUMENT", f"Invalid {label} {raw_speed!r}. Must be a finite number > 0 and <= 4.0.")
+        sys.exit(1)
+    return val
 
 
 SUBPROCESS_FFMPEG_TIMEOUT_SEC = _parse_positive_int_env("VIDEOGEN_FFMPEG_TIMEOUT_SEC", 300)
@@ -331,7 +358,7 @@ def main():
     parser.add_argument(
         "--speed",
         type=float,
-        default=float(os.environ.get("KOKORO_SPEED", "1.0") or "1.0"),
+        default=_parse_positive_float_env("KOKORO_SPEED", 1.0),
         help="Speech pacing multiplier (default: 1.0)",
     )
     parser.add_argument(
@@ -358,14 +385,15 @@ def main():
         print("ERROR: Either --batch-json OR both --text and --output must be provided.", file=sys.stderr)
         sys.exit(1)
 
-    if args.speed is not None and (args.speed <= 0 or args.speed > 4.0):
-        emit_structured_error("TTS_INVALID_ARGUMENT", f"Invalid --speed {args.speed}. Must be > 0 and <= 4.0.")
-        sys.exit(1)
+    if args.speed is not None:
+        args.speed = validate_speed(args.speed, "--speed")
 
     for item in items:
         if not isinstance(item, dict) or not item.get("text") or not item.get("output"):
             emit_structured_error("TTS_INVALID_ARGUMENT", "Each TTS item must specify non-empty 'text' and 'output'.")
             sys.exit(1)
+        if item.get("speed") is not None:
+            validate_speed(item["speed"], "item speed")
 
     default_lang_code = resolve_lang_code(args.lang_code)
     pipelines = {}
@@ -394,7 +422,7 @@ def main():
 
         item_lang_code = resolve_lang_code(item.get("lang_code") or default_lang_code)
         item_voice = str(item.get("voice") or args.voice).strip() or DEFAULT_KOKORO_VOICE
-        item_speed = float(item["speed"]) if item.get("speed") is not None else float(args.speed)
+        item_speed = validate_speed(item["speed"], "item speed") if item.get("speed") is not None else float(args.speed)
         item_seed = item["seed"] if item.get("seed") is not None else args.seed
 
         if item_seed is not None:
@@ -408,7 +436,9 @@ def main():
         pipe, _ = get_pipeline(item_lang_code)
         chunks = []
         for entry in pipe(norm_text, voice=item_voice, speed=item_speed):
-            if isinstance(entry, tuple) and len(entry) >= 3:
+            if hasattr(entry, "audio"):
+                chunks.append(entry.audio)
+            elif isinstance(entry, (tuple, list)) and len(entry) >= 3:
                 chunks.append(entry[2])
             else:
                 chunks.append(entry)

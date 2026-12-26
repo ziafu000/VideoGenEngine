@@ -178,7 +178,9 @@ async function generateAllVoicesQwen3Tts(storyboardData, targetShotIds = null, s
       ? resolveOptionalRefAudio(s.voice.ref_audio, (options && options.projectDir) || config.PROJECT_DIR)
       : refAudio;
     const shotRefFp = shotRef ? helpers.computeRefAudioFingerprint(shotRef) : refAudioFingerprint;
-    const shotRefText = (s.voice && s.voice.ref_text !== undefined) ? String(s.voice.ref_text || '').trim() : refText;
+    const shotRefText = (s.voice && s.voice.ref_text !== undefined)
+      ? String(s.voice.ref_text || '').trim()
+      : (shotRef !== refAudio ? '' : refText);
     const shotSpeaker = resolveShotSpeaker(s, speaker);
     const shotInstruct = String((s.voice && (s.voice.instruct || s.voice.voice_design)) || instruct).trim();
     const shotLang = String((s.voice && s.voice.language) || language).trim() || 'auto';
@@ -231,7 +233,7 @@ async function generateAllVoicesQwen3Tts(storyboardData, targetShotIds = null, s
       ...(shotSpeaker && shotSpeaker !== speaker ? { speaker: shotSpeaker } : {}),
       ...(shotInstruct && shotInstruct !== instruct ? { instruct: shotInstruct } : {}),
       ...(shotRef && shotRef !== refAudio ? { ref_audio: shotRef } : {}),
-      ...(shotRefText && shotRefText !== refText ? { ref_text: shotRefText } : {}),
+      ...(shotRefText !== refText || shotRef !== refAudio ? { ref_text: shotRefText } : {}),
       ...(shotLang !== language ? { language: shotLang } : {}),
       ...(shotSeed !== null ? { seed: shotSeed } : {})
     });
@@ -268,7 +270,7 @@ async function generateAllVoicesQwen3Tts(storyboardData, targetShotIds = null, s
       ...(item.speaker ? { speaker: item.speaker } : {}),
       ...(item.instruct ? { instruct: item.instruct } : {}),
       ...(item.ref_audio ? { ref_audio: item.ref_audio } : {}),
-      ...(item.ref_text ? { ref_text: item.ref_text } : {}),
+      ...(item.ref_text !== undefined ? { ref_text: item.ref_text } : {}),
       ...(item.language ? { language: item.language } : {}),
       ...(item.seed !== undefined ? { seed: item.seed } : {})
     }));

@@ -149,8 +149,10 @@ async function generateAllVoicesKokoro(storyboardData, targetShotIds = null, sbP
     }
     return null;
   };
-  const envSpeed = env && env.KOKORO_SPEED ? parseFloat(env.KOKORO_SPEED) : null;
-  const speed = pickNum(settings.speed, voiceConfig.speed, Number.isFinite(envSpeed) ? envSpeed : null, 1.0);
+  const envSpeedRaw = env && env.KOKORO_SPEED !== undefined ? String(env.KOKORO_SPEED).trim() : '';
+  const envSpeed = envSpeedRaw ? Number(envSpeedRaw) : NaN;
+  const validEnvSpeed = (Number.isFinite(envSpeed) && envSpeed > 0 && envSpeed <= 4.0) ? envSpeed : null;
+  const speed = pickNum(settings.speed, voiceConfig.speed, validEnvSpeed, 1.0);
   const seed = pickNum(settings.seed, voiceConfig.seed);
 
   const force = Boolean(options && options.force);

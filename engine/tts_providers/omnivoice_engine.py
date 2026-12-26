@@ -15,6 +15,7 @@ Features:
 import argparse
 import inspect
 import json
+import math
 import os
 import re
 import shutil
@@ -43,6 +44,21 @@ def _parse_positive_int_env(name: str, default: int) -> int:
         return val if val > 0 else default
     except ValueError:
         return default
+
+
+def validate_speed(raw_speed, label: str = "--speed") -> float:
+    if isinstance(raw_speed, bool):
+        emit_structured_error("TTS_INVALID_ARGUMENT", f"Invalid {label} {raw_speed!r}. Must be a finite number > 0 and <= 4.0.")
+        sys.exit(1)
+    try:
+        val = float(raw_speed)
+    except (TypeError, ValueError):
+        emit_structured_error("TTS_INVALID_ARGUMENT", f"Invalid {label} {raw_speed!r}. Must be a finite number > 0 and <= 4.0.")
+        sys.exit(1)
+    if not math.isfinite(val) or val <= 0 or val > 4.0:
+        emit_structured_error("TTS_INVALID_ARGUMENT", f"Invalid {label} {raw_speed!r}. Must be a finite number > 0 and <= 4.0.")
+        sys.exit(1)
+    return val
 
 
 SUBPROCESS_FFMPEG_TIMEOUT_SEC = _parse_positive_int_env("VIDEOGEN_FFMPEG_TIMEOUT_SEC", 300)
@@ -409,9 +425,8 @@ def main():
         print("ERROR: Either --batch-json OR both --text and --output must be provided.", file=sys.stderr)
         sys.exit(1)
 
-    if args.speed is not None and (args.speed <= 0 or args.speed > 4.0):
-        emit_structured_error("TTS_INVALID_ARGUMENT", f"Invalid --speed {args.speed}. Must be > 0 and <= 4.0.")
-        sys.exit(1)
+    if args.speed is not None:
+        args.speed = validate_speed(args.speed, "--speed")
 
     project_dir = Path(__file__).resolve().parent.parent.parent
     global_ref_audio = validate_safe_ref_audio(args.ref_audio, project_dir) if args.ref_audio else None
@@ -422,6 +437,8 @@ def main():
             sys.exit(1)
         if item.get("ref_audio"):
             validate_safe_ref_audio(item["ref_audio"], project_dir)
+        if item.get("speed") is not None:
+            validate_speed(item["speed"], "item speed")
 
     engine, resolved_device, torch_mod = load_omnivoice_model(model_id=args.model, device=args.device)
     default_sr = int(getattr(engine, "sample_rate", None) or getattr(engine, "sr", None) or 24000)
@@ -441,10 +458,15 @@ def main():
             continue
 
         item_ref = validate_safe_ref_audio(item["ref_audio"], project_dir) if item.get("ref_audio") else global_ref_audio
-        item_ref_text = item.get("ref_text") if item.get("ref_text") is not None else args.ref_text
+        if item.get("ref_text") is not None:
+            item_ref_text = item.get("ref_text")
+        elif item_ref != global_ref_audio:
+            item_ref_text = ""
+        else:
+            item_ref_text = args.ref_text
         item_instruct = item.get("instruct") or item.get("voice_design") or args.instruct
         item_lang = item.get("language") or args.language
-        item_speed = item["speed"] if item.get("speed") is not None else args.speed
+        item_speed = validate_speed(item["speed"], "item speed") if item.get("speed") is not None else args.speed
         item_seed = item["seed"] if item.get("seed") is not None else args.seed
 
         if item_seed is not None:
