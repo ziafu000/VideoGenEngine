@@ -127,7 +127,8 @@ VideoGenEngine is architected with a **100% hard boundary** between the open-sou
 │     └── Pre-render capability checks, provider/model cache hash, Jev   │
 │                                                                        │
 │  3. VOICEOVER SYNTHESIS (`engine/tts_providers/`, `engine/tts.js`)     │
-│     ├── Local neural TTS (`chatterbox`, `vieneu`, `omnivoice`, `qwen3-tts`, `kokoro`, `f5-tts`) │
+│     ├── Local neural TTS (`chatterbox`, `vieneu`, `omnivoice`,         │
+│     │   `qwen3-tts`, `kokoro`, `f5-tts`)                               │
 │     ├── `provider: "auto"` routing & optional `elevenlabs` CDP         │
 │     └── Structured `TTS_MISSING_DEP` errors + MD5 anti-doubling guard  │
 │                                                                        │

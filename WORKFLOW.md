@@ -230,7 +230,8 @@ Every video format is composed from 6 orthogonal parameter dimensions in storybo
 ├────────────────────────────────────────────────────────────────────────┤
 │ 1. GEOMETRY    : aspect_ratio ("9:16"|"16:9"|"1:1"|"4:5") · resolution │
 │ 2. TIMELINE    : shots_count (N) · duration_per_shot (4s|6s|8s|10s)    │
-│ 3. VOICE       : provider (auto|chatterbox|vieneu|omnivoice|qwen3-tts|kokoro|f5-tts|elevenlabs) │
+│ 3. VOICE       : provider (auto|chatterbox|vieneu|omnivoice|qwen3-tts| │
+│                  kokoro|f5-tts|elevenlabs|none)                        │
 │ 4. VISUALS     : provider (google-flow|gateway|gemini) · model · chips │
 │ 5. SUBTITLES   : hardsub (true|false) · style (clean|bouncy|dual_zone) │
 │ 6. AUDIO MIX   : 3-bus gain balance (voice_volume, sfx_volume, bgm)    │

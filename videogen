@@ -221,11 +221,11 @@ Commands:
 
   ./videogen voice <storyboard.json> [shot_01 shot_02...] [--force] [--write-back-durations]
       Synthesize narration using the configured TTS provider (local VieNeu-TTS
-      v3 Turbo CUDA/ONNX, Chatterbox-Turbo, F5-TTS zero-shot cloning, optional
-      ElevenLabs CDP, or provider: "auto") into audio/<project>/ with SHA-256
-      content-hash caching. Writes measured clause timings to
-      audio/<project>/clause_timings.json without mutating input storyboards
-      unless --write-back-durations is passed.
+      v3 Turbo CUDA/ONNX, Chatterbox-Turbo, OmniVoice, Qwen3-TTS, Kokoro-82M,
+      F5-TTS zero-shot cloning, optional ElevenLabs CDP, or provider: "auto")
+      into audio/<project>/ with SHA-256 content-hash caching. Writes measured
+      clause timings to audio/<project>/clause_timings.json without mutating
+      input storyboards unless --write-back-durations is passed.
 
   ./videogen subs <storyboard.json>
       Generate ASS and SRT subtitles from storyboard timings:
