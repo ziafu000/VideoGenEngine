@@ -230,6 +230,14 @@ function runCli(args, envOverrides = {}) {
     assert.strictEqual(noneEnvPlan.next_step, './videogen assemble storyboards/none_silent_plan.json');
     assert.ok(!noneEnvPlan.validation.warnings.some(w => w.code === 'WPS_DENSITY_OVERFLOW'));
 
+    // compositor.isSilentCinemaStoryboard agrees with plan/lint/tts_providers for provider="none" & env.TTS_PROVIDER="none"
+    assert.strictEqual(compositor.isSilentCinemaStoryboard({ voice: { provider: 'none' } }, {}), true);
+    assert.strictEqual(compositor.isSilentCinemaStoryboard({ voice: { provider: ' NONE ' } }, {}), true);
+    assert.strictEqual(compositor.isSilentCinemaStoryboard({ tts_provider: 'none' }, {}), true);
+    assert.strictEqual(compositor.isSilentCinemaStoryboard({ shots: [] }, { TTS_PROVIDER: 'none' }), true);
+    assert.strictEqual(compositor.isSilentCinemaStoryboard({ voice: { provider: 'vieneu' } }, { TTS_PROVIDER: 'none' }), false);
+    assert.strictEqual(compositor.isSilentCinemaStoryboard({ voice: { provider: 'chatterbox' } }, {}), false);
+
     // init --tts chatterbox emits device: "auto" (no backend alias), resolveChatterboxDevice ignores backend,
     // and resolveChatterboxModel fails closed on unsupported non-Turbo models like "standard"
     const cbInit = initMod.buildStarterStoryboard({ slug: 'cb_init_check', lang: 'en', visual: 'gemini', tts: 'chatterbox', aspect: '9:16' });

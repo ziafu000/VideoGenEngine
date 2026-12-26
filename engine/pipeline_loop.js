@@ -240,7 +240,7 @@ async function runPipelineForStoryboard(sbPath, options = {}) {
   const lockOpts = options.lockDir ? { lockDir: options.lockDir } : {};
 
   return await lifecycle.withStoryboardLock(episodeName, async () => {
-    const isSilentCinema = compositor.isSilentCinemaStoryboard(sb);
+    const isSilentCinema = compositor.isSilentCinemaStoryboard(sb, env);
     const effectiveSkipVoice = Boolean(skipVoice || isSilentCinema);
     const resolution = requestedResolution || sb.resolution || (sb.project && sb.project.resolution) || '1080p';
 
@@ -280,7 +280,7 @@ async function runPipelineForStoryboard(sbPath, options = {}) {
     skipCharacters
   };
   const renderNeedsBridge = !effectiveSkipRender && providers.storyboardRequiresBridge(sb, renderBridgeOpts);
-  const voiceNeedsBridge = !effectiveSkipVoice && tts.ttsProviderRequiresBridge(sb);
+  const voiceNeedsBridge = !effectiveSkipVoice && tts.ttsProviderRequiresBridge(sb, env);
 
   if (!noUpload && !stageOnly) {
     await cdp.assertCdpPublishIsolation();
@@ -427,7 +427,8 @@ async function runPipelineForStoryboard(sbPath, options = {}) {
     resolution,
     audioMix,
     allowPartial,
-    voiceDir
+    voiceDir,
+    env
   });
   const masterOutput = typeof compositeRes === 'string' ? compositeRes : compositeRes.outputVideoPath;
   const masterDuration = (compositeRes && typeof compositeRes.duration === 'number')
