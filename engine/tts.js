@@ -3,16 +3,19 @@
 /**
  * engine/tts.js: Multi-Engine TTS Coordinator (Backward-Compatible Facade).
  *
- * Delegates all TTS provider registration, routing (`vieneu`, `chatterbox`, `f5-tts`,
- * `elevenlabs`, `auto`, custom `registerTtsProvider()`), caching, and structured
- * missing-dependency errors to the modular `engine/tts_providers/` registry while
- * preserving 100% of legacy exports and call signatures.
+ * Delegates all TTS provider registration, routing (`vieneu`, `chatterbox`, `omnivoice`,
+ * `qwen3-tts`, `kokoro`, `f5-tts`, `elevenlabs`, `auto`, custom `registerTtsProvider()`),
+ * caching, and structured missing-dependency errors to the modular `engine/tts_providers/`
+ * registry while preserving 100% of legacy exports and call signatures.
  */
 
 const ttsProviders = require('./tts_providers');
 const helpers = require('./tts_providers/helpers');
 const vieneuProvider = require('./tts_providers/vieneu');
 const chatterboxProvider = require('./tts_providers/chatterbox');
+const omnivoiceProvider = require('./tts_providers/omnivoice');
+const qwen3TtsProvider = require('./tts_providers/qwen3_tts');
+const kokoroProvider = require('./tts_providers/kokoro');
 const f5Provider = require('./tts_providers/f5');
 const elevenlabsProvider = require('./tts_providers/elevenlabs');
 
@@ -36,6 +39,9 @@ module.exports = {
   generateAllVoices,
   generateAllVoicesVieNeu: vieneuProvider.generateAllVoicesVieNeu,
   generateAllVoicesChatterbox: chatterboxProvider.generateAllVoicesChatterbox,
+  generateAllVoicesOmniVoice: omnivoiceProvider.generateAllVoicesOmniVoice,
+  generateAllVoicesQwen3Tts: qwen3TtsProvider.generateAllVoicesQwen3Tts,
+  generateAllVoicesKokoro: kokoroProvider.generateAllVoicesKokoro,
   generateAllVoicesF5: f5Provider.generateAllVoicesF5,
   generateAllVoicesElevenLabs: elevenlabsProvider.generateAllVoicesElevenLabs,
 

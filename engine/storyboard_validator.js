@@ -19,7 +19,7 @@ const ttsProviders = require('./tts_providers');
 const ALLOWED_ASPECT_RATIOS = Object.freeze(['16:9', '9:16', '1:1', '4:5']);
 const ALLOWED_RESOLUTIONS = Object.freeze(['360p', '720p', '1080p', '4k']);
 function getAllowedTtsProviders() {
-  const allowed = new Set(['auto', 'kokoro']);
+  const allowed = new Set(['auto']);
   for (const p of ttsProviders.listTtsProviders({ includePlanned: true, includeNone: true })) {
     allowed.add(p.id);
     for (const alias of (p.aliases || [])) {
@@ -160,7 +160,7 @@ function validateStoryboard(sb, options = {}) {
     }
     if (allowPlaceholders && isPlaceholder(val)) return;
     const candidate = val.trim().toLowerCase();
-    if (candidate === 'auto' || candidate === 'kokoro' || Boolean(ttsProviders.getTtsProvider(candidate))) {
+    if (candidate === 'auto' || Boolean(ttsProviders.getTtsProvider(candidate))) {
       return;
     }
     pushErr(jsonPath, `unsupported TTS provider "${val}" (expected one of: ${getAllowedTtsProviders().join(', ')})`);
@@ -352,6 +352,12 @@ function validateStoryboard(sb, options = {}) {
     checkString(sb.voice.model, '$.voice.model');
     checkString(sb.voice.profile, '$.voice.profile');
     checkString(sb.voice.voice, '$.voice.voice');
+    checkString(sb.voice.speaker, '$.voice.speaker');
+    checkString(sb.voice.voice_design, '$.voice.voice_design');
+    checkString(sb.voice.instruct, '$.voice.instruct');
+    checkString(sb.voice.language, '$.voice.language');
+    checkString(sb.voice.lang_code, '$.voice.lang_code');
+    checkString(sb.voice.ref_text, '$.voice.ref_text');
     checkEnum(sb.voice.backend, ALLOWED_TTS_BACKENDS, '$.voice.backend', true, 'unsupported TTS backend');
     checkEnum(sb.voice.device, ALLOWED_TTS_DEVICES, '$.voice.device', true, 'unsupported TTS device');
     checkNumberRange(sb.voice.speed, '$.voice.speed', { min: 0, max: 4, exclusiveMin: true });
@@ -367,6 +373,12 @@ function validateStoryboard(sb, options = {}) {
         pushErr('$.voice.settings', 'must be an object');
       } else {
         checkString(sb.voice.settings.model, '$.voice.settings.model');
+        checkString(sb.voice.settings.speaker, '$.voice.settings.speaker');
+        checkString(sb.voice.settings.voice, '$.voice.settings.voice');
+        checkString(sb.voice.settings.voice_design, '$.voice.settings.voice_design');
+        checkString(sb.voice.settings.instruct, '$.voice.settings.instruct');
+        checkString(sb.voice.settings.lang_code, '$.voice.settings.lang_code');
+        checkString(sb.voice.settings.ref_text, '$.voice.settings.ref_text');
         checkEnum(sb.voice.settings.backend, ALLOWED_TTS_BACKENDS, '$.voice.settings.backend', true, 'unsupported TTS backend');
         checkEnum(sb.voice.settings.device, ALLOWED_TTS_DEVICES, '$.voice.settings.device', true, 'unsupported TTS device');
         checkFilePath(sb.voice.settings.ref_audio, '$.voice.settings.ref_audio');
@@ -581,7 +593,13 @@ function validateStoryboard(sb, options = {}) {
           checkString(shot.voice.speaker, `${sPath}.voice.speaker`);
           checkString(shot.voice.voice, `${sPath}.voice.voice`);
           checkString(shot.voice.profile, `${sPath}.voice.profile`);
+          checkString(shot.voice.voice_design, `${sPath}.voice.voice_design`);
+          checkString(shot.voice.instruct, `${sPath}.voice.instruct`);
+          checkString(shot.voice.language, `${sPath}.voice.language`);
+          checkString(shot.voice.lang_code, `${sPath}.voice.lang_code`);
+          checkString(shot.voice.ref_text, `${sPath}.voice.ref_text`);
           checkFilePath(shot.voice.ref_audio, `${sPath}.voice.ref_audio`);
+          checkNumberRange(shot.voice.speed, `${sPath}.voice.speed`, { min: 0, max: 4, exclusiveMin: true });
           checkNumberRange(shot.voice.temperature, `${sPath}.voice.temperature`, { min: 0, max: 2 });
           checkNumberRange(shot.voice.seed, `${sPath}.voice.seed`, { integer: true });
           checkNumberRange(shot.voice.voice_delay_sec, `${sPath}.voice.voice_delay_sec`, { min: 0 });
@@ -910,7 +928,7 @@ function lintStoryboard(sb, options = {}) {
         severity: 'warning',
         path: ptr,
         message: `TTS "${matchedTts.id}" does not have a native runtime adapter yet${reqHint}.`,
-        fix_hint: `Switch ${ptr} to an implemented backend ("chatterbox", "vieneu", "f5-tts", or "auto"), or set "tts": false.`
+        fix_hint: `Switch ${ptr} to an implemented backend ("chatterbox", "vieneu", "omnivoice", "qwen3-tts", "kokoro", "f5-tts", or "auto"), or set "tts": false.`
       });
     }
   }

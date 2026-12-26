@@ -1,0 +1,95 @@
+{
+  "$schema": "https://raw.githubusercontent.com/ziafu000/VideoGenEngine/main/examples/storyboards/schema_v2.json",
+  "version": "2.0",
+  "project_name": "starter_multilingual_omnivoice",
+  "title": "Multilingual Starter — OmniVoice Zero-Shot & Voice Design (600+ Languages)",
+
+  "geometry": {
+    "aspect_ratio": "9:16",
+    "resolution": "1080p",
+    "fps": 30
+  },
+
+  "timeline": {
+    "shots_count": 3,
+    "duration_per_shot_sec": 6,
+    "total_duration_sec": 18
+  },
+
+  "voice": {
+    "provider": "omnivoice",
+    "model": "k2-fsa/OmniVoice",
+    "language": "multi",
+    "voice_design": "female, young adult, warm clear documentary narrator, moderate pitch",
+    "target_density_wps": 2.5,
+    "ref_audio": null,
+    "settings": {
+      "device": "auto",
+      "speed": 1.0
+    }
+  },
+
+  "visuals": {
+    "provider": "gemini",
+    "model": "gemini-omni-1.2-flash",
+    "image_model": "gemini-nano-banana-3",
+    "pacing": "motion_video",
+    "style": "clean_editorial"
+  },
+
+  "subtitles": {
+    "enabled": true,
+    "hardsub": true,
+    "style": "bouncy_neon"
+  },
+
+  "audio_mix": {
+    "voice_volume": 1.0,
+    "sfx_volume": 0.25,
+    "bgm_volume": 0
+  },
+
+  "distribution": {
+    "mode": "stage_only",
+    "targets": ["stage_only"]
+  },
+
+  "shots": [
+    {
+      "id": "shot_01",
+      "duration_sec": 6,
+      "hook_type": "visual_hook",
+      "prompt": "Vertical 9:16 clean editorial studio establishing shot: [0.0s - 2.0s]: Soft daylight glides across a sunlit minimalist map table with carved wooden markers. [2.0s - 4.0s]: Smooth push-in toward a glass globe catching warm prism reflections. [4.0s - 6.0s]: Balanced vertical hold. CLEAN FOOTAGE ONLY. STRICTLY NO ON-SCREEN TEXT. AUDIO: SFX ONLY.",
+      "voice": {
+        "speaker": "narrator",
+        "language": "en",
+        "text": "One declarative storyboard can speak across more than six hundred languages locally.",
+        "voice_delay_sec": 0.2
+      }
+    },
+    {
+      "id": "shot_02",
+      "duration_sec": 6,
+      "hook_type": "core_argument",
+      "prompt": "Vertical 9:16 medium tracking shot: [0.0s - 2.0s]: Camera pans smoothly across modular ceramic tiles arranged in geometric rhythm. [2.0s - 4.0s]: Macro close-up of calm light ripples moving across dark slate stone. [4.0s - 6.0s]: Clean pull-back framing. CLEAN FOOTAGE ONLY. STRICTLY NO ON-SCREEN TEXT. AUDIO: SFX ONLY.",
+      "voice": {
+        "speaker": "narrator",
+        "language": "es",
+        "text": "Describe una voz con texto natural o clona una muestra corta sin depender de la nube.",
+        "voice_delay_sec": 0.2
+      }
+    },
+    {
+      "id": "shot_03",
+      "duration_sec": 6,
+      "hook_type": "outro",
+      "prompt": "Vertical 9:16 wide architectural horizon at golden hour: [0.0s - 2.0s]: Crisp modern coastline bathed in warm amber light and calm shadows. [2.0s - 4.0s]: Slow steady crane elevation revealing open perspective. [4.0s - 6.0s]: Calm closing hold. CLEAN FOOTAGE ONLY. STRICTLY NO ON-SCREEN TEXT. AUDIO: SFX ONLY.",
+      "voice": {
+        "speaker": "narrator",
+        "language": "fr",
+        "text": "Validez, planifiez et préparez votre vidéo localement en toute reproductibilité.",
+        "voice_delay_sec": 0.2
+      }
+    }
+  ]
+}

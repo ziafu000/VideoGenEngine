@@ -40,12 +40,12 @@ Compact deterministic contract for coding agents (including small local/MoE mode
   - **Tracked Core Backend:** `videogen`, `engine/`, `examples/` (placeholder-only schemas), `skills/` (channel-agnostic playbooks), `tests/`, and technical docs.
   - **Gitignored User Channel Workspace:** `storyboards/`, `assets/` (private voice samples, `assets/channels/*.json` presets, `voice_profiles.json`, `pronunciation_dict.json`, BGM, SFX, branding), `.env` (channel IDs, `YOUTUBE_CHANNELS_JSON`, credentials, archive paths), and ephemeral build directories (`renders/`, `audio/`, `output/`).
   - Channel routing is resolved purely via storyboard `"youtube": { "channel": "${CHANNEL_ALIAS_OR_ID}" }`, CLI `./videogen upload <sb> --channel <id_or_alias>`, or local gitignored `.env` (`YOUTUBE_CHANNELS_JSON='{"alias":"UC..."}'`).
-- **Provider-Agnostic Pure Headless Architecture:** Prioritizes official headless API adapters (`gemini` via Gemini Interactions/Files API and `gateway` via OpenAI-compatible HTTP gateways), custom `registerProvider()` / `registerTtsProvider()` adapters, and local open-weight runtimes (`vieneu` CUDA/ONNX, `chatterbox`, `f5-tts`, headless Blender, Forma 3D, FFmpeg) alongside optional user-owned Chrome DevTools Protocol (CDP) adapters (`google-flow`, `elevenlabs`, studio uploaders). Never introduce mandatory paid external API endpoints, private-API reverse engineering (`reverse-api-engineer`) in core runtime, or required runtime npm dependencies.
+- **Provider-Agnostic Pure Headless Architecture:** Prioritizes official headless API adapters (`gemini` via Gemini Interactions/Files API and `gateway` via OpenAI-compatible HTTP gateways), custom `registerProvider()` / `registerTtsProvider()` adapters, and local open-weight runtimes (`vieneu` CUDA/ONNX, `chatterbox`, `omnivoice`, `qwen3-tts`, `kokoro`, `f5-tts`, headless Blender, Forma 3D, FFmpeg) alongside optional user-owned Chrome DevTools Protocol (CDP) adapters (`google-flow`, `elevenlabs`, studio uploaders). Never introduce mandatory paid external API endpoints, private-API reverse engineering (`reverse-api-engineer`) in core runtime, or required runtime npm dependencies.
 - **The 6-Dimensional Parameter Matrix:**
   Every video format is declared purely through 6 orthogonal parameter dimensions in storyboard JSON:
   1. **Geometry:** `aspect_ratio` (`9:16`, `16:9`, `1:1`, `4:5`) & `resolution` (`1080p` Cloud Super-Res vs. `720p` Direct CDN).
   2. **Timeline:** `shots_count` × `duration_per_shot_sec` (4s, 6s, 8s, 10s) for video clips, or variable per-cut durations for static image-cut sequences.
-  3. **Voice & Calibration:** `provider` (`auto`, `vieneu`, `chatterbox`, `f5-tts`, `elevenlabs`), provider-specific voice config (`assets/voice_profiles.json` for `vieneu`, optional `ref_audio` for `chatterbox`/`f5-tts`, inline `storyboard.voice_profiles` for `elevenlabs`), `target_density_wps`, and engine parameters (`backend`, `temperature`, `watermark`, `speed`, `studio_eq`).
+  3. **Voice & Calibration:** `provider` (`auto`, `vieneu`, `chatterbox`, `omnivoice`, `qwen3-tts`, `kokoro`, `f5-tts`, `elevenlabs`, `none`), provider-specific voice config (`assets/voice_profiles.json` for `vieneu`, optional `ref_audio`/`voice_design`/`instruct`/`speaker`/`voice` for local engines, inline `storyboard.voice_profiles` for `elevenlabs`), `target_density_wps`, and engine parameters (`model`, `backend`, `device`, `temperature`, `watermark`, `speed`, `studio_eq`).
   4. **Visuals & Guardrails:** `provider` (`google-flow`, `gateway`, `gemini`), `model` / `image_model` (defaults: `Omni 1.2 Flash` / `Nano Banana 3`, backward-compatible with `Omni 1.1 Flash`, `Nano Banana Pro`, `Veo 3.1`), optional `@Character` ingredient chips (`flow_mode: "ingredients"`), and prompt cleanliness guardrails.
   5. **Subtitles & Typography:** `hardsub` (`true` vs. `false`) and presets (`clean`, `bouncy_neon`, `dual_zone_cinema`), or data-driven HyperFrames overlays via `./videogen podcast-short`.
   6. **Audio Mixing Bus:** 3-channel independent gain matrix (`voice_volume`, `sfx_volume`, `bgm_path`, `bgm_volume`; set `bgm_volume: 0` to omit BGM).
@@ -77,7 +77,7 @@ VideoGen/
 │   ├── forma.js              # Forma 3D parametric .glb asset compiler
 │   ├── explainer.js          # Semantic clause segmenter & multi-image cut pacing engine
 │   ├── tts.js                # Multi-engine TTS coordinator facade delegating to engine/tts_providers/
-│   ├── tts_providers/        # Modular TTS Provider Registry (index, helpers, vieneu, chatterbox + chatterbox_engine.py, f5, elevenlabs, planned)
+│   ├── tts_providers/        # Modular TTS Provider Registry (index, helpers, vieneu, chatterbox, omnivoice, qwen3_tts, kokoro, f5, elevenlabs, planned)
 │   ├── vieneu_engine.py      # Local VieNeu-TTS v3 Turbo neural engine (48 kHz CUDA/ONNX)
 │   ├── f5_engine.py          # Local F5-TTS zero-shot voice cloning engine
 │   ├── voice_profiles.example.json # Runtime stock fallback profile map for VieNeu-TTS
@@ -98,7 +98,7 @@ VideoGen/
 │   ├── facebook_uploader.js  # CDP script for Meta Business Suite (Facebook Reels)
 │   └── tiktok_uploader.js    # CDP script for TikTok Studio upload & scheduling
 ├── requirements.txt          # Opt-in Python TTS dependency index (zero unconditional installs)
-├── requirements/             # Per-engine opt-in Python requirements (vieneu, f5-tts, chatterbox, omnivoice, qwen3-tts, kokoro)
+├── requirements/             # Per-engine opt-in Python requirements (vieneu, vieneu-onnx, f5-tts, chatterbox, omnivoice, qwen3-tts, kokoro)
 ├── examples/                 # Placeholder-only public templates & schema (tracked)
 │   ├── channel_preset.example.json
 │   ├── pronunciation_dict.example.json
@@ -108,6 +108,7 @@ VideoGen/
 │       ├── hello_world_offline.json
 │       ├── template_en_chatterbox.json
 │       ├── template_vi_vieneu.json
+│       ├── template_multilingual_omnivoice.json
 │       ├── universal_template.json
 │       ├── template_short_9x16.json
 │       └── podcast_short_template.json
@@ -151,17 +152,22 @@ node videogen bridge [status]
    - Run `./videogen validate <sb> --json` and `./videogen plan <sb> --json` (zero side effects) to verify schema types, placeholders, local assets, WPS density, video prompt guardrails, channel aliases, and runtime dependencies before rendering; optionally test a single shot via `./videogen render <sb> <shot_id> --force`.
 
 ### 3.3. Multi-Engine TTS Technical Protocols
-Configured via `voice.provider` (`auto`, `vieneu`, `chatterbox`, `f5-tts`, `elevenlabs`, plus schema-accepted upcoming PR-3 opt-in providers `omnivoice`, `qwen3-tts`, `kokoro`) and routed through `engine/tts_providers/`, with opt-in per-engine dependencies in `requirements/<engine>.txt` and Python resolution order `<ENGINE>_PYTHON` > `VIDEOGEN_TTS_PYTHON` > legacy `VIENEU_PYTHON` (for `f5-tts`) > system Python. Missing local TTS dependencies fail closed with structured JSON-serializable `TTS_MISSING_DEP` errors (never auto-installing).
+Configured via `voice.provider` (`auto`, `vieneu`, `chatterbox`, `omnivoice`, `qwen3-tts`, `kokoro`, `f5-tts`, `elevenlabs`, `none`) and routed through `engine/tts_providers/`, with opt-in per-engine dependencies in `requirements/<engine>.txt` and Python resolution order `<ENGINE>_PYTHON` > `VIDEOGEN_TTS_PYTHON` > legacy `VIENEU_PYTHON` (for `f5-tts`) > system Python. Missing local TTS dependencies fail closed with structured JSON-serializable `TTS_MISSING_DEP` errors (never auto-installing).
 1. **Local VieNeu-TTS (`vieneu` — `engine/vieneu_engine.py`):**
    - 48 kHz local neural synthesis with `--backend cuda|onnx|auto` (`voice.settings.backend` / `VIENEU_BACKEND`) for CUDA GPU or torch-free CPU ONNX. Recommended tuning: `temperature: 0.4`–`0.5`; `apply_watermark` defaults to `true`.
    - Profile resolution priority (only `vieneu` reads `assets/voice_profiles.json`): `assets/voice_profiles.json` → `engine/voice_profiles.json` → `engine/voice_profiles.example.json` (keep `engine/voice_profiles.example.json` valid JSON with runtime-safe stock fallback defaults; keep placeholder-only templates in `examples/voice_profiles.example.json`).
 2. **Local Chatterbox-Turbo (`chatterbox` — `engine/tts_providers/chatterbox_engine.py`):**
    - MIT English expressive GPU TTS (~350M params, ~1.5–2.2 GB VRAM FP16, CPU fallback) with optional 5s zero-shot voice cloning via `voice.ref_audio`, intact paralinguistic tags (`[laugh]`, `[chuckle]`, `[cough]`), atomic WAV/MP3 output, `ffprobe` duration reporting, and anti-doubling MD5 guard.
-3. **Local F5-TTS (`f5-tts` — `engine/f5_engine.py`):**
-   - Zero-shot voice cloning from private reference audio configured via storyboard `voice.ref_audio` / `voice.ref_text` / `voice.speed` with fallback to `F5_REF_AUDIO` / `F5_REF_TEXT` / `F5_SPEED` env vars (does not read `assets/voice_profiles.json`).
-   - Supports configurable `speed`, trailing dead-silence trimming with 2-tier padding (`80ms` intra-clause, `220ms` sentence-end, `5ms`/`10ms` micro-fades), optional `assets/pronunciation_dict.json`, and broadcast EQ chain (70 Hz HPF, 250 Hz +1.2 dB, 3.5 kHz +1.5 dB, 10 kHz +2.0 dB).
-   - `ffprobe` measures exact generated clip durations to synchronize static-cut timelines.
-4. **Cloud Browser CDP (`elevenlabs` — `engine/tts_providers/elevenlabs.js`):**
+3. **Local OmniVoice (`omnivoice` — `engine/tts_providers/omnivoice_engine.py`):**
+   - Apache-2.0 `k2-fsa/OmniVoice` multilingual TTS (600+ languages) supporting zero-shot cloning (`voice.ref_audio`), Voice Design (`voice.voice_design` / `voice.instruct`), and configurable checkpoints via `voice.model` or `OMNIVOICE_MODEL` (e.g. `splendor1811/omnivoice-vietnamese`).
+4. **Local Qwen3-TTS (`qwen3-tts` — `engine/tts_providers/qwen3_tts_engine.py`):**
+   - Apache-2.0 Qwen3-TTS supporting configurable checkpoints (`Qwen/Qwen3-TTS-12Hz-0.6B-CustomVoice` default ~2.5–3.5 GB VRAM local; `Base` / `VoiceDesign` / `1.7B` via `voice.model` or `QWEN3_TTS_MODEL`), preset speakers (`voice.speaker`), Voice Design (`voice.instruct` / `voice.voice_design`), and zero-shot cloning (`voice.ref_audio`).
+5. **Local Kokoro-82M (`kokoro` — `engine/tts_providers/kokoro_engine.py`):**
+   - Apache-2.0 82M-param 0-VRAM CPU English/multilingual fallback (`voice.voice`, `lang_code` derived from `voice.language`, `device: "cpu"` default). Replaces the legacy `kokoro -> f5-tts` alias redirect and serves as the `provider: "auto"` CPU-only English fallback.
+6. **Local F5-TTS (`f5-tts` — `engine/f5_engine.py`):**
+   - Zero-shot voice cloning from private reference audio configured via storyboard `voice.ref_audio` / `voice.ref_text` / `voice.speed` with fallback to `F5_REF_AUDIO` / `F5_REF_TEXT` / `F5_SPEED` env vars (does not read `assets/voice_profiles.json`; retains `f5`/`f5tts` aliases).
+   - Supports configurable `speed`, trailing dead-silence trimming with 2-tier padding (`80ms` intra-clause, `220ms` sentence-end, `5ms`/`10ms` micro-fades), optional `assets/pronunciation_dict.json`, broadcast EQ chain, and exact `ffprobe` clip duration sync.
+7. **Cloud Browser CDP (`elevenlabs` — `engine/tts_providers/elevenlabs.js`):**
    - Reads inline per-speaker voice entries (`voice` / `voiceName` / `searchKey`) from `storyboard.voice_profiles` (does not read `assets/voice_profiles.json` and does not automate Radix sliders).
    - Preflights quotas via `quota-axi` (non-blocking fallback when unconfigured).
    - **Anti-Voice-Doubling Guard:** Captures `previousHistoryId` before synthesis and waits for a new matching history item; `engine/tts_providers/helpers.js` and `engine/compositor.js` enforce MD5 uniqueness assertions across voice files and abort on duplicate hashes.

@@ -1,6 +1,7 @@
-# VideoGenEngine — Opt-In Local TTS: Kokoro-82M (Lightweight Fast CPU / GPU TTS)
+# VideoGenEngine — Opt-In Local TTS: Kokoro-82M (Lightweight 0-VRAM CPU / GPU TTS)
 # License: Apache-2.0
-# Hardware: CPU-friendly (runs fast without GPU; optional CUDA acceleration)
+# Hardware: CPU-friendly (0 VRAM, 82M params; optional CUDA acceleration)
+# System phonemizer on Linux (recommended): sudo apt-get install -y espeak-ng
 #
 # Install into an isolated virtualenv:
 #   python -m venv .venv-kokoro && .venv-kokoro/bin/pip install -r requirements/kokoro.txt

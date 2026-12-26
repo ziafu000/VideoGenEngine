@@ -131,6 +131,26 @@ VISUAL: (one line per scene change: what's on screen, style/mood note, ~5–10s 
 
 1. Collect inputs → 2. Research and verify the topic (real sources; if research tools are available, use them) → 3. Draft body blocks per the niche blueprint → 4. Write the 3-layer hook last, pulling teases from real peaks in the body → 5. Apply Retention and Anti-Slop passes as separate edits → 6. Generate titles/thumbnail line → 7. Deliver in Output Format with the fact-check list.
 
+## TTS Selection, Voice Design & Paralinguistic Tags
+
+When handing a script to VideoGenEngine storyboards, match narration style to the target TTS engine:
+
+- **Engine Selection (`voice.provider`):**
+  - `chatterbox` (MIT, English GPU): expressive storytelling, crime, and high-retention explainers (optional 5s `ref_audio` clone).
+  - `vieneu` (Apache-2.0, Vietnamese/English 48 kHz CUDA or CPU ONNX): Vietnamese narration and bilingual documentary voices.
+  - `omnivoice` (Apache-2.0, 600+ languages): multilingual episodes, non-English Voice Design, or zero-shot cloning (custom checkpoints via `voice.model`).
+  - `qwen3-tts` (Apache-2.0): natural-language Voice Design (`VoiceDesign` checkpoints), preset `CustomVoice` speakers + style instructions, or `Base` cloning.
+  - `kokoro` (Apache-2.0, 82M, 0-VRAM CPU): fast lightweight English CPU fallback (`voice: "af_heart"`, `am_adam`, `bf_emma`, etc.).
+  - `f5-tts` (MIT): English/Chinese zero-shot cloning when pairing `ref_audio` + exact `ref_text`.
+- **Voice Design Prompts (`voice.voice_design` / `voice.instruct`):**
+  - For **OmniVoice**, write concise comma-separated persona traits (gender, age, pitch, accent/style), e.g., `"male, middle-aged, low pitch, calm documentary narrator"`.
+  - For **Qwen3-TTS**, write a short natural-language persona or delivery note, e.g., `"Warm, measured investigative narrator in his 30s with crisp articulation."`
+  - Keep Voice Design descriptions neutral and channel-generic; do not reference real public figures or copyrighted voices.
+- **Chatterbox Paralinguistic Tags:**
+  - Only insert inline tags when targeting `voice.provider: "chatterbox"` (other engines read brackets literally or ignore them).
+  - Supported tags preserved verbatim by `engine/tts_providers/chatterbox_engine.py`: `[laugh]`, `[chuckle]`, `[cough]`, `[sigh]`, `[gasp]`, `[groan]`, `[snort]`, `[shush]`, `[clear throat]`.
+  - Use sparingly (at most 1–2 per 30s Short) at natural conversational beats—never stack tags back-to-back.
+
 ## Limitations
 
 - This skill writes scripts only; it does not generate video, voiceover, or thumbnails (hand off to the generation pipeline afterward via `skills/agent-onboarding.md`: `./videogen init` → edit storyboard → `./videogen validate --json` → `./videogen plan --json` → `./videogen run --stage-only`).

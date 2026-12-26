@@ -216,6 +216,10 @@ function computeTtsShotHash({
   text = '',
   voice = '',
   profile = '',
+  language = '',
+  langCode = '',
+  instruct = '',
+  voiceDesign = '',
   speed = null,
   temperature = null,
   seed = null,
@@ -229,6 +233,9 @@ function computeTtsShotHash({
     const n = Number(v);
     return Number.isFinite(n) ? n : null;
   };
+  const normLang = language ? String(language).trim().toLowerCase() : '';
+  const normLangCode = langCode ? String(langCode).trim().toLowerCase() : '';
+  const normInstruct = String(instruct || voiceDesign || '').trim();
   const payload = {
     v: 2,
     provider: String(provider || '').trim().toLowerCase(),
@@ -242,7 +249,10 @@ function computeTtsShotHash({
     seed: normNum(seed),
     refAudioFingerprint: refAudioFingerprint ? String(refAudioFingerprint) : '',
     refText: refText ? String(refText).trim() : '',
-    studioEq: studioEq === null || studioEq === undefined ? null : Boolean(studioEq)
+    studioEq: studioEq === null || studioEq === undefined ? null : Boolean(studioEq),
+    ...(normLang ? { language: normLang } : {}),
+    ...(normLangCode ? { langCode: normLangCode } : {}),
+    ...(normInstruct ? { instruct: normInstruct } : {})
   };
   return crypto.createHash('sha256').update(JSON.stringify(payload)).digest('hex');
 }

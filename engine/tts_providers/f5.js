@@ -44,7 +44,7 @@ const METADATA = Object.freeze({
   },
   setup_hint: 'Opt-in: pip install -r requirements/f5-tts.txt; set F5_PYTHON, F5_REF_AUDIO, F5_REF_TEXT.',
   fix_command: 'pip install -r requirements/f5-tts.txt',
-  fallback_suggestion: '--tts chatterbox, --tts vieneu, or --tts none (silent-cinema, zero Python deps)'
+  fallback_suggestion: '--tts kokoro (0-VRAM CPU), --tts chatterbox, --tts vieneu, or --tts none'
 });
 
 async function generateAllVoicesF5(storyboardData, targetShotIds = null, sbPath = null, options = {}) {
