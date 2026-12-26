@@ -660,7 +660,7 @@ class FakeFlowDomCdp {
     // Narrowed PROVIDER_ALIASES must not strip non-canonical prefixes like flow/ or litellm/
     assert.deepStrictEqual(catalog.parseModelRef('flow/custom-model'), { provider: null, model: 'flow/custom-model' });
     assert.deepStrictEqual(catalog.parseModelRef('litellm/gpt-4o'), { provider: null, model: 'litellm/gpt-4o' });
-    assert.deepStrictEqual(Object.keys(catalog.PROVIDER_ALIASES).sort(), ['gateway', 'gemini', 'google-flow']);
+    assert.deepStrictEqual(Object.keys(catalog.PROVIDER_ALIASES).sort(), ['gateway', 'gemini', 'google-flow', 'open-media']);
 
     // Veo 3.1 variant separation & image_mode inference & normalizeModelId prefix stripping
     const veoFast = catalog.resolveModelSpec('Veo 3.1 - Fast', { modality: 'video', provider: 'google-flow' });

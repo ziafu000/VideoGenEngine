@@ -581,6 +581,13 @@ function validateStoryboard(sb, options = {}) {
       checkFilePath(shot.video, `${sPath}.video`);
       checkBoolean(shot.strip_audio, `${sPath}.strip_audio`);
       checkString(shot.previous_interaction_id, `${sPath}.previous_interaction_id`);
+      if (shot.open_media_id !== undefined && shot.open_media_id !== null) {
+        if (typeof shot.open_media_id !== 'string' || shot.open_media_id.trim().length === 0) {
+          pushErr(`${sPath}.open_media_id`, 'must be a non-empty string');
+        } else if (shot.open_media_id.includes('\\') || shot.open_media_id.includes('..') || shot.open_media_id.startsWith('/')) {
+          pushErr(`${sPath}.open_media_id`, `contains unsafe path traversal ("${shot.open_media_id}")`);
+        }
+      }
       checkEnum(shot.aspect_ratio, ALLOWED_ASPECT_RATIOS, `${sPath}.aspect_ratio`);
       checkEnum(shot.ratio, ALLOWED_ASPECT_RATIOS, `${sPath}.ratio`);
       checkEnum(shot.resolution, ALLOWED_RESOLUTIONS, `${sPath}.resolution`, true);
@@ -1071,7 +1078,7 @@ function lintStoryboard(sb, options = {}) {
         ? { key: 'flow_prompt', val: shot.flow_prompt }
         : null);
 
-    if (!isImage && shotProvider !== 'offline' && promptField && !PLACEHOLDER_REGEX.test(promptField.val)) {
+    if (!isImage && shotProvider !== 'offline' && shotProvider !== 'open-media' && promptField && !PLACEHOLDER_REGEX.test(promptField.val)) {
       const hasCleanFootage = /clean\s+footage\s+only/i.test(promptField.val);
       const hasSfxOnly = /audio\s*:\s*sfx\s+only/i.test(promptField.val);
       if (!hasCleanFootage || !hasSfxOnly) {

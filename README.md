@@ -1,6 +1,6 @@
 # 🎬 VideoGenEngine — Universal Open-Source Video Pipeline Backend (v2.0)
 
-> **Open-source, pure headless declarative video orchestration backend combining a structured JSON storyboard schema, a provider-agnostic Unified Provider Registry & adapter gateway (official headless Gemini API `gemini`, remote/local OpenAI-compatible HTTP API gateways `gateway`, custom `registerProvider()` adapters, and a pluggable `google-flow` Chrome CDP browser adapter), headless Blender 3D previz & lookdev (+ Forma parametric assets), local & cloud neural TTS (Chatterbox-Turbo / VieNeu-TTS / OmniVoice / Qwen3-TTS / Kokoro-82M / F5-TTS / ElevenLabs), deterministic FFmpeg + HyperFrames compositing & `libass` subtitles, and automated multi-platform scheduling.**
+> **Open-source, pure headless declarative video orchestration backend combining a structured JSON storyboard schema, a provider-agnostic Unified Provider Registry & adapter gateway (official headless Gemini API `gemini`, remote/local OpenAI-compatible HTTP API gateways `gateway`, keyless open-license stock B-roll `open-media` for NASA / Wikimedia Commons / Internet Archive, custom `registerProvider()` adapters, and a pluggable `google-flow` Chrome CDP browser adapter), headless Blender 3D previz & lookdev (+ Forma parametric assets), local & cloud neural TTS (Chatterbox-Turbo / VieNeu-TTS / OmniVoice / Qwen3-TTS / Kokoro-82M / F5-TTS / ElevenLabs), deterministic FFmpeg + HyperFrames compositing & `libass` subtitles, and automated multi-platform scheduling.**
 >
 > 💡 *A modular, cross-platform core backend for autonomous video production — keeping 100% of channel identities, storyboards, voice assets, and art styles strictly isolated in your private workspace.*
 
@@ -76,7 +76,7 @@ VideoGenEngine is architected with a **100% hard boundary** between the open-sou
 
 **VideoGenEngine v2.0** operates as a modular, parameter-driven backend orchestrating pluggable media providers, local neural/3D runtimes, and deterministic FFmpeg compositing from declarative JSON storyboards:
 
-1. 🔌 **Unified Provider Registry & Pluggable Adapters:** Routes image, video, character-sheet, and LLM calls through `engine/providers/` with a 5-level override chain (`CLI > Shot > Storyboard > .env > Default`), supporting the official pure-headless Gemini API adapter (`gemini`), OpenAI-compatible HTTP API gateways (`gateway`), custom `registerProvider()` adapters, and the optional `google-flow` browser adapter — alongside the modular TTS Provider Registry (`engine/tts_providers/`, see item 4 below) and headless Blender/Forma 3D runtimes (`engine/previz.js`, `engine/forma.js`).
+1. 🔌 **Unified Provider Registry & Pluggable Adapters:** Routes image, video, character-sheet, and LLM calls through `engine/providers/` with a 5-level override chain (`CLI > Shot > Storyboard > .env > Default`), supporting the official pure-headless Gemini API adapter (`gemini`), OpenAI-compatible HTTP API gateways (`gateway`), the $0 keyless open-license stock B-roll provider (`open-media`: NASA Image & Video Library, Wikimedia Commons, and Internet Archive with strict PD/CC0/CC-BY verification and automatic attribution sidecar + `--stage-only` metadata), custom `registerProvider()` adapters, and the optional `google-flow` browser adapter — alongside the modular TTS Provider Registry (`engine/tts_providers/`, see item 4 below) and headless Blender/Forma 3D runtimes (`engine/previz.js`, `engine/forma.js`).
 2. 🧠 **TypeSafe Jev System One AI Decider:** Sub-second semantic decision engine (`jev-latest`) evaluating pre-flight prompt safety, detecting Google Flow policy refusals in 5–10s (instead of hanging for 240s), monitoring cloud 1080p upscale errors (~70ms fallback), and verifying upload metadata.
 3. 🎛️ **Universal Declarative Architecture (The 6-Dimensional Parameter Matrix):**
    Zero format lock-in. Any production format is declared through 6 orthogonal parameter dimensions in storyboard JSON (`geometry`, `timeline`, `voice`, `visuals`, `subtitles`, `audio_mix`):
@@ -123,6 +123,7 @@ VideoGenEngine is architected with a **100% hard boundary** between the open-sou
 │     ├── 5-level override: CLI > Shot > Storyboard > .env > Default     │
 │     ├── `gemini` (Headless Interactions+Files API: Omni 1.2 / NB3 / LLM)│
 │     ├── `gateway` (Zero-dep Node 20 fetch: Image / Video / LLM Vision) │
+│     ├── `open-media` ($0 Keyless Stock: NASA / Wikimedia / Archive)    │
 │     ├── `google-flow` (CDP: Omni 1.2 Flash / Nano Banana 3 / Veo 3.1)  │
 │     └── Pre-render capability checks, provider/model cache hash, Jev   │
 │                                                                        │
@@ -351,7 +352,7 @@ VideoGen/
 │   ├── cdp.js                # WebSocket & HTTP Chrome DevTools client, render/publish isolation preflight & screenshot helpers
 │   ├── bridge.js             # Render/publish Chrome CDP & WSL2 proxy health verification
 │   ├── cdp_proxy.js          # Loopback/WSL-restricted TCP forwarder (9223 -> 9222)
-│   ├── providers/            # Zero-dep Unified Provider Registry (`catalog`, `helpers`, `index`, `google_flow`, `gateway`, `gemini`)
+│   ├── providers/            # Zero-dep Unified Provider Registry (`catalog`, `helpers`, `index`, `google_flow`, `gateway`, `gemini`, `open_media`)
 │   ├── flow.js               # Google Flow automation (generic model selector, chips, media upload, downloads)
 │   ├── previz.js             # Headless Blender 3D Base Reference & Lookdev orchestrator & MD5 cache
 │   ├── blender_templates/    # Headless Blender 4.x Python previz scene/camera renderer

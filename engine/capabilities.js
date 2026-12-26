@@ -278,10 +278,11 @@ async function buildProvidersReport(options = {}) {
     try { return formaMod.findFormaRunner({ allowNpxFallback: true }); } catch { return null; }
   })();
 
-  // Headless-first ordering: gemini -> gateway -> custom headless -> google-flow (optional CDP)
+  // Headless-first ordering: gemini -> gateway -> open-media -> custom headless -> google-flow (optional CDP)
   const orderWeight = (p) => {
     if (p.id === 'gemini') return 10;
     if (p.id === 'gateway') return 20;
+    if (p.id === 'open-media') return 25;
     if (!p.requiresBridge) return 30;
     if (p.id === 'google-flow') return 90;
     return 80;
@@ -349,6 +350,26 @@ async function buildProvidersReport(options = {}) {
             ? 'Set a valid https:// (or loopback http://127.0.0.1) VIDEOGEN_GATEWAY_URL in .env'
             : 'Set VIDEOGEN_GATEWAY_URL=https://YOUR_GATEWAY_HOST in .env'),
         fallback_suggestion: '--visual gemini or --visual offline'
+      };
+    }
+
+    if (p.id === 'open-media') {
+      const status = normalizeProviderHealthStatus('open-media', h, false);
+      return {
+        id: 'open-media',
+        name: p.name,
+        domain,
+        capabilities: capsList,
+        mode: 'headless-api',
+        hardware: 'CPU only (0 API key, $0)',
+        languages: ['multi'],
+        license: 'Public Domain / CC0 / CC-BY',
+        recommended: 'zero_cost_stock',
+        status,
+        models: ['auto', 'nasa', 'wikimedia', 'archive'],
+        setup_hint: 'Zero-config keyless open media (NASA / Wikimedia Commons / Internet Archive).',
+        fix_command: null,
+        fallback_suggestion: domain === 'video' ? '--visual offline or --visual gemini' : '--provider gemini or --provider gateway'
       };
     }
 
