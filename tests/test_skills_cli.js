@@ -14,9 +14,14 @@ try {
   const json = run('--json');
   assert.equal(json.status, 0, json.stderr);
   const skills = JSON.parse(json.stdout);
-  assert.ok(skills.some(skill => skill.name === 'agent-onboarding'));
+  const expected = [
+    'action-anime-director', 'agent-onboarding', 'faceless-script-writer',
+    'film-director', 'omni-video-prompts', 'visual-assets-refsheet',
+  ];
+  const listed = Array.from(list.stdout.matchAll(/^([^\s]+) — /gm), match => match[1]);
+  assert.deepEqual(listed.sort(), expected);
+  assert.deepEqual(skills.map(skill => skill.name).sort(), expected);
   for (const skill of skills) {
-    assert.ok(list.stdout.includes(skill.name));
     assert.ok(skill.description.length > 1);
     assert.equal(skill.path, path.resolve(__dirname, '..', 'skills', skill.name + '.md'));
   }

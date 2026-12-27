@@ -27,6 +27,7 @@ Compact deterministic contract for coding agents (including small local/MoE mode
 
 ### 6-Step Golden Loop
 1. **Discover (0 side effects):** `./videogen doctor --json && ./videogen providers --json`
+   Run `./videogen skills` to list bundled playbooks, `./videogen skills --json` for structured discovery, or `./videogen skills agent-onboarding` to read the onboarding guide.
 2. **Interview (1 turn):** Use `skills/agent-onboarding.md` to confirm Visual, Voice/TTS, Language, Aspect, and Publish (`--stage-only` default vs multi-platform CDP).
 3. **Optional Offline Smoke Test:** Generate 2 frames into `renders/hello_world_offline/shot_01.png` & `shot_02.png`, then `./videogen validate examples/storyboards/hello_world_offline.json --json && ./videogen assemble examples/storyboards/hello_world_offline.json`.
 4. **Scaffold (`.env` only if absent + canonical v2 storyboard):**
