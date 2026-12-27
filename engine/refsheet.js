@@ -366,7 +366,7 @@ function buildRefsheet(options = {}) {
     }
   }
 
-  // Compute slots & FFmpeg filter_complex graph (scale + neutral #808080 pad + xstack)
+  // Compute slots & FFmpeg filter_complex graph (scale + overlay onto #808080 cell to flatten RGBA alpha, then xstack + outer pad)
   const slots = [];
   const filterChains = [];
   const xstackInputs = [];
