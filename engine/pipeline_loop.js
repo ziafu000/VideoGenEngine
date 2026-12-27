@@ -10,7 +10,7 @@
  *   - Fail-closed defaults on shot/TTS/assembly errors (opt-in `allowPartial`), pre-upload FFmpeg QC gate (`engine/qc.js`, opt-out `skipQc`), and shared `--max-paid-calls` budget (`PaidCallBudget`)
  *   - Bounded random inter-episode pacing (`FLOW_JITTER_MIN_MS`/`FLOW_JITTER_MAX_MS`) & fail-closed Flow circuit-breaker / paid-budget halt propagation
  *   - Optional synchronization to Windows Downloads
- *   - Multi-platform distribution / upload (YouTube Studio, Facebook Reels, and/or TikTok Studio) or local `--stage-only` bundle export (`engine/stage.js`)
+ *   - Multi-platform distribution / upload (YouTube Studio, Facebook Reels, and/or TikTok Studio) or local staging bundle export (`engine/stage.js`) via `--stage-only` or storyboard `distribution.mode: "stage_only"`
  *
  * Respects existing renders/assets so completed steps are not redundantly re-executed.
  */
