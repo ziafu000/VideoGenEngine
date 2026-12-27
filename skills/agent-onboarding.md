@@ -8,6 +8,12 @@ description: |
 
 Load once when onboarding a user or setting up a new channel. For live provider status and models, always read `./videogen providers --json` instead of guessing.
 
+### Creative & Anime Director Skill Index (Load On Demand)
+- **Showrunner & Continuity:** [`skills/film-director.md`](film-director.md) — beat sheet, location escalation, 5s `--720p` test, `N -> N+1` continuity audit.
+- **Action & Anime Fights:** [`skills/action-anime-director.md`](action-anime-director.md) — simultaneous choreography, 4-beat impact, anime camera rigs, SFX taxonomy.
+- **Refsheets & Identity Lock:** [`skills/visual-assets-refsheet.md`](visual-assets-refsheet.md) — `#808080` plates & `./videogen refsheet` (`2–9` images -> `16:9`/`9:16` grid + `prompt_binding_snippet`).
+- **Video Prompting & Starter Template:** [`skills/omni-video-prompts.md`](omni-video-prompts.md) & [`examples/storyboards/template_anime_fight_16x9.json`](../examples/storyboards/template_anime_fight_16x9.json).
+
 ## Guardrails
 - Never auto-install multi-GB Python/Torch TTS dependencies without explicit user consent.
 - Never require WSL2 or launch Chrome CDP unless the user opts into CDP (`google-flow`, `elevenlabs`, or live CDP upload).

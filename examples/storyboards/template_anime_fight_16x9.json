@@ -1,0 +1,97 @@
+{
+  "$schema": "https://raw.githubusercontent.com/ziafu000/VideoGenEngine/main/examples/storyboards/schema_v2.json",
+  "version": "2.0",
+  "project_name": "anime_rooftop_duel_16x9",
+  "title": "Rain Bridge Duel — Original 16:9 Action Anime Template",
+  "mode": "cinema_silent",
+  "tts": false,
+  "hardsub": false,
+  "geometry": {
+    "aspect_ratio": "16:9",
+    "resolution": "1080p",
+    "fps": 24
+  },
+  "timeline": {
+    "shots_count": 4,
+    "duration_per_shot_sec": 6,
+    "total_duration_sec": 24
+  },
+  "visuals": {
+    "provider": "gemini",
+    "model": "gemini-omni-1.2-flash",
+    "image_model": "gemini-nano-banana-3",
+    "pacing": "motion_video",
+    "style": "2d_action_anime"
+  },
+  "voice": {
+    "provider": "none",
+    "language": "en"
+  },
+  "subtitles": {
+    "enabled": false,
+    "hardsub": false
+  },
+  "audio_mix": {
+    "voice_volume": 0,
+    "sfx_volume": 0.9,
+    "bgm_volume": 0
+  },
+  "distribution": {
+    "mode": "stage_only",
+    "targets": ["stage_only"]
+  },
+  "characters": [
+    {
+      "name": "Kurohane",
+      "description": "Agile storm-cloak courier with cropped slate-indigo rain cape, wrapped forearms, and a curved twin-edge courier blade leaving electric cyan motion trails.",
+      "portrait_prompt": "2D anime character identity sheet on solid flat neutral gray #808080 backdrop, even diffuse studio lighting, full-body front and three-quarter stance of an agile courier wearing a cropped slate-indigo waxed storm cloak, dark charcoal tunic, tight forearm wraps, split-toe boots, carrying a slim curved twin-edge brushed-steel blade with cyan-wrapped hilt, crisp cel-shaded linework, zero text, zero labels, zero watermark."
+    },
+    {
+      "name": "Tetsuro",
+      "description": "Heavy bridge sentinel wearing articulated volcanic-stone gauntlets and a weathered ochre mantle leaving molten amber motion trails.",
+      "portrait_prompt": "2D anime character identity sheet on solid flat neutral gray #808080 backdrop, even diffuse studio lighting, full-body front and three-quarter stance of a broad-shouldered sentinel in a weathered ochre shoulder mantle over dark layered ironwork, oversized articulated matte-obsidian stone gauntlets with faint amber seam glow, heavy belted greaves, crisp cel-shaded linework, zero text, zero labels, zero watermark."
+    }
+  ],
+  "shots": [
+    {
+      "id": "shot_01",
+      "duration_sec": 6,
+      "hook_type": "establish_and_engage",
+      "ingredients": [
+        { "type": "character", "name": "Kurohane" },
+        { "type": "character", "name": "Tetsuro" }
+      ],
+      "prompt": "Widescreen 16:9 high-craft 2D action anime. Reference sheet layout (16:9, 2x2 grid): top-left = Kurohane; top-right = Tetsuro; bottom-left = Rain Bridge; bottom-right = Lantern Courtyard. Use the attached reference sheet strictly for character, prop, and location identity; do NOT render any grid, panel borders, or split-screen layout. [0.0s - 2.0s]: Wide-to-flurry dive starting high across a rain-slick timber-and-stone rooftop aqueduct bridge strung with swaying red-paper lanterns; Kurohane sprints from screen-left as Tetsuro plants both boots on screen-right, rain sheeting diagonally through cool moonlight. [2.0s - 4.0s]: Rapid dive into tight handheld medium close-up for a simultaneous 3-beat flurry — Kurohane slashes high with an electric cyan blade trail while Tetsuro simultaneously slips inside the arc, catching the steel on his left obsidian gauntlet with a molten amber spark burst and snapping a counter-hook toward Kurohane's ribs. [4.0s - 6.0s]: Kurohane twists backward off a wet balustrade post as Tetsuro's molten amber fist grazes past, slicing the left hem of Kurohane's storm cloak clean open and splintering the timber rail behind them. AUDIO: SFX ONLY — heavy rain patter on wet stone, sharp air rush, resonant metallic parry crack, taut fabric rip, splintering wet timber. NO MUSIC. CLEAN FOOTAGE ONLY. STRICTLY NO ON-SCREEN TEXT. NO SUBTITLES. NO CAPTIONS."
+    },
+    {
+      "id": "shot_02",
+      "duration_sec": 6,
+      "hook_type": "escalation_and_trap",
+      "ingredients": [
+        { "type": "character", "name": "Kurohane" },
+        { "type": "character", "name": "Tetsuro" }
+      ],
+      "prompt": "Widescreen 16:9 high-craft 2D action anime. Reference sheet layout (16:9, 2x2 grid): top-left = Kurohane; top-right = Tetsuro; bottom-left = Rain Bridge; bottom-right = Lantern Courtyard. Use the attached reference sheet strictly for character, prop, and location identity; do NOT render any grid, panel borders, or split-screen layout. Continuity from prior shot: Kurohane enters screen-left with a torn left storm-cloak hem and drawn blade; Tetsuro advances from screen-right past the splintered bridge railing. [0.0s - 2.0s]: Arm-pullback camera riding directly behind Tetsuro's right obsidian gauntlet as he drives a massive forward straight punch blazing with molten amber streaks while Kurohane simultaneously vaults upward onto an overhead lantern iron chain. [2.0s - 4.0s]: Crisp 4-beat impact weight without any white-flash obscuration — Tetsuro's fist slams visibly into the wet bridge masonry below Kurohane's rising boots, forearm muscles compressing on contact as shockwave pressure blasts a radial ring of shattered paving stone and rainwater skyward. [4.0s - 6.0s]: Whip pan upward as Tetsuro tracks Kurohane's high perch, yanking the sagging lantern chain downward with his left hand to drag Kurohane out of the rafters, 1 brief high-contrast monochrome impact frame as the iron links snap taut. AUDIO: SFX ONLY — heavy stone-shattering thud, compressed air boom, spraying rain and gravel clatter, rattling iron lantern chain snapping taut. NO MUSIC. CLEAN FOOTAGE ONLY. STRICTLY NO ON-SCREEN TEXT. NO SUBTITLES. NO CAPTIONS."
+    },
+    {
+      "id": "shot_03",
+      "duration_sec": 6,
+      "hook_type": "rule_of_three_reversal",
+      "ingredients": [
+        { "type": "character", "name": "Kurohane" },
+        { "type": "character", "name": "Tetsuro" }
+      ],
+      "prompt": "Widescreen 16:9 high-craft 2D action anime. Reference sheet layout (16:9, 2x2 grid): top-left = Kurohane; top-right = Tetsuro; bottom-left = Rain Bridge; bottom-right = Lantern Courtyard. Use the attached reference sheet strictly for character, prop, and location identity; do NOT render any grid, panel borders, or split-screen layout. Continuity from prior shot: Kurohane drops downward from the snapped bridge railing with torn left cloak hem; Tetsuro leaps after from screen-right with dust-coated stone gauntlets. [0.0s - 2.0s]: Fall-first camera plunging ahead of both fighters looking steeply upward past broken bridge timbers toward a flooded stone lantern courtyard below; Kurohane feints a high cyan slash toward the expected angle as Tetsuro braces both gauntlets overhead to block. [2.0s - 4.0s]: Bullet-time 120-degree lateral orbit in crisp slow motion mid-air as Kurohane suddenly inverts the grip, severing a hanging brass lantern bracket so hot oil-mist and iron shards burst across Tetsuro's raised guard while Kurohane pivots beneath the forearms. [4.0s - 6.0s]: Brief mid-action shift into stark sumi-ink linework and 3 inverted-silhouette impact frames as Kurohane drives a spinning heel-and-pommel strike squarely into Tetsuro's right obsidian gauntlet, fracturing the stone plating in sharp visible contact before snapping back to full color. AUDIO: SFX ONLY — rushing vertical wind shear, crisp steel snap through brass, glass lantern shatter, heavy compressed bone-jarring thud and cracking volcanic stone. NO MUSIC. CLEAN FOOTAGE ONLY. STRICTLY NO ON-SCREEN TEXT. NO SUBTITLES. NO CAPTIONS."
+    },
+    {
+      "id": "shot_04",
+      "duration_sec": 6,
+      "hook_type": "climax_and_aftermath",
+      "ingredients": [
+        { "type": "character", "name": "Kurohane" },
+        { "type": "character", "name": "Tetsuro" }
+      ],
+      "prompt": "Widescreen 16:9 high-craft 2D action anime. Reference sheet layout (16:9, 2x2 grid): top-left = Kurohane; top-right = Tetsuro; bottom-left = Rain Bridge; bottom-right = Lantern Courtyard. Use the attached reference sheet strictly for character, prop, and location identity; do NOT render any grid, panel borders, or split-screen layout. Continuity from prior shot: both fighters crash downward into the flooded lantern courtyard, Kurohane with torn left cloak hem, Tetsuro with spiderweb cracks across his right obsidian gauntlet. [0.0s - 2.0s]: Low-angle ground-skimming shot across ankle-deep black courtyard water reflecting warm amber lantern light; Tetsuro hits first on screen-right, knees buckling and boots carving twin foaming trenches backward across submerged flagstones as shattered gauntlet fragments scatter. [2.0s - 4.0s]: Smooth lateral tracking shot as Kurohane lands three-point crouched on screen-left, wet hair and torn indigo storm cloak snapping forward half a beat after landing while water ripples expand outward around both fighters. [4.0s - 6.0s]: Slow steady push-in holding on Kurohane's poised blade tip glistening with rain and Tetsuro steadying his cracked right gauntlet in steam and falling mist, calm high-contrast standoff hold. AUDIO: SFX ONLY — heavy dual water splash, skidding wet stone boots, small stone shards plinking into shallow puddles, steady night rain settling into quiet hiss. NO MUSIC. CLEAN FOOTAGE ONLY. STRICTLY NO ON-SCREEN TEXT. NO SUBTITLES. NO CAPTIONS."
+    }
+  ]
+}

@@ -160,3 +160,13 @@ When attaching saved character assets via `@Character` chips (`flow_mode: "ingre
 
 **Prefer:**
 > `[0.0s - 3.0s]: Medium shot of the traveler standing on a weathered stone observatory terrace under drifting storm clouds. [3.0s - 6.5s]: Smooth tracking push-in as she turns in three-quarter profile, raising a brass lantern into the wind with a calm, focused expression. [6.5s - 10.0s]: Tight close-up as distant lightning illuminates the horizon, 35mm lens, shallow depth of field, drifting mist. AUDIO: SFX ONLY — low wind gusts, faint lantern chain creak, distant thunder rumble. NO MUSIC. CLEAN FOOTAGE ONLY. STRICTLY NO ON-SCREEN TEXT. NO SUBTITLES. NO CAPTIONS.`
+
+---
+
+## 7. Multi-Reference Sheets, Single-First-Frame & Manga Panel Reading Order
+
+For narrative series and action-anime productions, combine this prompt format with the companion director playbooks:
+- **Multi-Reference Contact Sheets (`./videogen refsheet`):** Compose 2–9 clean `#808080` character, location, and prop plates into one text-free `1920x1080` (`16:9`) or `1080x1920` (`9:16`) sheet via `./videogen refsheet <imgs...> --labels '...' --aspect 16:9 --json` and paste the emitted `prompt_binding_snippet` into `shots[].prompt` (see [`skills/visual-assets-refsheet.md`](visual-assets-refsheet.md)).
+- **Single-First-Frame Prompting (`shots[].first_frame` / `ingredients[]`):** When animating from a single first-frame plate or multi-reference sheet on Gemini Omni, Veo, Kling, Seedance, Gateway, or Google Flow, open `[0.0s - ...]` directly in motion without re-describing static identity details, and keep the guardrail `"Use the attached reference sheet strictly for character, prop, and location identity; do NOT render any grid, panel borders, or split-screen layout."`
+- **Multi-Panel Manga / Comic Reading-Order Prompts:** When generating multi-panel still layouts (`visuals.pacing: "static_cuts"` or image-mode storyboard keys in `schema_v2.json`), declare exact panel count, strict reading direction (`top-left -> top-right -> bottom-left -> bottom-right` or explicit right-to-left manga order), clean black/white gutters, and `STRICTLY NO SPEECH BUBBLES. NO ON-SCREEN TEXT.` so sequential visual beats stay legible.
+- **Directing & Fight Choreography:** Use [`skills/film-director.md`](film-director.md) for beat breakdowns, 5s `--720p` pre-flight tests, and `N -> N+1` continuity audits, and [`skills/action-anime-director.md`](action-anime-director.md) (plus `examples/storyboards/template_anime_fight_16x9.json`) for simultaneous action/reaction, 4-beat impact weight, active camera rigs, and sound-led SFX taxonomy.
