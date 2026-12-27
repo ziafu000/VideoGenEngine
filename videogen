@@ -17,6 +17,7 @@
  *   ./videogen subs <storyboard>           Generate Dual-Zone or Kinetic Shorts ASS subtitles
  *   ./videogen assemble <storyboard>       Composite clips/stills, mix audio, burn subtitles
  *   ./videogen qc <video> [--storyboard]   Pre-upload FFmpeg quality gate (black/freeze/silence)
+ *   ./videogen refsheet <imgs...> [opts]   Compose 2-9 reference images into a 16:9 or 9:16 contact sheet
  *   ./videogen verify <video> [timestamps] Extract verification keyframes
  *   ./videogen archive <storyboard>        Archive materials & master to configured storage
  *   ./videogen upload <storyboard>         Upload to YouTube Studio via CDP
@@ -41,6 +42,7 @@ const tts = require('./engine/tts');
 const subtitles = require('./engine/subtitles');
 const compositor = require('./engine/compositor');
 const qc = require('./engine/qc');
+const refsheet = require('./engine/refsheet');
 const archive = require('./engine/archive');
 const youtube = require('./engine/youtube');
 const stage = require('./engine/stage');
@@ -247,6 +249,12 @@ Commands:
       Run deterministic 0-dependency FFmpeg post-render content quality checks
       (ffprobe container/stream/duration + blackdetect, freezedetect, silencedetect).
       Mode-aware for silent-cinema (tts: false) and static-cuts/image-mode storyboards.
+
+  ./videogen refsheet <img1> <img2> [...img9] [--images=a.png,b.png,...] [--labels='Hero,Rival,...'] [--aspect=16:9|9:16] [--out=<path>] [--json]
+      Compose 2 to 9 reference images into a clean, text-free high-resolution
+      multi-reference contact sheet (1920x1080 for 16:9, 1080x1920 for 9:16)
+      using native FFmpeg scale/pad/xstack on neutral #808080 gray. Emits a
+      slot coordinate map and ready-to-paste prompt_binding_snippet with --json.
 
   ./videogen verify <video_file | --shots> [00:01:00 00:02:30...]
       Extract verification keyframes from a master video or QA snapshots for
@@ -1046,6 +1054,50 @@ async function main() {
           console.log(`    Next step: ${report.next_step}`);
         }
         if (!report.ok) process.exit(1);
+        break;
+      }
+
+      case 'refsheet': {
+        const parsed = parseAndValidateFlags('refsheet', args.slice(1), {
+          boolFlags: ['--json'],
+          valueFlags: ['--images', '--labels', '--aspect', '--out']
+        });
+        const asJson = parsed.flags.has('--json');
+        const combinedImages = [
+          ...parsed.positional,
+          ...refsheet.parseCsvList(parsed.values['--images'])
+        ];
+        try {
+          const result = refsheet.buildRefsheet({
+            images: combinedImages,
+            labels: parsed.values['--labels'] || null,
+            aspect: parsed.values['--aspect'] || '16:9',
+            out: parsed.values['--out'] || null
+          });
+          if (asJson) {
+            process.stdout.write(JSON.stringify(result) + '\n');
+          } else {
+            console.log(`[✓] Composed ${result.aspect} reference sheet (${result.width}x${result.height}, ${result.grid.rows}x${result.grid.cols} grid): ${result.output_path}`);
+            for (const slot of result.slots) {
+              console.log(`    [${slot.index}] ${slot.position_label.padEnd(13)} ${slot.label} (${slot.width}x${slot.height} @ ${slot.x},${slot.y})`);
+            }
+            console.log(`    Prompt binding:\n      ${result.prompt_binding_snippet}`);
+          }
+        } catch (err) {
+          if (asJson) {
+            process.stdout.write(JSON.stringify({
+              ok: false,
+              code: err.code || 'REFSHEET_ERROR',
+              error: capabilities.maskPathValue(err.message || String(err)),
+              fix_hint: err.fix_hint || null,
+              next_step: err.next_step || './videogen refsheet <img1> <img2> --aspect 16:9 --json'
+            }) + '\n');
+            process.exit(1);
+          }
+          console.error(`[!] ${capabilities.maskPathValue(err.message || String(err))}`);
+          if (err.fix_hint) console.error(`    Fix: ${err.fix_hint}`);
+          process.exit(1);
+        }
         break;
       }
 

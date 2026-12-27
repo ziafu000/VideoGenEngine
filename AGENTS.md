@@ -13,6 +13,12 @@ Compact deterministic contract for coding agents (including small local/MoE mode
 - **First-run interview, opt-in install table & Error->Fix lookup:** read [`skills/agent-onboarding.md`](skills/agent-onboarding.md) once on first run.
 - **Deep pipeline internals:** read [`WORKFLOW.md`](WORKFLOW.md) on demand.
 
+### Creative & Anime Director Skill Index (Load On Demand)
+- **Showrunner & Continuity:** [`skills/film-director.md`](skills/film-director.md) — beat sheet, location escalation, 5s `--720p` test, `N -> N+1` continuity audit.
+- **Action & Anime Fights:** [`skills/action-anime-director.md`](skills/action-anime-director.md) — simultaneous choreography, 4-beat impact, anime camera rigs, SFX taxonomy.
+- **Refsheets & Identity Lock:** [`skills/visual-assets-refsheet.md`](skills/visual-assets-refsheet.md) — `#808080` plates & `./videogen refsheet` (`2–9` images -> `16:9`/`9:16` grid + `prompt_binding_snippet`).
+- **Video Prompting & Starter Template:** [`skills/omni-video-prompts.md`](skills/omni-video-prompts.md) & [`examples/storyboards/template_anime_fight_16x9.json`](examples/storyboards/template_anime_fight_16x9.json).
+
 ### Hard Agent Rules
 1. **Headless & Local Staging First:** Default to official headless APIs (`gemini`/`gateway`), $0 keyless stock (`open-media`), or offline assembly (`examples/storyboards/hello_world_offline.json`) and `--stage-only`.
 2. **Never Auto-Install Heavy Weights:** Never run `pip install` for PyTorch/TTS without user consent; present `pip install -r requirements/<engine>.txt`.
@@ -85,6 +91,7 @@ VideoGen/
 │   ├── subtitles.js          # Subtitle generator (Dual-Zone ASS, Shorts ASS & SRT via libass)
 │   ├── compositor.js         # FFmpeg Concat Filter, static-cut ffconcat, silent-cinema & mixing
 │   ├── qc.js                 # Deterministic FFmpeg post-render QC gate (black/freeze/silence, mode-aware)
+│   ├── refsheet.js           # 0-dep FFmpeg multi-reference contact sheet builder (2-9 imgs -> 16:9/9:16 + JSON slot map)
 │   ├── shorts.js             # Vertical 9:16 Shorts highlight extractor (cinematic blur canvas)
 │   ├── podcast_clipper.js    # Parameter-driven 9:16 clip & HyperFrames motion compositor
 │   ├── podcast_hyperframes/  # HyperFrames page template & generic overlay components
@@ -110,11 +117,15 @@ VideoGen/
 │       ├── template_en_chatterbox.json
 │       ├── template_vi_vieneu.json
 │       ├── template_multilingual_omnivoice.json
+│       ├── template_anime_fight_16x9.json
 │       ├── universal_template.json
 │       ├── template_short_9x16.json
 │       └── podcast_short_template.json
-├── skills/                   # Channel-agnostic onboarding, prompt & scriptwriting playbooks
+├── skills/                   # Channel-agnostic onboarding, directing, refsheet & scriptwriting playbooks
 │   ├── agent-onboarding.md
+│   ├── film-director.md
+│   ├── action-anime-director.md
+│   ├── visual-assets-refsheet.md
 │   ├── omni-video-prompts.md
 │   └── faceless-script-writer.md
 ├── tests/                    # Offline unit & synthetic FFmpeg integration tests (`npm test`)

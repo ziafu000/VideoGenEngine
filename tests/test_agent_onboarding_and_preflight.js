@@ -276,8 +276,7 @@ function runCli(args, envOverrides = {}) {
       Object.assign(config, savedCdpState);
       const provNative9222 = await capabilities.buildProvidersReport({
         skipGpuProbe: true,
-        skipPythonProbe: true,
-        probeCdpFn: async () => ({ online: false, browser: null, status: 'cdp_offline' })
+        skipPythonProbe: true
       });
       const flowVid9222 = provNative9222.domains.video.find(p => p.id === 'google-flow');
       const elevenTts9222 = provNative9222.domains.tts.find(p => p.id === 'elevenlabs');

@@ -270,6 +270,7 @@ Or launch Chrome manually for the **render** context (`--remote-debugging-port=9
 | `./videogen subs <sb>` | **Subtitles** | Generates Dual-Zone Cinema ASS or Shorts ASS (`libass`) subtitles plus matching `.srt` softsubs. |
 | `./videogen assemble <sb> [--no-subs] [--allow-partial]` | **Compositor** | Unified storyboard assembly (`compositor.assembleStoryboard`): stitches video clips (single-pass Concat Filter), static cuts (`ffconcat`), or silent-cinema (`xfade` + Unicode/logo cards), mixes audio tracks (with optional 2-pass `audio_mix.normalize` loudness normalization & `LUFS / dBTP / LRA` telemetry), and burns optional hardsubs. Fails closed when required shot media is missing (`--allow-partial` skips missing shots). |
 | `./videogen qc <video.mp4> [--storyboard=<path>] [--json]` | **Pre-Upload FFmpeg QC** | Zero-dependency post-render quality gate (`ffprobe` stream/duration checks + single-pass `blackdetect`, `freezedetect`, `silencedetect`). Mode-aware for silent-cinema (`tts: false`) and static-cuts/image-mode storyboards; runs automatically before live uploads unless `--skip-qc` is passed. |
+| `./videogen refsheet <img1> <img2> [...img9] [--images=a.png,b.png,...] [--labels='Hero,Rival,...'] [--aspect=16:9\|9:16] [--out=<path>] [--json]` | **Multi-Reference Contact Sheet** | Composes 2 to 9 reference plates into a clean, text-free `1920x1080` (`16:9`) or `1080x1920` (`9:16`) contact sheet on neutral `#808080` gray using native FFmpeg `scale`/`pad`/`xstack` (0 npm deps) and emits a `--json` slot coordinate map + ready-to-paste `prompt_binding_snippet`. |
 | `./videogen verify <video> [ts...]` | **Visual QA** | Extracts high-resolution keyframes at specified timestamps for visual verification. |
 | `./videogen shorts <sb> [video]` | **Shorts Extraction** | Extracts 9:16 vertical highlight clips from a 16:9 master using cinematic blur framing and ASS hook/CTA overlays. Opt-in Downloads copy via `VIDEOGEN_SYNC_DOWNLOADS=1`. |
 | `./videogen thumb <sb> [prompt] [--vertical] [--count=<N>] [--provider=<name>] [--model=<id>] [--image-model=<id>] [--max-paid-calls=<N>]` | **Thumbnails** | Generates 16:9 or 9:16 thumbnails via `engine/providers/` (default `google-flow` / `Nano Banana 3`), enforcing `--max-paid-calls <N>` on billable providers, and upscales to 1080p. Opt-in Downloads copy via `VIDEOGEN_SYNC_DOWNLOADS=1`. |
@@ -359,7 +360,10 @@ Every production is declared in a private JSON storyboard inside `storyboards/` 
 
 Included under `skills/` (100% channel-agnostic):
 - [`skills/agent-onboarding.md`](skills/agent-onboarding.md): Compact agent onboarding playbook — JSON discovery (`doctor --json`, `providers --json`), 1-turn hardware- and language-aware stack interview, 6-Step Golden Loop, and Common Errors -> Exact Fix table.
-- [`skills/omni-video-prompts.md`](skills/omni-video-prompts.md): Google Omni 1.2 Flash multi-beat Timeline Prompting (`gemini` / `gateway` / `google-flow`), valid `schema_v2.json` example, Zero Physical Descriptors rule for `@Character` chips, Safety Filter vocabulary, and Pure SFX / Clean Footage guardrails.
+- [`skills/film-director.md`](skills/film-director.md): Multi-shot showrunner workflow — beat breakdown, multi-location spatial escalation, 5s `--720p` pre-flight test pass, and `N -> N+1` shot-to-shot continuity audit.
+- [`skills/action-anime-director.md`](skills/action-anime-director.md): Clean-room 2D/3D action-anime fight directing — simultaneous action/reaction choreography, 3-beat flurry + per-fighter color trails, 4-beat impact weight, Rule of Three tactical payoff, active anime camera rigs, tiered impact frames, and sound-led SFX taxonomy.
+- [`skills/visual-assets-refsheet.md`](skills/visual-assets-refsheet.md): Character identity sheets (`#808080`), empty location plates, prop specs, `./videogen refsheet` multi-reference contact sheets, descriptive visual-identity profiling, and cross-shot wardrobe/prop carryover.
+- [`skills/omni-video-prompts.md`](skills/omni-video-prompts.md): Google Omni 1.2 Flash multi-beat Timeline Prompting (`gemini` / `gateway` / `google-flow`), `./videogen refsheet` coordinate binding, single-first-frame & manga reading-order prompting, valid `schema_v2.json` example, Zero Physical Descriptors rule, and Pure SFX / Clean Footage guardrails.
 - [`skills/faceless-script-writer.md`](skills/faceless-script-writer.md): Retention-engineered script templates across educational explainers, documentaries, and mystery/crime formats.
 
 ---
@@ -394,6 +398,7 @@ VideoGen/
 │   ├── subtitles.js          # Dual-Zone ASS, Shorts ASS (libass) & SRT subtitle generator
 │   ├── compositor.js         # FFmpeg Concat Filter, static-cut `ffconcat`, silent-cinema & mixing
 │   ├── qc.js                 # Deterministic FFmpeg post-render QC gate (`./videogen qc`, mode-aware)
+│   ├── refsheet.js           # 0-dep FFmpeg multi-reference contact sheet builder (`./videogen refsheet`)
 │   ├── shorts.js             # Vertical 9:16 Shorts highlight extractor (cinematic blur canvas)
 │   ├── podcast_clipper.js    # Parameter-driven 9:16 clip compositor (clean + HyperFrames motion)
 │   ├── podcast_hyperframes/  # HyperFrames page template & generic overlay components
@@ -420,13 +425,17 @@ VideoGen/
 │       ├── template_en_chatterbox.json # English starter storyboard for Chatterbox-Turbo GPU TTS
 │       ├── template_vi_vieneu.json     # Vietnamese starter storyboard for VieNeu-TTS v3 Turbo (CUDA/ONNX)
 │       ├── template_multilingual_omnivoice.json # Multilingual 600+ languages OmniVoice starter storyboard
+│       ├── template_anime_fight_16x9.json # Original 16:9 action-anime multi-shot fight storyboard template
 │       ├── universal_template.json     # Universal 6D declarative storyboard template
 │       ├── template_short_9x16.json    # Neutral 9:16 vertical short storyboard template
 │       ├── template_3d_previz_16x9.json # Neutral 16:9 Forma + Blender 3D Previz -> Flow reference template
 │       ├── template_3d_lookdev_16x9.json # Neutral 16:9 Cycles GPU/OIDN Lookdev, PBR, camera tracks & loudnorm template
 │       └── podcast_short_template.json # Placeholder clip spec for ./videogen podcast-short
-├── skills/                   # Universal Agent Onboarding, Prompt & Scriptwriting Guides
+├── skills/                   # Universal Agent Onboarding, Directing, Refsheet & Scriptwriting Guides
 │   ├── agent-onboarding.md
+│   ├── film-director.md
+│   ├── action-anime-director.md
+│   ├── visual-assets-refsheet.md
 │   ├── omni-video-prompts.md
 │   └── faceless-script-writer.md
 ├── storyboards/              # [Gitignored] User's private storyboards & scripts
@@ -478,6 +487,7 @@ npm test
 - `tests/test_open_media_provider.js` — Keyless open-media stock provider (`engine/providers/open_media.js`): strict fail-closed PD/CC0/CC-BY license classifier, NASA / Wikimedia Commons / Internet Archive search & pinned-ID resolvers, SSRF & redirect guards, FFmpeg video/image codec normalization, attribution sidecars & stale-sidecar cleanup, `--stage-only` metadata propagation, and `providers`/`init`/`plan`/`validate` integration.
 - `tests/test_packaging_and_release_config.js` — Launch packaging & release automation guardrails: `package.json` metadata/bin/allowlist/0-deps & behavioral `prepublishOnly` gating, `npm pack --dry-run --json` tarball allowlist & private-file exclusion verification, `.github/workflows/publish-npm.yml` parsed OIDC Trusted Publishing & executable step verification, and `.github/ISSUE_TEMPLATE/new-provider-adapter.yml` schema checks.
 - `tests/test_pr7_ux_polish_and_npx_cwd.js` — Subtitles `voice_delay_sec` / `subtitles.*` style parity, `distribution.mode: "stage_only"` handling in `run`/`loop`, `init` `auto` TTS defaults, `--max-paid-calls` on `thumb`/`character`, template & `podcast-short` validation, standalone `npx` CWD workspace decoupling & non-git/external-git `doctor` security modes, and parallel discovery probes.
+- `tests/test_refsheet_and_director_skills.js` — 0-dependency FFmpeg multi-reference contact sheet builder (`engine/refsheet.js` & `./videogen refsheet` across 2–9 images, `16:9`/`9:16`, `--images`, `--labels`, `--out`, `--json`, `ffprobe` dimension verification, and fail-closed error handling), strict `template_anime_fight_16x9.json` validation, clean-room director/anime skills & `AGENTS.md` §0 token budget checks, and `npm pack --dry-run` allowlist coverage.
 
 ---
 
