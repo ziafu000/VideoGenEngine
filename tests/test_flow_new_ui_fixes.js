@@ -1115,7 +1115,7 @@ async function runAgentUiTests() {
     agentUi: true,
     agentModePressed: false,
     inEditorAgentSwitchMountsPromptBox: true,
-    initialSwitchSettlePolls: 1,
+    initialSwitchSettlePolls: 2,
     initialTriggerHiddenPolls: 2,
     settingsTriggerClass: 'prompt-settings-trigger'
   });
@@ -1126,7 +1126,7 @@ async function runAgentUiTests() {
   );
   assert.strictEqual(postTogglePromptBoxGoneBeforeTriggerReveals.state.agentToggleClicks, 1);
   assert.strictEqual(postTogglePromptBoxGoneBeforeTriggerReveals.state.agentModeSwitchClicks, 0);
-  assert.strictEqual(postTogglePromptBoxGoneBeforeTriggerReveals.state.switchSettlePollsSeen, 1);
+  assert.strictEqual(postTogglePromptBoxGoneBeforeTriggerReveals.state.switchSettlePollsSeen, 2);
   assert.strictEqual(postTogglePromptBoxGoneBeforeTriggerReveals.state.triggerHiddenPollsSeen, 2);
 
   const homePageHiddenTrigger = new FakeAgentUiCdp({
