@@ -136,7 +136,7 @@ function getWinUser() {
   return process.env.USER || process.env.USERNAME || 'User';
 }
 
-const WSL_VIRTUAL_IFACE_RE = /^(?:docker\d*|br-[0-9a-f]+|veth\S*|podman\d*|virbr\d*|cni\d*|flannel\S*|lo)$/i;
+const WSL_VIRTUAL_IFACE_RE = /^(?:docker\d*|br-\S*|veth\S*|podman\d*|virbr\d*|cni\d*|flannel\S*|lo)$/i;
 
 function isValidNonLoopbackIpv4(ip) {
   if (typeof ip !== 'string') return false;
@@ -159,16 +159,17 @@ function parseWslGuestIpFromRoutes(routeOut) {
   if (typeof routeOut !== 'string' || !routeOut.trim()) return '';
   const lines = routeOut.split(/\r?\n/);
 
-  let defaultIface = '';
+  const activeDefaultIfaces = [];
+  const linkdownDefaultIfaces = [];
   const routes = [];
   for (const rawLine of lines) {
     const line = rawLine.trim();
     if (!line) continue;
-    if (!defaultIface) {
-      const defMatch = line.match(/^default\b.*\bdev\s+(\S+)/);
-      if (defMatch && defMatch[1]) {
-        defaultIface = defMatch[1];
-      }
+    const isLinkdown = /\blinkdown\b/i.test(line);
+    const defMatch = line.match(/^default\b.*\bdev\s+(\S+)/);
+    if (defMatch && defMatch[1]) {
+      const target = isLinkdown ? linkdownDefaultIfaces : activeDefaultIfaces;
+      if (!target.includes(defMatch[1])) target.push(defMatch[1]);
     }
     const srcMatch = line.match(/\bsrc\s+(\d{1,3}(?:\.\d{1,3}){3})\b/);
     if (!srcMatch || !srcMatch[1]) continue;
@@ -178,21 +179,24 @@ function parseWslGuestIpFromRoutes(routeOut) {
     routes.push({
       ip,
       iface: devMatch && devMatch[1] ? devMatch[1] : '',
-      linkdown: /\blinkdown\b/i.test(line)
+      linkdown: isLinkdown
     });
   }
 
   if (routes.length === 0) return '';
 
-  if (defaultIface) {
-    const activeDefault = routes.find((r) => r.iface === defaultIface && !r.linkdown);
+  for (const iface of activeDefaultIfaces) {
+    const activeDefault = routes.find((r) => r.iface === iface && !r.linkdown);
     if (activeDefault) return activeDefault.ip;
-    const anyDefault = routes.find((r) => r.iface === defaultIface);
-    if (anyDefault) return anyDefault.ip;
   }
 
   const activeNonVirtual = routes.find((r) => !WSL_VIRTUAL_IFACE_RE.test(r.iface) && !r.linkdown);
   if (activeNonVirtual) return activeNonVirtual.ip;
+
+  for (const iface of [...activeDefaultIfaces, ...linkdownDefaultIfaces]) {
+    const anyDefault = routes.find((r) => r.iface === iface);
+    if (anyDefault) return anyDefault.ip;
+  }
 
   const anyNonVirtual = routes.find((r) => !WSL_VIRTUAL_IFACE_RE.test(r.iface));
   if (anyNonVirtual) return anyNonVirtual.ip;

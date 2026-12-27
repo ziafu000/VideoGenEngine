@@ -419,8 +419,9 @@ async function pruneFlowDomMemory(cdp, maxTiles = 12) {
   }
 }
 
+const SETTINGS_TRIGGER_SELECTOR = '.settings-trigger-button, button.prompt-settings-trigger';
 const FIND_VISIBLE_SETTINGS_TRIGGER_FN = `function findVisibleSettingsTrigger() {
-  const btns = Array.from(document.querySelectorAll('.settings-trigger-button, button.prompt-settings-trigger'));
+  const btns = Array.from(document.querySelectorAll(${JSON.stringify(SETTINGS_TRIGGER_SELECTOR)}));
   return btns.find((b) => {
     if (!b || b.hidden || (typeof b.getAttribute === 'function' && b.getAttribute('hidden') !== null)) return false;
     if (typeof getComputedStyle === 'function') {
@@ -2562,21 +2563,38 @@ async function getFlowCredits(cdpOrOptions = null) {
 // mounts <flow-creative-agent-prompt-box> and hides .settings-trigger-button without rendering
 // the full-screen agent shell (<flow-agent-centric-nav-rail> / <flow-agent-centric-rail-footer>).
 const FULL_SCREEN_AGENT_UI_SELECTOR = 'flow-agent-centric-nav-rail, flow-agent-centric-rail-footer, button.agent-settings-button';
-const NEW_AGENT_UI_SELECTOR = 'flow-creative-agent-prompt-box, flow-agent-centric-nav-rail, flow-agent-centric-rail-footer, button.agent-settings-button';
+const AGENT_PROMPT_BOX_SELECTOR = 'flow-creative-agent-prompt-box';
+const CHECK_AGENT_SWITCH_SETTLED_EXPR = `(() => {
+  ${FIND_VISIBLE_SETTINGS_TRIGGER_FN}
+  if (document.querySelector(${JSON.stringify(FULL_SCREEN_AGENT_UI_SELECTOR)})) return false;
+  const host = document.querySelector('flow-agent-mode-switch');
+  if (host && host.querySelector('button[aria-pressed="true"]')) return false;
+  if (document.querySelector(${JSON.stringify(AGENT_PROMPT_BOX_SELECTOR)})) return false;
+  if (document.querySelector(${JSON.stringify(SETTINGS_TRIGGER_SELECTOR)})) {
+    return Boolean(findVisibleSettingsTrigger());
+  }
+  return true;
+})()`;
 
 async function detectAgentUiMode(cdp) {
   const state = await cdp.evaluate(`(() => {
     if (document.querySelector(${JSON.stringify(FULL_SCREEN_AGENT_UI_SELECTOR)})) return 'new_agent_ui';
+    const hasPromptBox = Boolean(document.querySelector(${JSON.stringify(AGENT_PROMPT_BOX_SELECTOR)}));
     const switchHost = document.querySelector('flow-agent-mode-switch');
-    if (switchHost && switchHost.querySelector('button[aria-pressed="true"]')) return 'agent_mode_switch';
-    return document.querySelector(${JSON.stringify(NEW_AGENT_UI_SELECTOR)}) ? 'new_agent_ui' : 'manual_editor';
+    if (switchHost) {
+      if (switchHost.querySelector('button[aria-pressed="true"]') || hasPromptBox) {
+        return 'agent_mode_switch';
+      }
+      return 'manual_editor';
+    }
+    return hasPromptBox ? 'new_agent_ui' : 'manual_editor';
   })()`);
   if (state === 'new_agent_ui' || state === 'agent_mode_switch') return state;
   return 'manual_editor';
 }
 
-async function isNewAgentUi(cdp) {
-  return (await detectAgentUiMode(cdp)) === 'new_agent_ui';
+async function isAgentSwitchSettled(cdp) {
+  return (await cdp.evaluate(CHECK_AGENT_SWITCH_SETTLED_EXPR).catch(() => false)) === true;
 }
 
 /**
@@ -2591,13 +2609,13 @@ async function disableNewAgentExperience(cdp, { timeoutMs = 15000, stepMs = 500 
 
   if (uiMode === 'agent_mode_switch') {
     console.log('    [-] [Flow Preflight] Công tắc "Tác nhân Flow" trong hộp nhập đang bật, tắt để mở trình chỉnh sửa thủ công...');
-    await ensureAgentModeOff(cdp, { timeoutMs: Math.min(timeoutMs, 3000), stepMs });
-    const postMode = await detectAgentUiMode(cdp);
-    if (postMode === 'manual_editor') {
+    const settled = await ensureAgentModeOff(cdp, { timeoutMs: Math.min(timeoutMs, 3000), stepMs });
+    if (settled || await isAgentSwitchSettled(cdp)) {
       cdp._verifiedFlowSettings = null;
       return true;
     }
-    if (postMode === 'agent_mode_switch') {
+    const postMode = await detectAgentUiMode(cdp);
+    if (postMode !== 'new_agent_ui') {
       throw new Error('[Flow Preflight Error] Không tắt được công tắc "Tác nhân Flow" (flow-agent-mode-switch) trong trình chỉnh sửa Google Flow.');
     }
   }
@@ -2640,21 +2658,30 @@ async function disableNewAgentExperience(cdp, { timeoutMs = 15000, stepMs = 500 
   await dismissCdkDialog(cdp, 'flow-settings-dialog', Math.min(stepMs, 200));
 
   while (step === 'toggled_off') {
-    const ready = await cdp.evaluate(`(() => {
+    const surface = await cdp.evaluate(`(() => {
       ${FIND_VISIBLE_SETTINGS_TRIGGER_FN}
       if (document.querySelector(${JSON.stringify(FULL_SCREEN_AGENT_UI_SELECTOR)})) return false;
+      if (document.querySelector('flow-settings-dialog')) return false;
+      const hasPromptBox = Boolean(document.querySelector(${JSON.stringify(AGENT_PROMPT_BOX_SELECTOR)}));
       const switchHost = document.querySelector('flow-agent-mode-switch');
       const hasInEditorSwitchOn = Boolean(switchHost && switchHost.querySelector('button[aria-pressed="true"]'));
-      if (!hasInEditorSwitchOn && document.querySelector(${JSON.stringify(NEW_AGENT_UI_SELECTOR)})) return false;
-      if (document.querySelector('flow-settings-dialog')) return false;
-      return Boolean(
-        hasInEditorSwitchOn
-        || findVisibleSettingsTrigger()
+      if (switchHost && (hasInEditorSwitchOn || hasPromptBox)) return 'agent_mode_switch';
+      if (hasPromptBox) return false;
+      return (
+        findVisibleSettingsTrigger()
         || document.querySelector('.ProseMirror, button.add-menu-trigger, flow-home-page, button.projects-grid-new-project-button')
-      );
+      ) ? 'ready' : false;
     })()`).catch(() => false);
-    if (ready) {
-      await ensureAgentModeOff(cdp, { timeoutMs: Math.min(timeoutMs, 3000), stepMs });
+    if (surface === 'agent_mode_switch') {
+      const remainingMs = Math.max(stepMs, deadline - Date.now());
+      const settled = await ensureAgentModeOff(cdp, { timeoutMs: Math.min(remainingMs, 3000), stepMs });
+      if (settled || await isAgentSwitchSettled(cdp)) {
+        cdp._verifiedFlowSettings = null;
+        return true;
+      }
+      throw new Error('[Flow Preflight Error] Không tắt được công tắc "Tác nhân Flow" (flow-agent-mode-switch) trong trình chỉnh sửa Google Flow.');
+    }
+    if (surface === 'ready') {
       cdp._verifiedFlowSettings = null;
       return true;
     }
@@ -2665,33 +2692,30 @@ async function disableNewAgentExperience(cdp, { timeoutMs = 15000, stepMs = 500 
 }
 
 // The manual editor still has an in-prompt-box agent switch; agent mode must stay off.
-// Returns true when the switch was found ON and toggled off.
+// Returns true when the switch was toggled off or waited through unmount and settled cleanly.
 async function ensureAgentModeOff(cdp, { timeoutMs = 3000, stepMs = 200 } = {}) {
   const state = await cdp.evaluate(`(() => {
     const host = document.querySelector('flow-agent-mode-switch');
-    const toggle = host && host.querySelector('button[aria-pressed="true"]');
-    if (!toggle) return 'off';
-    toggle.click();
-    return 'turned_off';
+    if (!host) return 'off';
+    const toggle = host.querySelector('button[aria-pressed="true"]');
+    if (toggle) {
+      toggle.click();
+      return 'turned_off';
+    }
+    if (document.querySelector(${JSON.stringify(AGENT_PROMPT_BOX_SELECTOR)})) {
+      return 'settling';
+    }
+    return 'off';
   })()`);
-  if (state !== 'turned_off') return false;
+  if (state !== 'turned_off' && state !== 'settling') return false;
 
   cdp._verifiedFlowSettings = null;
   const pollStepMs = Math.max(1, Math.min(stepMs, 250));
   const deadline = Date.now() + Math.max(pollStepMs, timeoutMs);
   while (true) {
-    const settled = await cdp.evaluate(`(() => {
-      ${FIND_VISIBLE_SETTINGS_TRIGGER_FN}
-      const host = document.querySelector('flow-agent-mode-switch');
-      if (host && host.querySelector('button[aria-pressed="true"]')) return false;
-      if (document.querySelector('flow-creative-agent-prompt-box')) return false;
-      if (document.querySelector('.settings-trigger-button')) {
-        return Boolean(findVisibleSettingsTrigger());
-      }
-      return true;
-    })()`).catch(() => false);
+    const settled = await isAgentSwitchSettled(cdp);
     if (settled) return true;
-    if (Date.now() >= deadline) return true;
+    if (Date.now() >= deadline) return false;
     await sleep(pollStepMs);
   }
 }
@@ -2707,14 +2731,11 @@ async function ensureAgentModeOff(cdp, { timeoutMs = 3000, stepMs = 200 } = {}) 
  */
 async function ensureFlowProjectEditorReady(cdp, options = {}) {
   const { pollTimeoutMs = 10000, pollIntervalMs = 500 } = options;
-  const agentSwitchOpts = {
-    timeoutMs: Math.min(pollTimeoutMs, 3000),
+  const disableAgentOpts = {
+    timeoutMs: options.pollTimeoutMs !== undefined ? pollTimeoutMs : 15000,
     stepMs: Math.max(1, Math.min(pollIntervalMs, 200))
   };
-  await ensureAgentModeOff(cdp, agentSwitchOpts);
-  if (await disableNewAgentExperience(cdp)) {
-    await ensureAgentModeOff(cdp, agentSwitchOpts);
-  }
+  await disableNewAgentExperience(cdp, disableAgentOpts);
   const triggerState = await cdp.evaluate(`(() => {
     ${FIND_VISIBLE_SETTINGS_TRIGGER_FN}
     const loc = typeof location !== 'undefined' && location ? location : null;
@@ -2731,7 +2752,6 @@ async function ensureFlowProjectEditorReady(cdp, options = {}) {
   })()`);
 
   if (triggerState === 'ready') {
-    await ensureAgentModeOff(cdp, agentSwitchOpts);
     return true;
   }
 
@@ -2759,11 +2779,7 @@ async function ensureFlowProjectEditorReady(cdp, options = {}) {
     while (Date.now() < deadline) {
       await sleep(stepMs);
       await inspectFlowPageForCircuitBreaker(cdp, breaker, options);
-      if (await ensureAgentModeOff(cdp, agentSwitchOpts)) {
-        deadline = Date.now() + Math.max(stepMs, pollTimeoutMs);
-      }
-      if (await disableNewAgentExperience(cdp)) {
-        await ensureAgentModeOff(cdp, agentSwitchOpts);
+      if (await disableNewAgentExperience(cdp, disableAgentOpts)) {
         deadline = Date.now() + Math.max(stepMs, pollTimeoutMs);
       }
       const ready = await cdp.evaluate(`(() => {
@@ -2775,7 +2791,7 @@ async function ensureFlowProjectEditorReady(cdp, options = {}) {
       })()`).catch(() => false);
       if (ready) {
         await sleep(300);
-        await ensureAgentModeOff(cdp, agentSwitchOpts);
+        await disableNewAgentExperience(cdp, disableAgentOpts);
         return true;
       }
     }

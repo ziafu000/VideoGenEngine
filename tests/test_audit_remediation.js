@@ -501,7 +501,44 @@ function testA16_WslGuestIpRouteSelection() {
     'Must prefer custom default-route interface eth1 over eth0'
   );
 
-  // 5. Fallback when only virtual routes exist -> returns valid non-loopback IPv4 rather than empty
+  // 5. Linkdown default route before an active default route -> picks active default eth0
+  const linkdownDefaultBeforeActiveDefault = [
+    'default via 10.0.0.1 dev eth1 linkdown',
+    'default via 192.168.112.1 dev eth0 proto kernel',
+    '10.0.0.0/24 dev eth1 proto kernel scope link src 10.0.0.55 linkdown',
+    '192.168.112.0/20 dev eth0 proto kernel scope link src 192.168.114.77'
+  ].join('\n');
+  assert.strictEqual(
+    config.parseWslGuestIpFromRoutes(linkdownDefaultBeforeActiveDefault),
+    '192.168.114.77',
+    'Must prefer active default route eth0 over linkdown default route eth1'
+  );
+
+  // 6. Single linkdown default route with an active non-virtual eth0 -> prefers active non-virtual eth0
+  const linkdownDefaultWithActiveNonVirtual = [
+    'default via 10.0.0.1 dev eth1 linkdown',
+    '10.0.0.0/24 dev eth1 proto kernel scope link src 10.0.0.55 linkdown',
+    '192.168.112.0/20 dev eth0 proto kernel scope link src 192.168.114.77'
+  ].join('\n');
+  assert.strictEqual(
+    config.parseWslGuestIpFromRoutes(linkdownDefaultWithActiveNonVirtual),
+    '192.168.114.77',
+    'Must prefer active non-virtual eth0 over linkdown default interface eth1'
+  );
+
+  // 7. Non-hex Linux bridge (br-custom) before eth0 with no default route -> skips br-custom and picks eth0
+  const nonHexBridgeBeforeEth0 = [
+    '172.20.0.0/16 dev br-custom proto kernel scope link src 172.20.0.1',
+    '172.21.0.0/16 dev br-lan proto kernel scope link src 172.21.0.1',
+    '192.168.112.0/20 dev eth0 proto kernel scope link src 192.168.114.77'
+  ].join('\n');
+  assert.strictEqual(
+    config.parseWslGuestIpFromRoutes(nonHexBridgeBeforeEth0),
+    '192.168.114.77',
+    'Must skip non-hex br-* bridge interfaces (br-custom, br-lan) and pick eth0'
+  );
+
+  // 8. Fallback when only virtual routes exist -> returns valid non-loopback IPv4 rather than empty
   const virtualOnly = [
     '172.17.0.0/16 dev docker0 proto kernel scope link src 172.17.0.1 linkdown',
     '172.18.0.0/16 dev br-deadbeef01 proto kernel scope link src 172.18.0.1'
@@ -512,7 +549,7 @@ function testA16_WslGuestIpRouteSelection() {
     'When only virtual routes exist, must fall back to remaining valid IPv4'
   );
 
-  // 6. Empty, malformed, loopback-only, or invalid IPv4 -> returns ''
+  // 9. Empty, malformed, loopback-only, or invalid IPv4 -> returns ''
   assert.strictEqual(config.parseWslGuestIpFromRoutes(''), '');
   assert.strictEqual(config.parseWslGuestIpFromRoutes(null), '');
   assert.strictEqual(config.parseWslGuestIpFromRoutes(undefined), '');

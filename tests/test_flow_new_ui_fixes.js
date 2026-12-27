@@ -256,7 +256,8 @@ class FakeNewFlowDomCdp {
       clickedTabLabels: [],
       escapePresses: 0,
       popoverOpenedCount: 0,
-      x1Clicks: 0
+      x1Clicks: 0,
+      settingsTriggerClass: state.settingsTriggerClass || 'settings-trigger-button'
     };
     this._verifiedFlowSettings = null;
   }
@@ -406,7 +407,7 @@ class FakeNewFlowDomCdp {
 
     // Visible project settings trigger
     root.appendChild(new FakeElement('BUTTON', {
-      classes: ['settings-trigger-button'],
+      classes: [st.settingsTriggerClass],
       display: 'flex',
       rect: { x: 200, y: 800, width: 220, height: 40 },
       innerText: this.getTriggerText(),
@@ -615,11 +616,18 @@ class FakeAgentUiCdp extends FakeNewFlowDomCdp {
       agentToggleClicks: 0,
       agentModePressed: Boolean(state.agentModePressed),
       agentModeSwitchClicks: 0,
+      stuckAgentModeSwitch: Boolean(state.stuckAgentModeSwitch),
       inEditorAgentSwitchMountsPromptBox: Boolean(state.inEditorAgentSwitchMountsPromptBox),
       inEditorAgentSwitchAfterCreate: Boolean(state.inEditorAgentSwitchAfterCreate),
       postSwitchSettlePolls: state.postSwitchSettlePolls || 0,
-      remainingSwitchSettlePolls: 0,
+      remainingSwitchSettlePolls: state.initialSwitchSettlePolls || 0,
       switchSettlePollsSeen: 0,
+      neverUnmountPromptBox: Boolean(state.neverUnmountPromptBox),
+      remainingTriggerHiddenPolls: state.initialTriggerHiddenPolls || 0,
+      postSwitchTriggerHiddenPolls: state.postSwitchTriggerHiddenPolls || 0,
+      triggerHiddenPollsSeen: 0,
+      neverShowSettingsTrigger: Boolean(state.neverShowSettingsTrigger),
+      postToggleAgentModePressed: Boolean(state.postToggleAgentModePressed),
       standalonePromptBoxOnly: Boolean(state.standalonePromptBoxOnly)
     });
   }
@@ -674,6 +682,10 @@ class FakeAgentUiCdp extends FakeNewFlowDomCdp {
           st.agentToggleClicks++;
           st.agentUi = false;
           st.remainingEmptyPolls = st.postToggleEmptyPolls;
+          if (st.postToggleAgentModePressed) {
+            st.agentModePressed = true;
+            st.inEditorAgentSwitchMountsPromptBox = true;
+          }
         }
       }));
     }
@@ -707,22 +719,27 @@ class FakeAgentUiCdp extends FakeNewFlowDomCdp {
       const root = super.buildDocument();
       const shell = new FakeElement('FLOW-PROJECT-SHELL');
       const promptBox = new FakeElement('FLOW-PROMPT-BOX');
-      const isSettlingSwitch = !st.agentModePressed && st.remainingSwitchSettlePolls > 0;
-      if (isSettlingSwitch) {
+      const isSettlingSwitch = !st.agentModePressed && (st.neverUnmountPromptBox || st.remainingSwitchSettlePolls > 0);
+      if (!st.agentModePressed && st.remainingSwitchSettlePolls > 0) {
         st.remainingSwitchSettlePolls--;
         st.switchSettlePollsSeen++;
       }
-      if (st.inEditorAgentSwitchMountsPromptBox && (st.agentModePressed || isSettlingSwitch)) {
-        // Real Google Flow manual editor: while in-prompt-box agent switch is ON (or mid-unmount),
-        // <flow-creative-agent-prompt-box> is mounted inside <flow-prompt-box> and
-        // .settings-trigger-button is hidden with display: none (no flow-agent-centric-rail-footer).
-        const triggers = root.querySelectorAll('.settings-trigger-button');
+      const promptBoxActive = st.inEditorAgentSwitchMountsPromptBox && (st.agentModePressed || isSettlingSwitch);
+      const triggerDelayed = !promptBoxActive && !st.agentModePressed && (st.neverShowSettingsTrigger || st.remainingTriggerHiddenPolls > 0);
+      if (!promptBoxActive && !st.agentModePressed && st.remainingTriggerHiddenPolls > 0) {
+        st.remainingTriggerHiddenPolls--;
+        st.triggerHiddenPollsSeen++;
+      }
+      if (promptBoxActive || triggerDelayed) {
+        const triggers = root.querySelectorAll('.settings-trigger-button, button.prompt-settings-trigger');
         for (const trig of triggers) {
           trig.hidden = true;
           trig.attrs.set('hidden', '');
           trig.style.display = 'none';
           trig.rect = { x: 0, y: 0, width: 0, height: 0 };
         }
+      }
+      if (promptBoxActive) {
         promptBox.appendChild(new FakeElement('FLOW-CREATIVE-AGENT-PROMPT-BOX'));
       }
       const host = new FakeElement('FLOW-AGENT-MODE-SWITCH');
@@ -731,9 +748,15 @@ class FakeAgentUiCdp extends FakeNewFlowDomCdp {
         attrs: { 'aria-pressed': String(st.agentModePressed), 'aria-label': 'Tác nhân Flow' },
         onClick: () => {
           st.agentModeSwitchClicks++;
+          if (st.stuckAgentModeSwitch) return;
           st.agentModePressed = !st.agentModePressed;
-          if (!st.agentModePressed && st.postSwitchSettlePolls > 0) {
-            st.remainingSwitchSettlePolls = st.postSwitchSettlePolls;
+          if (!st.agentModePressed) {
+            if (st.postSwitchSettlePolls > 0) {
+              st.remainingSwitchSettlePolls = st.postSwitchSettlePolls;
+            }
+            if (st.postSwitchTriggerHiddenPolls > 0) {
+              st.remainingTriggerHiddenPolls = st.postSwitchTriggerHiddenPolls;
+            }
           }
         }
       }));
@@ -1035,6 +1058,110 @@ async function runAgentUiTests() {
     ),
     /\[Flow Preflight Error\].*Use new Flow Agent/
   );
+
+  // Manual editor with flow-agent-mode-switch already aria-pressed="false" while flow-creative-agent-prompt-box
+  // is still unmounting and settings trigger uses button.prompt-settings-trigger
+  const settlingPromptTrigger = new FakeAgentUiCdp({
+    agentUi: false,
+    agentModePressed: false,
+    inEditorAgentSwitchMountsPromptBox: true,
+    initialSwitchSettlePolls: 2,
+    initialTriggerHiddenPolls: 1,
+    settingsTriggerClass: 'prompt-settings-trigger'
+  });
+  assert.strictEqual(
+    await flow.ensureAgentModeOff(settlingPromptTrigger, { timeoutMs: 500, stepMs: 5 }),
+    true,
+    'ensureAgentModeOff must wait for unmounting prompt box and visible button.prompt-settings-trigger'
+  );
+  assert.strictEqual(settlingPromptTrigger.state.agentModeSwitchClicks, 0, 'Must not re-click switch already aria-pressed="false"');
+  assert.strictEqual(settlingPromptTrigger.state.switchSettlePollsSeen, 2);
+  assert.strictEqual(settlingPromptTrigger.state.triggerHiddenPollsSeen, 1);
+
+  const settlingDirectDisable = new FakeAgentUiCdp({
+    agentUi: false,
+    agentModePressed: false,
+    inEditorAgentSwitchMountsPromptBox: true,
+    initialSwitchSettlePolls: 2,
+    settingsTriggerClass: 'prompt-settings-trigger'
+  });
+  assert.strictEqual(
+    await flow.disableNewAgentExperience(settlingDirectDisable, { timeoutMs: 500, stepMs: 5 }),
+    true,
+    'disableNewAgentExperience must wait for settling in-editor switch instead of misclassifying as full-screen new_agent_ui'
+  );
+  assert.strictEqual(settlingDirectDisable.state.agentModeSwitchClicks, 0);
+  assert.strictEqual(settlingDirectDisable.state.switchSettlePollsSeen, 2);
+
+  // Settling timeout with flow-agent-mode-switch present must NOT conflate timeout with settled
+  // and must NOT fall through to the full-screen rail error
+  const neverUnmounts = new FakeAgentUiCdp({
+    agentUi: false,
+    agentModePressed: false,
+    inEditorAgentSwitchMountsPromptBox: true,
+    neverUnmountPromptBox: true
+  });
+  assert.strictEqual(
+    await flow.ensureAgentModeOff(neverUnmounts, { timeoutMs: 30, stepMs: 5 }),
+    false,
+    'ensureAgentModeOff must return false on deadline timeout when prompt box never unmounts'
+  );
+  await assert.rejects(
+    () => flow.disableNewAgentExperience(neverUnmounts, { timeoutMs: 40, stepMs: 5 }),
+    /\[Flow Preflight Error\].*flow-agent-mode-switch/,
+    'disableNewAgentExperience must report switch error rather than full-screen rail error when switch is present'
+  );
+
+  // Hidden button.prompt-settings-trigger after unmount fails closed on timeout
+  const neverVisiblePromptTrigger = new FakeAgentUiCdp({
+    agentUi: false,
+    agentModePressed: true,
+    inEditorAgentSwitchMountsPromptBox: true,
+    neverShowSettingsTrigger: true,
+    settingsTriggerClass: 'prompt-settings-trigger'
+  });
+  await assert.rejects(
+    () => flow.disableNewAgentExperience(neverVisiblePromptTrigger, { timeoutMs: 40, stepMs: 5 }),
+    /\[Flow Preflight Error\].*flow-agent-mode-switch/
+  );
+  assert.strictEqual(neverVisiblePromptTrigger.state.agentModeSwitchClicks, 1);
+
+  // Stuck in-editor switch in ensureFlowProjectEditorReady is only clicked once (no duplicate back-to-back calls)
+  const stuckEditorSwitch = new FakeAgentUiCdp({
+    agentUi: false,
+    agentModePressed: true,
+    stuckAgentModeSwitch: true,
+    inEditorAgentSwitchMountsPromptBox: true
+  });
+  await assert.rejects(
+    () => flow.ensureFlowProjectEditorReady(stuckEditorSwitch, { pollTimeoutMs: 40, pollIntervalMs: 5 }),
+    /\[Flow Preflight Error\].*flow-agent-mode-switch/
+  );
+  assert.strictEqual(stuckEditorSwitch.state.agentModeSwitchClicks, 1, 'Stuck switch must not be clicked twice back-to-back');
+
+  // Exiting full-screen agent UI into a manual editor whose flow-agent-mode-switch is ON (working vs stuck)
+  const fullScreenThenSwitchOn = new FakeAgentUiCdp({
+    agentUi: true,
+    postToggleAgentModePressed: true,
+    postSwitchSettlePolls: 1
+  });
+  assert.strictEqual(await flow.disableNewAgentExperience(fullScreenThenSwitchOn, { timeoutMs: 500, stepMs: 5 }), true);
+  assert.strictEqual(fullScreenThenSwitchOn.state.agentToggleClicks, 1);
+  assert.strictEqual(fullScreenThenSwitchOn.state.agentModeSwitchClicks, 1);
+  assert.strictEqual(fullScreenThenSwitchOn.state.agentModePressed, false);
+
+  const fullScreenThenStuckSwitch = new FakeAgentUiCdp({
+    agentUi: true,
+    postToggleAgentModePressed: true,
+    stuckAgentModeSwitch: true
+  });
+  await assert.rejects(
+    () => flow.disableNewAgentExperience(fullScreenThenStuckSwitch, { timeoutMs: 80, stepMs: 5 }),
+    /\[Flow Preflight Error\].*flow-agent-mode-switch/,
+    'Post-toggled_off branch must verify in-editor switch settled instead of returning true when stuck'
+  );
+  assert.strictEqual(fullScreenThenStuckSwitch.state.agentToggleClicks, 1);
+  assert.strictEqual(fullScreenThenStuckSwitch.state.agentModeSwitchClicks, 1);
   console.log('  [PASS] agent UI disable, mount readiness, dialog fallback, new-project recovery & agent switch verified.\n');
 
   console.log('Test 7: upload consent, original image URL & ratio tokens...');
