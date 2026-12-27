@@ -171,6 +171,11 @@ Commands:
       IP/Gitignore checks, FFmpeg, providers, and optional Chrome CDP status.
       Pass --json for machine-readable JSON output without banners.
 
+  ./videogen skills [--json]
+      List bundled playbooks, descriptions and absolute paths.
+  ./videogen skills <name>
+      Print a playbook by name, e.g. videogen skills agent-onboarding.
+
   ./videogen providers [--json]
       List all 6 capability domains (video, image, llm, tts, previz_3d, publish)
       presenting official headless APIs (gemini, gateway), $0 keyless open-media
@@ -347,6 +352,12 @@ async function main() {
         const doctor = require('./engine/doctor');
         const ok = await doctor.runDoctor({ json: parsed.flags.has('--json') });
         if (!ok) process.exit(1);
+        break;
+      }
+
+      case 'skills': {
+        const parsed = parseAndValidateFlags('skills', args.slice(1), { boolFlags: ['--json'] });
+        require('./engine/skills').printSkills(parsed.positional, parsed.flags.has('--json'));
         break;
       }
 

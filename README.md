@@ -51,6 +51,9 @@ Create an isolated private workspace and inspect your machine:
 mkdir my-video-workspace && cd my-video-workspace
 videogen doctor --json
 videogen providers --json
+videogen skills                 # List bundled playbooks
+videogen skills --json          # Names, descriptions and absolute paths
+videogen skills agent-onboarding # Print a playbook from any directory
 ```
 
 Mutable workspace files (`storyboards/`, `renders/`, `audio/`, `output/`, `assets/`, `.env`) resolve relative to your current directory (`process.cwd()`), while shipped read-only templates (`examples/`, `.env.example`) resolve automatically from the installed package.
