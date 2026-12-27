@@ -1,9 +1,14 @@
+<p align="center">
+  <img src="https://raw.githubusercontent.com/ziafu000/VideoGenEngine/main/promo/hero_banner.webp" alt="VideoGenEngine — Storyboard to Cinema · Pure Headless" width="100%" />
+</p>
+
 # 🎬 VideoGenEngine (v2.0)
 
 > **0-dependency pure-headless video backend built for AI coding agents — even a compact local 35B model can direct, voice, QC-check, and render 1080p MP4s with zero guesswork.**
 >
 > Declarative **Storyboard-as-Code** (`schema_v2.json`) + pluggable visual/LLM/TTS/3D adapters + deterministic FFmpeg compositing, `libass` ASS captions, and pre-upload QC — keeping 100% of channel identities, storyboards, voice assets, and credentials isolated in your private workspace.
 
+[![npm version](https://img.shields.io/npm/v/videogen-engine?color=cb3837&logo=npm)](https://www.npmjs.com/package/videogen-engine)
 [![Zero Dependencies](https://img.shields.io/badge/npm%20runtime%20deps-0-brightgreen)](package.json)
 [![Node.js](https://img.shields.io/badge/Node.js-%3E%3D20-339933?logo=node.js)](https://nodejs.org/)
 [![Pure Headless](https://img.shields.io/badge/Architecture-Pure%20Headless-0EA5E9)](VISION.md)
@@ -16,7 +21,7 @@
 
 ---
 
-## ⚡ 10-Second Zero-API-Key Quickstart
+## ⚡ 10-Second Quickstart (Zero API Keys)
 
 Run an end-to-end offline production with **no API keys, no Chrome, and no `npm install`** (requires only Node.js `>=20` and `ffmpeg`/`ffprobe`):
 
@@ -44,35 +49,18 @@ git clone https://github.com/ziafu000/VideoGenEngine.git && cd VideoGenEngine
 ./videogen run examples/storyboards/hello_world_offline.json --stage-only
 ```
 
-> **CLI Entrypoints & Workspace Resolution:** When invoked via `npx videogen-engine` (or `node /path/to/videogen`) from any external directory, mutable workspace paths (`storyboards/`, `renders/`, `audio/`, `output/`, `assets/`, `.env`) resolve relative to your current working directory (`process.cwd()`), while read-only shipped templates (`examples/`, `.env.example`) resolve automatically from the installed package. On Windows Native (PowerShell/CMD), use `npx videogen-engine <command>` or `node videogen <command>`.
+Optional global install: `npm install -g videogen-engine` (exposes `videogen` globally).
 
-> 🎥 **25–40s Agent-Native Meta-Demo (Coming Soon):** *[Placeholder slot for the upcoming 25–40s terminal + 1080p render showcase demonstrating a coding agent running `doctor --json` → `providers --json` → `init` → `validate` → `plan` → `run --stage-only` → `qc --json` end-to-end.]*
+> **CLI Entrypoints & Workspace Resolution:** When invoked via `npx videogen-engine` (or `node /path/to/videogen`) from any external directory, mutable workspace paths (`storyboards/`, `renders/`, `audio/`, `output/`, `assets/`, `.env`) resolve relative to your current working directory (`process.cwd()`), while read-only shipped templates (`examples/`, `.env.example`) resolve automatically from the installed package. On Windows Native (PowerShell/CMD), use `npx videogen-engine <command>` or `node videogen <command>`.
 
 ---
 
 ## 🎬 Why VideoGenEngine? — Declarative Headless Video Orchestration
 
 <div align="center">
-  <table>
-    <tr>
-      <th width="50%" align="center">🇺🇸 English Edition (Master)</th>
-      <th width="50%" align="center">🇻🇳 Vietnamese Edition (Lồng Tiếng)</th>
-    </tr>
-    <tr>
-      <td align="center">
-        <video src="https://github.com/user-attachments/assets/dd685e47-ccd7-4b6f-a211-5bbe2ad513f0" controls width="100%" style="border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,0.4);"></video>
-        <br>
-        🎬 <strong>Play 1080p English Above</strong> &bull; <a href="https://github.com/user-attachments/assets/dd685e47-ccd7-4b6f-a211-5bbe2ad513f0">Direct Stream</a><br>
-        <small>HyperFrames Source: <a href="https://github.com/ziafu000/VideoGenEngine/blob/main/promo/why_videogen/index.html"><code>index.html</code></a> &bull; <a href="https://github.com/ziafu000/VideoGenEngine/tree/main/promo/why_videogen/compositions"><code>compositions/</code></a></small>
-      </td>
-      <td align="center">
-        <video src="https://github.com/user-attachments/assets/aeab9d38-fc5f-4882-ad77-26524ad5a140" controls width="100%" style="border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,0.4);"></video>
-        <br>
-        🎬 <strong>Play 1080p Vietnamese Above</strong> &bull; <a href="https://github.com/user-attachments/assets/aeab9d38-fc5f-4882-ad77-26524ad5a140">Direct Stream</a><br>
-        <small>HyperFrames Source: <a href="https://github.com/ziafu000/VideoGenEngine/blob/main/promo/why_videogen/index_vi.html"><code>index_vi.html</code></a> &bull; <a href="https://github.com/ziafu000/VideoGenEngine/tree/main/promo/why_videogen/compositions_vi"><code>compositions_vi/</code></a></small>
-      </td>
-    </tr>
-  </table>
+  <video src="https://github.com/user-attachments/assets/5e32ded1-0eff-4d76-964b-97b15659e193" controls width="100%"></video>
+  <br>
+  🎬 <strong>40s Agent-Native Meta-Demo</strong> — 100% real CLI outputs, headless Blender 3D, keyless NASA open-media, local Kokoro-82M TTS, and FFmpeg QC gate at <strong><code>$0</code> API cost</strong> (Apache-2.0) &bull; <a href="https://github.com/user-attachments/assets/5e32ded1-0eff-4d76-964b-97b15659e193">Direct Stream</a>
 </div>
 
 ### 💡 Systems Architecture vs. Ad-Hoc Media Pipelines
@@ -183,7 +171,7 @@ VideoGenEngine is architected with a **100% hard boundary** between the open-sou
 
 ---
 
-## 🚀 Quick Start (Native Windows, macOS, Linux & WSL2)
+## 🛠️ Full Local Setup & Optional Engines (Windows, macOS, Linux & WSL2)
 
 > 💡 **100% Pure Node.js Cross-Platform Engine:** VideoGenEngine runs directly on **Windows Native (PowerShell / CMD)**, **macOS**, **Linux Native**, and **WSL2**. **WSL2 is strictly optional.**
 
@@ -202,38 +190,37 @@ VideoGenEngine is architected with a **100% hard boundary** between the open-sou
   ```
 - **Optional TypeSafe AI Key:** Set `TYPESAFE_API_KEY` in `.env` for System One semantic browser decisions (falls back to DOM heuristics if unset).
 
-### 2. Installation & Workspace Initialization
+### 2. Contributor Hooks, `.env` & Optional Local TTS Setup
 ```bash
-# Clone the open-source core backend
-git clone https://github.com/ziafu000/VideoGenEngine.git VideoGen
-cd VideoGen
+# From a cloned repository (see Option B in 10-Second Quickstart above)
 chmod +x ./videogen
 
 # Enable pre-commit Zero-Leak security hook
 npm run prepare
 
-# Optional: Link CLI globally
+# Optional: Link local checkout CLI globally
 npm link
 
-# Initialize private local environment (gitignored)
+# Initialize private local environment & workspace directories (gitignored)
 cp .env.example .env
 mkdir -p storyboards assets/voices renders audio output
+
+# Optional: install an opt-in local neural TTS engine (zero unconditional installs)
+# pip install -r requirements/kokoro.txt        # 0-VRAM CPU English/multilingual
+# pip install -r requirements/chatterbox.txt    # Expressive English GPU TTS
+# pip install -r requirements/vieneu.txt        # Vietnamese/English GPU (or vieneu-onnx.txt for CPU)
+# pip install -r requirements/omnivoice.txt     # 600+ languages & Voice Design
+# pip install -r requirements/qwen3-tts.txt     # Qwen3-TTS CustomVoice / VoiceDesign
 
 # Optional: stock VieNeu-TTS works out of the box using engine/voice_profiles.example.json.
 # Only copy the template below when you are ready to replace YOUR_VOICE_PRESET with your own preset/clone:
 # cp examples/voice_profiles.example.json assets/voice_profiles.json
 
-# Verify Node.js, FFmpeg, hardware, providers, and Zero-Leak guards (human or --json)
-./videogen doctor --json
+# Inspect all 6 live provider domains & readiness
 ./videogen providers --json
-
-# Non-interactive scaffolding (.env created ONLY if absent + canonical v2 storyboard):
-./videogen init --slug starter_ep --lang en --visual offline --tts none --aspect 16:9 --json
-./videogen validate storyboards/starter_ep.json --json
-./videogen plan storyboards/starter_ep.json --stage-only --json
 ```
 
-For the optional offline "Hello World" smoke test (`examples/storyboards/hello_world_offline.json` + FFmpeg QC), see [10-Second Zero-API-Key Quickstart](#-10-second-zero-api-key-quickstart) above.
+For the 10-second offline smoke test (`npx videogen-engine` or `git clone` + `examples/storyboards/hello_world_offline.json` + FFmpeg QC), see [10-Second Quickstart (Zero API Keys)](#-10-second-quickstart-zero-api-keys) above.
 
 ### 3. Launch Chrome Remote Debugging Bridge (Optional — Browser Adapters Only)
 ```bash
