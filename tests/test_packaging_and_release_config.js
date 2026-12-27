@@ -379,6 +379,14 @@ function run() {
       '.github/',
       '.githooks/'
     ];
+    assert.ok(
+      fs.existsSync(path.join(PROJECT_DIR, 'promo', 'hero_banner.webp')),
+      'promo/hero_banner.webp must exist on disk for GitHub/npm raw README rendering'
+    );
+    assert.ok(
+      !packedFiles.includes('promo/hero_banner.webp'),
+      'npm tarball must NOT include promo/hero_banner.webp'
+    );
     for (const filePath of packedFiles) {
       for (const prefix of forbiddenPrefixes) {
         assert.ok(!filePath.startsWith(prefix), `npm tarball must NOT include "${filePath}" (matches forbidden "${prefix}")`);
@@ -500,6 +508,7 @@ process.exit(0);`
         'storyboards/ep1.json',
         'assets/voice.wav',
         'promo/index.html',
+        'promo/hero_banner.webp',
         '.github/workflows/publish-npm.yml',
         '.githooks/pre-commit'
       ];

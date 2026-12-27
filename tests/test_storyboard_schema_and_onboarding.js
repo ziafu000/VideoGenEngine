@@ -683,8 +683,17 @@ function substituteTemplatePlaceholders(obj) {
     walkDir(promoDir);
     assert.ok(promoTotalBytes < 500 * 1024, `promo/ must be < 500 KB, got ${(promoTotalBytes / 1024).toFixed(1)} KB`);
     const forbiddenExts = ['.mp4', '.gif', '.webp', '.png', '.mp3'];
-    const leftoverBinaries = promoFiles.filter(f => forbiddenExts.includes(path.extname(f).toLowerCase()));
-    assert.deepStrictEqual(leftoverBinaries, [], `Binary media files must be removed from promo/: ${leftoverBinaries.join(', ')}`);
+    const allowedPromoBinaries = new Set(['promo/hero_banner.webp']);
+    const leftoverBinaries = promoFiles.filter(
+      f => forbiddenExts.includes(path.extname(f).toLowerCase()) && !allowedPromoBinaries.has(f)
+    );
+    assert.deepStrictEqual(leftoverBinaries, [], `Unexpected binary media files must be removed from promo/: ${leftoverBinaries.join(', ')}`);
+    assert.ok(promoFiles.includes('promo/hero_banner.webp'), 'promo/hero_banner.webp must exist');
+    const heroBannerBytes = fs.statSync(path.join(PROJECT_DIR, 'promo', 'hero_banner.webp')).size;
+    assert.ok(
+      heroBannerBytes > 0 && heroBannerBytes <= 200 * 1024,
+      `promo/hero_banner.webp must be > 0 and <= 200 KB, got ${(heroBannerBytes / 1024).toFixed(1)} KB`
+    );
     assert.ok(promoFiles.includes('promo/why_videogen/hyperframes.json'), 'promo/why_videogen/hyperframes.json must be preserved');
     assert.ok(promoFiles.includes('promo/why_videogen/index.html'), 'promo/why_videogen/index.html must be preserved');
     assert.ok(promoFiles.includes('promo/why_videogen/index_vi.html'), 'promo/why_videogen/index_vi.html must be preserved');
@@ -695,14 +704,34 @@ function substituteTemplatePlaceholders(obj) {
       'CONTRIBUTING.md must include a valid link to VISION.md'
     );
     const readmeLinks = assertDocLinkIntegrity('README.md');
+    const readmeText = fs.readFileSync(path.join(PROJECT_DIR, 'README.md'), 'utf8');
     const videoSources = readmeLinks.filter(l => l.kind === 'video' && l.attr === 'src').map(l => l.target);
     assert.ok(
-      videoSources.includes('https://github.com/user-attachments/assets/dd685e47-ccd7-4b6f-a211-5bbe2ad513f0'),
-      'README.md <video src> must preserve English GitHub CDN video URL'
+      videoSources.includes('https://github.com/user-attachments/assets/5e32ded1-0eff-4d76-964b-97b15659e193'),
+      'README.md <video src> must embed the 40s Agent-Native Meta-Demo GitHub asset URL'
+    );
+    const imgSources = readmeLinks.filter(l => l.kind === 'img' && l.attr === 'src').map(l => l.target);
+    assert.ok(
+      imgSources.includes('https://raw.githubusercontent.com/ziafu000/VideoGenEngine/main/promo/hero_banner.webp'),
+      'README.md <img> must reference promo/hero_banner.webp via full raw GitHub URL'
     );
     assert.ok(
-      videoSources.includes('https://github.com/user-attachments/assets/aeab9d38-fc5f-4882-ad77-26524ad5a140'),
-      'README.md <video src> must preserve Vietnamese GitHub CDN video URL'
+      readmeText.includes('https://www.npmjs.com/package/videogen-engine'),
+      'README.md must include the npm package badge URL'
+    );
+    assert.ok(
+      !readmeText.includes('Agent-Native Meta-Demo (Coming Soon)'),
+      'README.md must not retain the removed Coming Soon meta-demo placeholder'
+    );
+    assert.ok(
+      readmeText.includes('## ⚡ 10-Second Quickstart (Zero API Keys)') &&
+      readmeText.includes('## 🛠️ Full Local Setup & Optional Engines (Windows, macOS, Linux & WSL2)') &&
+      !readmeText.includes('## 🚀 Quick Start'),
+      'README.md must have one deduplicated Quickstart heading and Full Local Setup section'
+    );
+    assert.ok(
+      readmeText.includes('[10-Second Quickstart (Zero API Keys)](#-10-second-quickstart-zero-api-keys)'),
+      'README.md internal Quickstart anchor link must match the Quickstart heading slug'
     );
     console.log(`  [PASS] promo/ is ${(promoTotalBytes / 1024).toFixed(1)} KB (< 500 KB) and README/CONTRIBUTING links resolve cleanly.\n`);
 
