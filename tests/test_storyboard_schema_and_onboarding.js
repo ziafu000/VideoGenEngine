@@ -733,6 +733,18 @@ function substituteTemplatePlaceholders(obj) {
       readmeText.includes('[10-Second Quickstart (Zero API Keys)](#-10-second-quickstart-zero-api-keys)'),
       'README.md internal Quickstart anchor link must match the Quickstart heading slug'
     );
+    assert.ok(
+      readmeText.includes('npm install -g videogen-engine'),
+      'README.md Quickstart must document global npm install -g videogen-engine'
+    );
+    assert.ok(
+      readmeText.includes('### 🤖 Use with Any AI Coding Agent (1-Prompt Setup)'),
+      'README.md Quickstart must include the agent-agnostic 1-Prompt Setup block'
+    );
+    assert.ok(
+      !readmeText.includes('npx videogen-engine') && !/\bnpx\b/i.test(readmeText),
+      'README.md must not contain npx videogen-engine or standalone npx mentions'
+    );
     console.log(`  [PASS] promo/ is ${(promoTotalBytes / 1024).toFixed(1)} KB (< 500 KB) and README/CONTRIBUTING links resolve cleanly.\n`);
 
     // =========================================================================
