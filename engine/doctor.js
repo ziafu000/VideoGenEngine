@@ -807,6 +807,19 @@ function buildLeakPatterns(projectDir = config.PROJECT_DIR) {
   return patterns;
 }
 
+function hasAncestorDotGit(startDir) {
+  let dir = path.resolve(startDir);
+  try {
+    dir = fs.realpathSync(dir);
+  } catch {}
+  while (true) {
+    if (fs.existsSync(path.join(dir, '.git'))) return true;
+    const parent = path.dirname(dir);
+    if (parent === dir) return false;
+    dir = parent;
+  }
+}
+
 async function runSecurityChecks(projectDir = config.PROJECT_DIR, options = {}) {
   const silent = Boolean(options && options.silent);
   const returnDetails = Boolean(options && options.returnDetails);
@@ -824,7 +837,8 @@ async function runSecurityChecks(projectDir = config.PROJECT_DIR, options = {}) 
   log(`\n--- OPEN-SOURCE SECURITY & ZERO-LEAK AUDIT ---`);
   try {
     const hookFile = path.join(projectDir, '.githooks', 'pre-commit');
-    const hasDotGit = fs.existsSync(path.join(projectDir, '.git'));
+    const hasDotGit = hasAncestorDotGit(projectDir);
+    const hasGitDirEnv = Boolean(process.env.GIT_DIR && String(process.env.GIT_DIR).trim());
     const isVideoGenCheckout = (
       path.resolve(projectDir) === path.resolve(config.PACKAGE_DIR) ||
       fs.existsSync(hookFile) ||
@@ -840,12 +854,15 @@ async function runSecurityChecks(projectDir = config.PROJECT_DIR, options = {}) 
 
     if (!inGitWorkTree) {
       const stderr = String(gitProbe.stderr || '');
+      const isGitMissing = Boolean(gitProbe.error && gitProbe.error.code === 'ENOENT');
       const notAGitRepo =
         !hasDotGit &&
+        !hasGitDirEnv &&
         !isVideoGenCheckout &&
-        !(gitProbe.error && (gitProbe.error.killed || gitProbe.error.code === 'ENOENT')) &&
-        gitProbe.status === 128 &&
-        /not a git repository/i.test(stderr);
+        (
+          isGitMissing ||
+          (!(gitProbe.error && gitProbe.error.killed) && gitProbe.status === 128 && /not a git repository/i.test(stderr))
+        );
 
       if (notAGitRepo) {
         mode = 'workspace';

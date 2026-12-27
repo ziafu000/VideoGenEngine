@@ -535,8 +535,27 @@ function createSyntheticMp4(outPath, color = 'steelblue') {
         }
         return origExecFileAsync(bin, args);
       };
+      const missingGitNonGitRes = await doctor.runSecurityChecks(extWorkspace, { silent: true, returnDetails: true });
+      assert.strictEqual(missingGitNonGitRes.ok, true, 'runSecurityChecks must allow non-git workspace when git is not installed');
+      assert.strictEqual(missingGitNonGitRes.mode, 'workspace');
+
       const missingGitRes = await doctor.runSecurityChecks(extGitWs, { silent: true, returnDetails: true });
       assert.strictEqual(missingGitRes.ok, false, 'runSecurityChecks must fail closed when git is missing in a .git directory');
+
+      const extGitSubdir = path.join(extGitWs, 'nested', 'sub');
+      fs.mkdirSync(extGitSubdir, { recursive: true });
+      const missingGitSubdirRes = await doctor.runSecurityChecks(extGitSubdir, { silent: true, returnDetails: true });
+      assert.strictEqual(missingGitSubdirRes.ok, false, 'runSecurityChecks must fail closed when git is missing inside a git repo subdirectory');
+
+      const prevGitDir = process.env.GIT_DIR;
+      try {
+        process.env.GIT_DIR = path.join(extGitWs, '.git');
+        const missingGitEnvRes = await doctor.runSecurityChecks(extWorkspace, { silent: true, returnDetails: true });
+        assert.strictEqual(missingGitEnvRes.ok, false, 'runSecurityChecks must fail closed when git is missing and GIT_DIR is set');
+      } finally {
+        if (prevGitDir === undefined) delete process.env.GIT_DIR;
+        else process.env.GIT_DIR = prevGitDir;
+      }
 
       capabilities.execFileAsync = async (bin, args) => {
         if (bin === 'git' && args[0] === 'rev-parse') {
