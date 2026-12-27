@@ -43,35 +43,31 @@
 
 ## ⚡ 10-Second Quickstart (Zero API Keys)
 
-Run an end-to-end offline production with **no API keys, no Chrome, and no `npm install`** (requires only Node.js `>=20` and `ffmpeg`/`ffprobe`):
+Install globally (0 npm runtime dependencies — requires only Node.js `>=20` and `ffmpeg`/`ffprobe`) and run an offline `$0` smoke test inside your own private workspace:
 
 ```bash
-# Option A: Standalone via npx from any empty workspace directory
+npm install -g videogen-engine
 mkdir my-video-workspace && cd my-video-workspace
-npx videogen-engine doctor --json
+videogen doctor --json
+videogen providers --json
 
-# Generate 2 synthetic test frames in your workspace for the offline demo
+# $0 offline smoke test (no API keys, no Python, no Chrome required)
 mkdir -p renders/hello_world_offline
 ffmpeg -y -f lavfi -i color=c=#1E3A5F:s=1280x720:d=1 -frames:v 1 renders/hello_world_offline/shot_01.png
 ffmpeg -y -f lavfi -i color=c=#8C4A1C:s=1280x720:d=1 -frames:v 1 renders/hello_world_offline/shot_02.png
-
-# Assemble & stage locally inside your CWD workspace (0 API spend, 0 uploads)
-npx videogen-engine run examples/storyboards/hello_world_offline.json --stage-only
-
-# Run the deterministic FFmpeg QC gate (black / freeze / silence checks)
-npx videogen-engine qc output/hello_world_offline_Master.mp4 --storyboard examples/storyboards/hello_world_offline.json --json
+videogen run examples/storyboards/hello_world_offline.json --stage-only
+videogen qc output/hello_world_offline_Master.mp4 --storyboard examples/storyboards/hello_world_offline.json --json
 ```
 
-```bash
-# Option B: From a cloned repository (zero npm install)
-git clone https://github.com/ziafu000/VideoGenEngine.git && cd VideoGenEngine
-./videogen doctor --json
-./videogen run examples/storyboards/hello_world_offline.json --stage-only
+Mutable workspace files (`storyboards/`, `renders/`, `audio/`, `output/`, `assets/`, `.env`) resolve relative to your current directory (`process.cwd()`), while shipped read-only templates (`examples/`, `.env.example`) resolve automatically from the installed package.
+
+### 🤖 Use with Any AI Coding Agent (1-Prompt Setup)
+
+Works with **Claude Code, Codex, Cursor, Windsurf, OpenCode, Antigravity, or any terminal coding agent**. Open your agent inside `my-video-workspace` and paste:
+
+```text
+Run `videogen doctor --json` and `videogen providers --json` in this workspace to inspect available hardware and providers. Ask me briefly about my hardware, language, topic, and budget ($0 keyless open-media / local TTS vs. cloud API). Then scaffold a project with `videogen init`, validate it with `videogen validate <storyboard> --json`, inspect cost with `videogen plan <storyboard> --max-paid-calls <N> --json`, and produce a locally staged, QC-verified video using `videogen run <storyboard> --stage-only` and `videogen qc <video> --storyboard <storyboard> --json`.
 ```
-
-Optional global install: `npm install -g videogen-engine` (exposes `videogen` globally).
-
-> **CLI Entrypoints & Workspace Resolution:** When invoked via `npx videogen-engine` (or `node /path/to/videogen`) from any external directory, mutable workspace paths (`storyboards/`, `renders/`, `audio/`, `output/`, `assets/`, `.env`) resolve relative to `process.cwd()`, while read-only shipped templates (`examples/`, `.env.example`) resolve from the installed package. On Windows Native (PowerShell/CMD), use `npx videogen-engine <command>` or `node videogen <command>`.
 
 ---
 
@@ -116,15 +112,17 @@ VideoGenEngine orchestrates pluggable media, voice, 3D, compositing, and publish
 - **Optional 3D & Tooling:** Blender 4.2+ LTS and/or `forma-3d` (`npm install -g forma-3d`) for 3D previz/assets; `npm install -g quota-axi` and `TYPESAFE_API_KEY` for optional quota/Jev telemetry.
 - **Optional Chrome (CDP Adapters Only):** Not needed for headless APIs or local TTS/Blender. When using optional CDP render and publish adapters, configure separate ports/profiles (`CDP_RENDER_*` default `9223`/`9222`, `CDP_PUBLISH_*` default `9224`; see [WORKFLOW.md §2.2](WORKFLOW.md#22-port-architecture--starting-the-bridge)).
 
-### 2. Contributor Clone, Hooks & Workspace Init
+### 2. Contributor Clone, Hooks & Local Dev
 ```bash
+git clone https://github.com/ziafu000/VideoGenEngine.git && cd VideoGenEngine
 chmod +x ./videogen
 npm run prepare                                      # Enable Zero-Leak pre-commit hook
+npm test                                             # Run all 32 offline unit & FFmpeg suites
+npm link                                             # Optional: expose `videogen` globally from this clone
 cp .env.example .env                                 # Configure API keys & channel aliases (gitignored)
-mkdir -p storyboards assets/voices renders audio output
 ./videogen providers --json                          # Inspect all 6 live domains & readiness
 ```
-Install any optional local TTS engine on demand (e.g., `pip install -r requirements/kokoro.txt`). For the 10-second offline smoke test, see [10-Second Quickstart (Zero API Keys)](#-10-second-quickstart-zero-api-keys) above.
+On Windows Native (PowerShell/CMD), invoke the local clone via `node videogen <command>` (or `videogen <command>` after `npm link`). Install any optional local TTS engine on demand via `pip install -r requirements/<engine>.txt` (e.g., `pip install -r requirements/kokoro.txt`). For the global install and 10-second offline smoke test, see [10-Second Quickstart (Zero API Keys)](#-10-second-quickstart-zero-api-keys) above.
 
 ### 3. Optional Chrome Remote Debugging Bridge (CDP Adapters Only)
 ```bash
@@ -262,7 +260,7 @@ npm test
 ```
 
 *Coverage across 6 domains:*
-- **Core, Schema & Onboarding:** `schema_v2.json` validation, JSON-Pointer linter, `doctor`/`providers`/`init`/`plan --json`, standalone `npx` CWD workspace resolution, atomic lockfiles, and content-hash caching.
+- **Core, Schema & Onboarding:** `schema_v2.json` validation, JSON-Pointer linter, `doctor`/`providers`/`init`/`plan --json`, external CWD workspace resolution, atomic lockfiles, and content-hash caching.
 - **Visual & Media Providers:** Unified Provider Registry 5-level override chain, headless `gemini` (Interactions + Files API mock), HTTP `gateway` (image/video/LLM + SSRF guards), keyless `open-media` license/attribution verification, and `google-flow` DOM/ingredient helpers.
 - **Local & Cloud TTS:** Modular TTS registry, `provider: "auto"` language/hardware routing, `chatterbox`/`vieneu`/`omnivoice`/`qwen3-tts`/`kokoro`/`f5-tts`/`elevenlabs` adapters, structured `TTS_MISSING_DEP` errors, and MD5 anti-doubling guards.
 - **3D Previz, Compositor & QC:** Forma `.glb` + Blender previz/lookdev, `./videogen refsheet`, single-pass FFmpeg assembly, 2-pass `loudnorm`, ASS/SRT subtitles, HyperFrames overlays, FFmpeg QC gate, and `--max-paid-calls` single-submit safety.
@@ -290,7 +288,7 @@ npm test
 - `tests/test_pacing_circuit_breaker_and_staging.js` — Bounded Flow jitter, fail-closed circuit breaker, and `--stage-only` bundle export.
 - `tests/test_packaging_and_release_config.js` — `package.json` 0-dep/bin allowlist, `npm pack --dry-run` checks, and npm OIDC workflow checks.
 - `tests/test_pipeline_loop.js` — Storyboard discovery, end-to-end FFmpeg assembly, multi-platform accounting, and MD5 guards.
-- `tests/test_pr7_ux_polish_and_npx_cwd.js` — Subtitle style parity, `stage_only` defaults, paid-call caps, and standalone `npx` CWD resolution.
+- `tests/test_pr7_ux_polish_and_npx_cwd.js` — Subtitle style parity, `stage_only` defaults, paid-call caps, and external CWD workspace resolution.
 - `tests/test_previz_and_forma.js` — Forma `.glb` compilation/cache, Blender previz/lookdev config, camera tracks, and 3D `doctor` checks.
 - `tests/test_provider_registry_and_models.js` — 5-level override chain, model catalog resolution, and local HTTP mock tests for `gateway`.
 - `tests/test_qc_and_paid_safety.js` — Mode-aware FFmpeg QC gate, `--max-paid-calls` budget caps, and single-submit paid video safety.
