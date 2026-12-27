@@ -1134,11 +1134,20 @@ async function runAgentUiTests() {
     onHomePage: true,
     pathname: '/'
   });
+  homePageHiddenTrigger._verifiedFlowSettings = 'keep';
+  let homeEvaluateCalls = 0;
+  const origHomeEvaluate = homePageHiddenTrigger.evaluate.bind(homePageHiddenTrigger);
+  homePageHiddenTrigger.evaluate = async (expr) => {
+    homeEvaluateCalls++;
+    return await origHomeEvaluate(expr);
+  };
   assert.strictEqual(
     await flow.ensureAgentModeOff(homePageHiddenTrigger, { timeoutMs: 200, stepMs: 5 }),
     false,
     'ensureAgentModeOff must not treat flow-home-page hidden settings trigger as settling'
   );
+  assert.strictEqual(homeEvaluateCalls, 1, 'ensureAgentModeOff on flow-home-page must exit without settle polling');
+  assert.strictEqual(homePageHiddenTrigger._verifiedFlowSettings, 'keep', 'ensureAgentModeOff on flow-home-page must preserve cached settings');
 
   // Settling timeout with flow-agent-mode-switch present must NOT conflate timeout with settled
   // and must NOT fall through to the full-screen rail error
@@ -1148,11 +1157,20 @@ async function runAgentUiTests() {
     inEditorAgentSwitchMountsPromptBox: true,
     neverUnmountPromptBox: true
   });
+  neverUnmounts._verifiedFlowSettings = 'stale';
+  let neverUnmountsEvaluateCalls = 0;
+  const origNeverUnmountsEvaluate = neverUnmounts.evaluate.bind(neverUnmounts);
+  neverUnmounts.evaluate = async (expr) => {
+    neverUnmountsEvaluateCalls++;
+    return await origNeverUnmountsEvaluate(expr);
+  };
   assert.strictEqual(
     await flow.ensureAgentModeOff(neverUnmounts, { timeoutMs: 30, stepMs: 5 }),
     false,
     'ensureAgentModeOff must return false on deadline timeout when prompt box never unmounts'
   );
+  assert.ok(neverUnmountsEvaluateCalls >= 2, 'ensureAgentModeOff must poll through settle timeout before returning false');
+  assert.strictEqual(neverUnmounts._verifiedFlowSettings, null, 'ensureAgentModeOff must invalidate cached settings when settling');
   await assert.rejects(
     () => flow.disableNewAgentExperience(neverUnmounts, { timeoutMs: 40, stepMs: 5 }),
     /\[Flow Preflight Error\].*flow-agent-mode-switch/,
