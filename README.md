@@ -2,20 +2,16 @@
   <img src="https://raw.githubusercontent.com/ziafu000/VideoGenEngine/main/promo/hero_banner.webp" alt="VideoGenEngine — Storyboard to Cinema · Pure Headless" width="100%" />
 </p>
 
-# 🎬 VideoGenEngine (v2.0)
+# 🎬 VideoGenEngine
 
 > **0-dependency pure-headless video backend built for AI coding agents — even a compact local 35B model can direct, voice, QC-check, and render 1080p MP4s with zero guesswork.**
 >
 > Declarative **Storyboard-as-Code** (`schema_v2.json`) + pluggable visual/LLM/TTS/3D adapters + deterministic FFmpeg compositing, `libass` ASS captions, and pre-upload QC — keeping 100% of channel identities, storyboards, voice assets, and credentials isolated in your private workspace.
 
-[![npm version](https://img.shields.io/npm/v/videogen-engine?color=cb3837&logo=npm)](https://www.npmjs.com/package/videogen-engine)
-[![Zero Dependencies](https://img.shields.io/badge/npm%20runtime%20deps-0-brightgreen)](package.json)
-[![Node.js](https://img.shields.io/badge/Node.js-%3E%3D20-339933?logo=node.js)](https://nodejs.org/)
-[![Pure Headless](https://img.shields.io/badge/Architecture-Pure%20Headless-0EA5E9)](VISION.md)
-[![Multi-Engine TTS](https://img.shields.io/badge/Multi--Engine%20TTS-7%20Adapters%20(6%20Local%20OSS)-8B5CF6)](engine/tts_providers/index.js)
-[![FFmpeg QC](https://img.shields.io/badge/FFmpeg%20QC-Black%20%7C%20Freeze%20%7C%20Silence-007808?logo=ffmpeg)](engine/qc.js)
-[![Keyless Open Media](https://img.shields.io/badge/Open%20Media-%240%20Keyless%20PD%2FCC0%2FCC--BY-F59E0B)](engine/providers/open_media.js)
-[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
+[![npm](https://img.shields.io/npm/v/videogen-engine?color=cb3837&logo=npm)](https://www.npmjs.com/package/videogen-engine)
+[![Zero Deps](https://img.shields.io/badge/deps-0-brightgreen)](package.json)
+[![Node.js](https://img.shields.io/badge/node-%3E%3D20-339933?logo=node.js)](https://nodejs.org/)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 
 🧭 **[Product Vision](VISION.md)** — compass, invariants, and non-goals &bull; 🤖 **[Agent Onboarding](skills/agent-onboarding.md)** &bull; 📘 **[Workflow Reference](WORKFLOW.md)** &bull; 🤝 **[Contributing](CONTRIBUTING.md)**
 
@@ -43,20 +39,18 @@
 
 ## ⚡ 10-Second Quickstart (Zero API Keys)
 
-Install globally (0 npm runtime dependencies — requires only Node.js `>=20` and `ffmpeg`/`ffprobe`) and run an offline `$0` smoke test inside your own private workspace:
+Install globally (0 npm runtime dependencies — requires only Node.js `>=20` and `ffmpeg`/`ffprobe`):
 
 ```bash
 npm install -g videogen-engine
+```
+
+Create an isolated private workspace and inspect your machine:
+
+```bash
 mkdir my-video-workspace && cd my-video-workspace
 videogen doctor --json
 videogen providers --json
-
-# $0 offline smoke test (no API keys, no Python, no Chrome required)
-mkdir -p renders/hello_world_offline
-ffmpeg -y -f lavfi -i color=c=#1E3A5F:s=1280x720:d=1 -frames:v 1 renders/hello_world_offline/shot_01.png
-ffmpeg -y -f lavfi -i color=c=#8C4A1C:s=1280x720:d=1 -frames:v 1 renders/hello_world_offline/shot_02.png
-videogen run examples/storyboards/hello_world_offline.json --stage-only
-videogen qc output/hello_world_offline_Master.mp4 --storyboard examples/storyboards/hello_world_offline.json --json
 ```
 
 Mutable workspace files (`storyboards/`, `renders/`, `audio/`, `output/`, `assets/`, `.env`) resolve relative to your current directory (`process.cwd()`), while shipped read-only templates (`examples/`, `.env.example`) resolve automatically from the installed package.
@@ -122,7 +116,7 @@ npm link                                             # Optional: expose `videoge
 cp .env.example .env                                 # Configure API keys & channel aliases (gitignored)
 ./videogen providers --json                          # Inspect all 6 live domains & readiness
 ```
-On Windows Native (PowerShell/CMD), invoke the local clone via `node videogen <command>` (or `videogen <command>` after `npm link`). Install any optional local TTS engine on demand via `pip install -r requirements/<engine>.txt` (e.g., `pip install -r requirements/kokoro.txt`). For the global install and 10-second offline smoke test, see [10-Second Quickstart (Zero API Keys)](#-10-second-quickstart-zero-api-keys) above.
+On Windows Native (PowerShell/CMD), invoke the local clone via `node videogen <command>` (or `videogen <command>` after `npm link`). Install any optional local TTS engine on demand via `pip install -r requirements/<engine>.txt` (e.g., `pip install -r requirements/kokoro.txt`). For the global install and workspace preflight, see [10-Second Quickstart (Zero API Keys)](#-10-second-quickstart-zero-api-keys) above.
 
 ### 3. Optional Chrome Remote Debugging Bridge (CDP Adapters Only)
 ```bash
