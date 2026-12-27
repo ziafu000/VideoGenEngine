@@ -4,11 +4,12 @@
  * PR-8 Verification Suite:
  *   1. 0-Dependency FFmpeg Multi-Reference Contact Sheet Builder (`engine/refsheet.js` & `./videogen refsheet`)
  *      - 2, 3, 4, 5, and 9 synthetic FFmpeg PNGs -> 16:9 (1920x1080) & 9:16 (1080x1920)
- *      - Positional args, --images CSV, --labels, --aspect, --out, default --out, --json & human output
- *      - Verified ffprobe dimensions, grid rows/cols, slots[], position_label, prompt_binding_snippet & home path masking
+ *      - Positional args, --images CSV, --labels (including empty interior slots), --aspect, --out, default --out, --json & human output
+ *      - Transparent RGBA PNG alpha-flattening onto opaque #808080 neutral gray (verified by RGB pixel sampling)
+ *      - Workspace-relative POSIX output/source paths inside workspace + home-path masking outside workspace
  *   2. Fail-closed error handling (<2, >9, missing file, directory input, invalid --aspect, unsafe path traversal, unknown flag)
- *   3. Strict validation of examples/storyboards/template_anime_fight_16x9.json (no --allow-placeholders, 0 errors, 0 warnings)
- *   4. Clean-room English MIT director/anime/refsheet skills, omni-video-prompts cross-links, and AGENTS.md §0 <= 1,200 token budget
+ *   3. Strict validation & real runtime preflight (`planStoryboard` + `gemini.validateRequest`) of `examples/storyboards/template_anime_fight_16x9.json`
+ *   4. Structural skill frontmatter, relative markdown link resolution, `doctor.runSecurityChecks()` Zero-Leak audit, and AGENTS.md §0 <= 1,200 token budget
  *   5. 0 npm runtime deps & npm pack --dry-run --json inclusion/exclusion checks
  */
 
@@ -19,7 +20,10 @@ const path = require('path');
 const { execFileSync, spawnSync } = require('child_process');
 
 const config = require('../engine/config');
+const capabilities = require('../engine/capabilities');
 const refsheet = require('../engine/refsheet');
+const plan = require('../engine/plan');
+const geminiProvider = require('../engine/providers/gemini');
 const doctor = require('../engine/doctor');
 
 const REPO_DIR = config.PACKAGE_DIR;
@@ -46,6 +50,34 @@ function createSyntheticPng(outPath, { color = '#336699', size = '320x240' } = {
   ], { stdio: 'ignore' });
 }
 
+function createTransparentRgbaPng(outPath, { width = 200, height = 200 } = {}) {
+  fs.mkdirSync(path.dirname(outPath), { recursive: true });
+  const splitX = Math.floor(width / 2);
+  execFileSync('ffmpeg', [
+    '-nostdin', '-y',
+    '-f', 'lavfi',
+    '-i', `color=c=#FF0000:s=${width}x${height}:d=1,format=rgba,geq=r='if(lt(X,${splitX}),0,255)':g='0':b='0':a='if(lt(X,${splitX}),0,255)'`,
+    '-frames:v', '1',
+    '-c:v', 'png',
+    outPath
+  ], { stdio: 'ignore' });
+}
+
+function decodeRgb24Buffer(imagePath) {
+  return execFileSync('ffmpeg', [
+    '-nostdin', '-v', 'error',
+    '-i', imagePath,
+    '-f', 'rawvideo',
+    '-pix_fmt', 'rgb24',
+    '-'
+  ], { stdio: ['ignore', 'pipe', 'pipe'], maxBuffer: 32 * 1024 * 1024 });
+}
+
+function sampleRgb(buf, width, x, y) {
+  const offset = (y * width + x) * 3;
+  return [buf[offset], buf[offset + 1], buf[offset + 2]];
+}
+
 function ffprobeDims(imagePath) {
   const raw = execFileSync('ffprobe', [
     '-v', 'error',
@@ -60,14 +92,48 @@ function ffprobeDims(imagePath) {
   return { width: Number(stream.width), height: Number(stream.height) };
 }
 
-function run() {
+function parseYamlFrontmatter(mdText, relFile) {
+  const match = mdText.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n/);
+  assert.ok(match, `${relFile} must start with YAML frontmatter delimited by ---`);
+  const fields = {};
+  const lines = match[1].split(/\r?\n/);
+  let currentKey = null;
+  for (const line of lines) {
+    const keyMatch = line.match(/^([a-zA-Z0-9_-]+):\s*(.*)$/);
+    if (keyMatch) {
+      currentKey = keyMatch[1];
+      const val = keyMatch[2].trim();
+      fields[currentKey] = val === '|' || val === '>' ? '' : val.replace(/^['"]|['"]$/g, '');
+    } else if (currentKey && /^\s+/.test(line)) {
+      fields[currentKey] = (fields[currentKey] ? `${fields[currentKey]} ` : '') + line.trim();
+    }
+  }
+  assert.ok(fields.name, `${relFile} frontmatter must define "name"`);
+  assert.ok(fields.description, `${relFile} frontmatter must define "description"`);
+  return { name: fields.name, description: fields.description };
+}
+
+function extractRelativeMarkdownLinks(mdText) {
+  const links = [];
+  const regex = /\[[^\]]+\]\(([^)\s]+)\)/g;
+  let m;
+  while ((m = regex.exec(mdText)) !== null) {
+    const rawTarget = m[1].trim();
+    if (!rawTarget || /^(?:https?:|mailto:|#)/i.test(rawTarget)) continue;
+    const cleanTarget = rawTarget.split('#')[0];
+    if (cleanTarget) links.push(cleanTarget);
+  }
+  return links;
+}
+
+async function run() {
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'videogen-pr8-refsheet-'));
 
   try {
     // =========================================================================
-    // Test 1: Synthetic PNGs (2, 3, 4, 5, 9) across 16:9 & 9:16 via CLI & API
+    // Test 1: Synthetic PNGs (2, 3, 4, 5, 9) across 16:9 & 9:16, paths, labels & RGBA
     // =========================================================================
-    console.log('Test 1: ./videogen refsheet across 2, 3, 4, 5, 9 synthetic PNGs (16:9 & 9:16)...');
+    console.log('Test 1: ./videogen refsheet grids, path contracts, interior empty labels & RGBA flattening...');
     const imgColors = [
       { color: '#1E3A5F', size: '300x400', name: 'kurohane.png' },
       { color: '#8C4A1C', size: '400x200', name: 'tetsuro.png' },
@@ -150,26 +216,94 @@ function run() {
       );
     }
 
-    // Default --out (omitted) writes inside isolated CWD workspace renders/refsheets/refsheet_<hash>.png
-    // and human-readable CLI output works without --json
+    // In-workspace relative POSIX output_path & slots[].source_path (directly usable via path.resolve(cwd, p))
     const isoWs = path.join(tmpRoot, 'iso_refsheet_ws');
-    fs.mkdirSync(isoWs, { recursive: true });
-    const defaultOutRes = runCli(['refsheet', imgs[0], imgs[1], '--json'], { cwd: isoWs });
+    const wsImgA = path.join(isoWs, 'assets', 'refs', 'kurohane.png');
+    const wsImgB = path.join(isoWs, 'assets', 'refs', 'tetsuro.png');
+    createSyntheticPng(wsImgA, { color: '#1E3A5F', size: '300x400' });
+    createSyntheticPng(wsImgB, { color: '#8C4A1C', size: '400x200' });
+
+    const defaultOutRes = runCli(['refsheet', 'assets/refs/kurohane.png', 'assets/refs/tetsuro.png', '--json'], { cwd: isoWs });
     assert.strictEqual(defaultOutRes.status, 0, `default --out refsheet failed: ${defaultOutRes.stderr}`);
     const defaultOutJson = JSON.parse(defaultOutRes.stdout);
     assert.strictEqual(defaultOutJson.ok, true);
     assert.strictEqual(defaultOutJson.aspect, '16:9');
-    assert.match(defaultOutJson.output_path, /renders[\\/]refsheets[\\/]refsheet_[a-f0-9]{12}\.png$/);
-    const expectedDefaultAbs = path.join(isoWs, 'renders', 'refsheets', path.basename(defaultOutJson.output_path));
-    assert.ok(fs.existsSync(expectedDefaultAbs), 'default refsheet output must be created inside workspace renders/refsheets/');
-    assert.strictEqual(defaultOutJson.slots[0].label, 'kurohane', 'default label should fall back to cleaned filename stem');
+    assert.match(defaultOutJson.output_path, /^renders\/refsheets\/refsheet_[a-f0-9]{12}\.png$/);
+    assert.strictEqual(defaultOutJson.slots[0].source_path, 'assets/refs/kurohane.png');
+    assert.strictEqual(defaultOutJson.slots[1].source_path, 'assets/refs/tetsuro.png');
+    assert.strictEqual(defaultOutJson.slots[0].label, 'kurohane');
+    const resolvedDefaultOut = path.resolve(isoWs, defaultOutJson.output_path);
+    assert.ok(fs.existsSync(resolvedDefaultOut), 'workspace-relative output_path must resolve directly to created PNG');
+    assert.deepStrictEqual(ffprobeDims(resolvedDefaultOut), { width: 1920, height: 1080 });
 
-    // Verify home-path masking in JSON output when running inside a user home directory
-    const rawUser = os.userInfo().username;
-    if (rawUser && rawUser.length >= 3 && !['user', 'root', 'test'].includes(rawUser.toLowerCase())) {
-      assert.ok(!defaultOutRes.stdout.includes(`/home/${rawUser}/`), 'refsheet --json must mask /home/<user>/ paths');
-      assert.ok(!defaultOutRes.stdout.includes(`/Users/${rawUser}/`), 'refsheet --json must mask /Users/<user>/ paths');
-    }
+    // Out-of-workspace path handling & home-directory masking contract
+    const extInputRes = runCli(['refsheet', imgs[0], imgs[1], '--json'], { cwd: isoWs });
+    assert.strictEqual(extInputRes.status, 0, `out-of-workspace input refsheet failed: ${extInputRes.stderr}`);
+    const extInputJson = JSON.parse(extInputRes.stdout);
+    assert.match(extInputJson.output_path, /^renders\/refsheets\/refsheet_[a-f0-9]{12}\.png$/);
+    assert.strictEqual(extInputJson.slots[0].source_path, capabilities.maskPathValue(imgs[0]));
+    assert.ok(!extInputJson.slots[0].source_path.startsWith('..'), 'out-of-workspace source_path must not emit relative .. traversal');
+
+    const homeMaskErrRes = runCli(['refsheet', '/home/alice/refs/a.png', imgs[1], '--json'], { cwd: isoWs });
+    assert.notStrictEqual(homeMaskErrRes.status, 0);
+    assert.ok(!homeMaskErrRes.stdout.includes('/home/alice/'), 'error output must mask /home/<user>/ username');
+    assert.ok(homeMaskErrRes.stdout.includes('/home/<user>/refs/a.png'), 'error output must preserve masked /home/<user>/ path');
+
+    assert.strictEqual(
+      refsheet.formatDisplayPath('/home/alice/project/renders/refsheets/sheet.png', '/home/alice/project'),
+      'renders/refsheets/sheet.png',
+      'in-workspace home path must emit workspace-relative POSIX path without username'
+    );
+    assert.strictEqual(
+      refsheet.formatDisplayPath('/home/alice/external/plate.png', '/tmp/other_workspace'),
+      '/home/<user>/external/plate.png',
+      'out-of-workspace /home/<user> path must be masked'
+    );
+    assert.strictEqual(
+      refsheet.formatDisplayPath('/Users/bob/external/plate.png', '/tmp/other_workspace'),
+      '/Users/<user>/external/plate.png',
+      'out-of-workspace /Users/<user> path must be masked'
+    );
+
+    // Interior empty --labels CSV & array slots preserve positional alignment without shifting
+    const sparseOut = path.join(tmpRoot, 'out', 'sparse_labels.png');
+    const sparseCliRes = runCli(['refsheet', imgs[0], imgs[1], imgs[2], '--labels', 'Hero,,Hall', '--out', sparseOut, '--json']);
+    assert.strictEqual(sparseCliRes.status, 0, `sparse --labels refsheet failed: ${sparseCliRes.stderr}`);
+    const sparseJson = JSON.parse(sparseCliRes.stdout);
+    assert.strictEqual(sparseJson.slots[0].label, 'Hero');
+    assert.strictEqual(sparseJson.slots[1].label, 'tetsuro', 'blank interior CSV label must fall back to slot 2 filename stem');
+    assert.strictEqual(sparseJson.slots[2].label, 'Hall', 'label after blank interior slot must stay on slot 3');
+    assert.ok(
+      sparseJson.prompt_binding_snippet.includes('left = Hero; center = tetsuro; right = Hall'),
+      `unexpected snippet for sparse CSV labels: ${sparseJson.prompt_binding_snippet}`
+    );
+
+    const sparseArrRes = refsheet.buildRefsheet({
+      images: [imgs[0], imgs[1], imgs[2]],
+      labels: ['', 'Rival', ''],
+      out: path.join(tmpRoot, 'out', 'sparse_array.png'),
+      workspaceDir: tmpRoot
+    });
+    assert.strictEqual(sparseArrRes.slots[0].label, 'kurohane');
+    assert.strictEqual(sparseArrRes.slots[1].label, 'Rival');
+    assert.strictEqual(sparseArrRes.slots[2].label, 'rain bridge');
+
+    // Transparent RGBA PNG cutout composites onto opaque #808080 neutral gray (never black)
+    const rgbaInput = path.join(tmpRoot, 'inputs', 'transparent_cutout.png');
+    createTransparentRgbaPng(rgbaInput, { width: 200, height: 200 });
+    const rgbaSheetOut = path.join(tmpRoot, 'out', 'rgba_sheet.png');
+    const rgbaRes = runCli(['refsheet', rgbaInput, imgs[1], '--aspect', '16:9', '--out', rgbaSheetOut, '--json']);
+    assert.strictEqual(rgbaRes.status, 0, `RGBA refsheet failed: ${rgbaRes.stderr}`);
+    assert.deepStrictEqual(ffprobeDims(rgbaSheetOut), { width: 1920, height: 1080 });
+    const rgbBuf = decodeRgb24Buffer(rgbaSheetOut);
+    assert.strictEqual(rgbBuf.length, 1920 * 1080 * 3);
+    // Slot 0 is 960x1080; 200x200 scales to 960x960 centered at y=60..1019.
+    // Left half (x=0..479, y=60..1019) was transparent rgba(0,0,0,0) -> must flatten to #808080 (128,128,128).
+    assert.deepStrictEqual(sampleRgb(rgbBuf, 1920, 200, 540), [128, 128, 128], 'transparent RGBA region must composite to #808080 gray, not black');
+    // Right half (x=480..959, y=60..1019) was opaque #FF0000 -> must remain red (255,0,0).
+    assert.deepStrictEqual(sampleRgb(rgbBuf, 1920, 700, 540), [255, 0, 0], 'opaque foreground region must preserve RGB color');
+    // Top letterbox margin (x=200, y=10) -> must be #808080 (128,128,128).
+    assert.deepStrictEqual(sampleRgb(rgbBuf, 1920, 200, 10), [128, 128, 128], 'letterbox margin must be #808080 gray');
 
     const humanRes = runCli(['refsheet', imgs[0], imgs[1], '--labels', 'Hero,Rival', '--out', path.join(tmpRoot, 'out', 'human.png')]);
     assert.strictEqual(humanRes.status, 0, `human refsheet failed: ${humanRes.stderr}`);
@@ -178,7 +312,7 @@ function run() {
     const helpRes = runCli(['--help']);
     assert.strictEqual(helpRes.status, 0);
     assert.ok(helpRes.stdout.includes('./videogen refsheet'), '--help must document ./videogen refsheet');
-    console.log('  [PASS] All 10 grid/aspect combinations, ffprobe dims, default --out, human output & --help verified.\n');
+    console.log('  [PASS] All 10 grids, workspace-relative/masked paths, sparse labels, RGBA #808080 flattening & CLI verified.\n');
 
     // =========================================================================
     // Test 2: Fail-closed error handling & path safety
@@ -222,9 +356,9 @@ function run() {
     console.log('  [PASS] All fail-closed error codes and path safety guards verified.\n');
 
     // =========================================================================
-    // Test 3: Strict validation of template_anime_fight_16x9.json
+    // Test 3: Strict validation & runtime preflight of template_anime_fight_16x9.json
     // =========================================================================
-    console.log('Test 3: Strict validation of examples/storyboards/template_anime_fight_16x9.json...');
+    console.log('Test 3: Strict validate, planStoryboard & gemini.validateRequest on template_anime_fight_16x9.json...');
     const animeSbRel = 'examples/storyboards/template_anime_fight_16x9.json';
     const animeSbAbs = path.join(REPO_DIR, animeSbRel);
     assert.ok(fs.existsSync(animeSbAbs), `${animeSbRel} must exist`);
@@ -239,65 +373,79 @@ function run() {
 
     const animeSb = JSON.parse(fs.readFileSync(animeSbAbs, 'utf8'));
     assert.strictEqual(animeSb.version, '2.0');
+    assert.strictEqual(animeSb.visuals.provider, 'gemini');
     assert.strictEqual(animeSb.geometry.aspect_ratio, '16:9');
     assert.strictEqual(animeSb.geometry.resolution, '1080p');
     assert.strictEqual(animeSb.mode, 'cinema_silent');
     assert.strictEqual(animeSb.tts, false);
     assert.strictEqual(animeSb.audio_mix.bgm_volume, 0);
     assert.strictEqual(animeSb.distribution.mode, 'stage_only');
+    assert.ok(!animeSb.characters || animeSb.characters.length === 0, 'headless gemini template must not require unsupported character_sheet creation');
     assert.ok(Array.isArray(animeSb.shots) && animeSb.shots.length >= 4, 'template_anime_fight_16x9.json must contain >= 4 chained shots');
+
+    // Exercise real runtime preflight consumer: planStoryboard
+    const planRes = await plan.planStoryboard(animeSbAbs, {
+      projectDir: REPO_DIR,
+      stageOnly: true,
+      env: { ...process.env, GEMINI_API_KEY: 'example-preflight-key' }
+    });
+    assert.strictEqual(planRes.ok, true, `planStoryboard must succeed: ${JSON.stringify(planRes)}`);
+    assert.strictEqual(planRes.readiness, 'ready', `planStoryboard must report ready: ${JSON.stringify(planRes.requirements)}`);
+    assert.strictEqual(planRes.validation.ok, true);
+    assert.strictEqual(planRes.validation.error_count, 0);
+    assert.strictEqual(planRes.validation.warning_count, 0);
+    assert.deepStrictEqual(planRes.summary.visual_providers, ['gemini']);
+    assert.strictEqual(planRes.summary.requires_cdp_render, false);
+    assert.strictEqual(planRes.summary.requires_cdp_publish, false);
+
+    // Exercise real Gemini provider contract validator on every shot
     for (const shot of animeSb.shots) {
-      assert.ok(shot.prompt.includes('Reference sheet layout'), `${shot.id} must demonstrate refsheet binding`);
-      assert.ok(shot.prompt.includes('AUDIO: SFX ONLY') && shot.prompt.includes('CLEAN FOOTAGE ONLY'), `${shot.id} must keep audio/visual guardrails`);
+      assert.strictEqual(
+        geminiProvider.validateRequest({
+          apiKey: 'example-preflight-key',
+          modality: 'video',
+          shot,
+          ratio: animeSb.geometry.aspect_ratio,
+          resolution: animeSb.geometry.resolution,
+          ingredients: shot.ingredients
+        }),
+        true,
+        `geminiProvider.validateRequest must pass for ${shot.id}`
+      );
     }
-
-    const leakPatterns = doctor.buildLeakPatterns(REPO_DIR);
-    const animeRaw = fs.readFileSync(animeSbAbs, 'utf8');
-    for (const lp of leakPatterns) {
-      assert.strictEqual(lp.regex.test(animeRaw), false, `${animeSbRel} must not trigger Zero-Leak pattern "${lp.name}"`);
-    }
-    console.log('  [PASS] template_anime_fight_16x9.json passes strict validate (0 errors, 0 warnings) & Zero-Leak.\n');
+    console.log('  [PASS] template_anime_fight_16x9.json passes strict validate, planStoryboard & gemini.validateRequest.\n');
 
     // =========================================================================
-    // Test 4: Clean-room skills & AGENTS.md §0 token budget (<= 1,200 tokens)
+    // Test 4: Skill frontmatter, relative link resolution, Zero-Leak & AGENTS.md §0 budget
     // =========================================================================
-    console.log('Test 4: Director/Anime/Refsheet skills & AGENTS.md Section 0 token budget...');
-    const requiredSkills = [
-      {
-        file: 'skills/film-director.md',
-        mustContain: ['Beat Breakdown', 'Multi-Location', 'Continuity', '--720p']
-      },
-      {
-        file: 'skills/action-anime-director.md',
-        mustContain: ['Simultaneous Action', '3-Beat Flurry', '4-Beat Impact Weight', 'Rule of Three', 'Arm-Pullback', 'Fall-First', 'Bullet-Time Orbit', 'Impact Frames', 'SFX Taxonomy']
-      },
-      {
-        file: 'skills/visual-assets-refsheet.md',
-        mustContain: ['#808080', './videogen refsheet', 'prompt_binding_snippet', 'Empty Location Plate', 'Carryover']
-      },
-      {
-        file: 'skills/omni-video-prompts.md',
-        mustContain: ['./videogen refsheet', 'Single-First-Frame', 'Manga / Comic Reading-Order', 'film-director.md', 'action-anime-director.md', 'visual-assets-refsheet.md']
-      },
-      {
-        file: 'skills/agent-onboarding.md',
-        mustContain: ['Creative & Anime Director Skill Index', 'film-director.md', 'action-anime-director.md', 'visual-assets-refsheet.md', 'template_anime_fight_16x9.json']
-      }
+    console.log('Test 4: Skill frontmatter, relative link integrity, doctor Zero-Leak & AGENTS.md §0 token budget...');
+    const skillSpecs = [
+      { file: 'skills/film-director.md', expectedName: 'film-director' },
+      { file: 'skills/action-anime-director.md', expectedName: 'action-anime-director' },
+      { file: 'skills/visual-assets-refsheet.md', expectedName: 'visual-assets-refsheet' },
+      { file: 'skills/omni-video-prompts.md', expectedName: 'omni-video-prompts' },
+      { file: 'skills/agent-onboarding.md', expectedName: 'agent-onboarding' }
     ];
 
-    for (const spec of requiredSkills) {
+    for (const spec of skillSpecs) {
       const abs = path.join(REPO_DIR, spec.file);
       assert.ok(fs.existsSync(abs), `${spec.file} must exist`);
       const text = fs.readFileSync(abs, 'utf8');
-      for (const token of spec.mustContain) {
-        assert.ok(text.includes(token), `${spec.file} must mention "${token}"`);
-      }
-      for (const lp of leakPatterns) {
-        assert.strictEqual(lp.regex.test(text), false, `${spec.file} must not trigger Zero-Leak pattern "${lp.name}"`);
+      const fm = parseYamlFrontmatter(text, spec.file);
+      assert.strictEqual(fm.name, spec.expectedName, `${spec.file} frontmatter name mismatch`);
+      assert.ok(fm.description.length >= 20, `${spec.file} frontmatter description must be non-empty`);
+
+      const relLinks = extractRelativeMarkdownLinks(text);
+      for (const linkTarget of relLinks) {
+        const resolvedLink = path.resolve(path.dirname(abs), linkTarget);
+        assert.ok(
+          fs.existsSync(resolvedLink) && fs.statSync(resolvedLink).isFile(),
+          `Broken relative markdown link "${linkTarget}" in ${spec.file} (resolved: ${resolvedLink})`
+        );
       }
     }
 
-    // Check AGENTS.md Section 0 stays strictly <= 1,200 tokens
+    // AGENTS.md Section 0 explicit <= 1,200 token budget contract + relative link target verification
     const agentsMd = fs.readFileSync(path.join(REPO_DIR, 'AGENTS.md'), 'utf8');
     const sec0Match = agentsMd.match(/## 0\.[\s\S]*?(?=\n---\n\n## 1\.)/);
     assert.ok(sec0Match, 'AGENTS.md must contain Section 0 bounded before Section 1');
@@ -308,9 +456,30 @@ function run() {
       estTokensByChars <= 1200 && estTokensByWords <= 1200,
       `AGENTS.md Section 0 must stay <= 1,200 tokens (char/4=${estTokensByChars}, words*1.35=${estTokensByWords})`
     );
-    assert.ok(sec0.includes('Creative & Anime Director Skill Index'), 'AGENTS.md Section 0 must include the Director Skill Index');
-    assert.ok(sec0.includes('skills/film-director.md') && sec0.includes('skills/action-anime-director.md') && sec0.includes('skills/visual-assets-refsheet.md'));
-    console.log(`  [PASS] All skills verified; AGENTS.md §0 token estimate = ${Math.max(estTokensByChars, estTokensByWords)} <= 1,200.\n`);
+    const sec0Links = extractRelativeMarkdownLinks(sec0);
+    for (const linkTarget of sec0Links) {
+      const resolvedLink = path.resolve(REPO_DIR, linkTarget);
+      assert.ok(
+        fs.existsSync(resolvedLink) && fs.statSync(resolvedLink).isFile(),
+        `Broken relative markdown link "${linkTarget}" in AGENTS.md Section 0`
+      );
+    }
+    const requiredIndexedTargets = [
+      'skills/film-director.md',
+      'skills/action-anime-director.md',
+      'skills/visual-assets-refsheet.md',
+      'skills/omni-video-prompts.md',
+      'examples/storyboards/template_anime_fight_16x9.json'
+    ];
+    for (const target of requiredIndexedTargets) {
+      assert.ok(sec0Links.includes(target), `AGENTS.md Section 0 must link to "${target}"`);
+    }
+
+    // Real Zero-Leak security audit via engine/doctor.js
+    const secReport = await doctor.runSecurityChecks(REPO_DIR, { silent: true, returnDetails: true });
+    assert.strictEqual(secReport.ok, true, `doctor.runSecurityChecks failed: ${JSON.stringify(secReport.issues)}`);
+    assert.strictEqual(secReport.leaks_count, 0, `doctor.runSecurityChecks reported leaks: ${JSON.stringify(secReport.issues)}`);
+    console.log(`  [PASS] Frontmatter, relative links, doctor Zero-Leak & AGENTS.md §0 budget (${Math.max(estTokensByChars, estTokensByWords)} <= 1,200) verified.\n`);
 
     // =========================================================================
     // Test 5: 0 npm runtime deps & npm pack --dry-run allowlist
@@ -352,4 +521,7 @@ function run() {
   }
 }
 
-run();
+run().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});

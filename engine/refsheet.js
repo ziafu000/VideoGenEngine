@@ -69,14 +69,38 @@ function hasUnsafePathTraversal(rawPath) {
 /**
  * Parse a comma-separated list of image paths or labels cleanly.
  * @param {string|string[]|null|undefined} raw
+ * @param {{ preserveEmpty?: boolean }} [options]
  * @returns {string[]}
  */
-function parseCsvList(raw) {
+function parseCsvList(raw, { preserveEmpty = false } = {}) {
+  let items;
   if (Array.isArray(raw)) {
-    return raw.map(item => String(item || '').trim()).filter(Boolean);
+    items = raw.map(item => String(item === null || item === undefined ? '' : item).trim());
+  } else if (typeof raw === 'string') {
+    if (!raw.trim()) return [];
+    items = raw.split(',').map(item => item.trim());
+  } else {
+    return [];
   }
-  if (typeof raw !== 'string') return [];
-  return raw.split(',').map(item => item.trim()).filter(Boolean);
+  return preserveEmpty ? items : items.filter(Boolean);
+}
+
+/**
+ * Format a path for structured output: return a workspace-relative POSIX path when inside
+ * workspaceDir (usable directly by callers and Zero-Leak safe), falling back to home-path
+ * masking only for paths outside workspaceDir.
+ * @param {string} targetPath
+ * @param {string} [workspaceDir]
+ * @returns {string}
+ */
+function formatDisplayPath(targetPath, workspaceDir = config.WORKSPACE_DIR) {
+  const resolvedTarget = path.resolve(String(targetPath || ''));
+  const resolvedWs = path.resolve(String(workspaceDir || config.WORKSPACE_DIR));
+  const rel = path.relative(resolvedWs, resolvedTarget).replace(/\\/g, '/');
+  if (rel && rel !== '..' && !rel.startsWith('../') && !path.isAbsolute(rel)) {
+    return rel;
+  }
+  return capabilities.maskPathValue(resolvedTarget);
 }
 
 /**
@@ -249,7 +273,7 @@ function buildRefsheet(options = {}) {
   const workspaceDir = path.resolve(options.workspaceDir || config.WORKSPACE_DIR);
   const execFn = typeof options.execFn === 'function' ? options.execFn : lifecycle.runExecFileSync;
   const rawImages = Array.isArray(options.images) ? options.images : parseCsvList(options.images);
-  const labels = parseCsvList(options.labels);
+  const labels = parseCsvList(options.labels, { preserveEmpty: true });
   const aspect = options.aspect ? String(options.aspect).trim() : '16:9';
 
   // Validate aspect & image count up front
@@ -368,14 +392,13 @@ function buildRefsheet(options = {}) {
       height: layout.cellHeight,
       position_label: posLabel,
       label,
-      source_path: capabilities.maskPathValue(resolvedInputs[i])
+      source_path: formatDisplayPath(resolvedInputs[i], workspaceDir)
     });
 
-    // Scale to fit cell preserving aspect ratio, pad onto neutral #808080 gray, unify pixel format
     filterChains.push(
-      `[${i}:v]scale=${layout.cellWidth}:${layout.cellHeight}:force_original_aspect_ratio=decrease:flags=lanczos,` +
-      `pad=${layout.cellWidth}:${layout.cellHeight}:(ow-iw)/2:(oh-ih)/2:color=${NEUTRAL_BG_HEX},` +
-      `setsar=1,format=rgb24[s${i}]`
+      `color=c=${NEUTRAL_BG_HEX}:s=${layout.cellWidth}x${layout.cellHeight}:d=1,trim=end_frame=1,setsar=1,format=rgb24[bg${i}]`,
+      `[${i}:v]format=rgba,scale=${layout.cellWidth}:${layout.cellHeight}:force_original_aspect_ratio=decrease:flags=lanczos,setsar=1[fg${i}]`,
+      `[bg${i}][fg${i}]overlay=(W-w)/2:(H-h)/2:shortest=1:format=rgb,setsar=1,format=rgb24[s${i}]`
     );
     xstackInputs.push(`[s${i}]`);
     xstackCoords.push(`${x}_${y}`);
@@ -451,7 +474,7 @@ function buildRefsheet(options = {}) {
   return {
     ok: true,
     code: 'REFSHEET_OK',
-    output_path: capabilities.maskPathValue(resolvedOut),
+    output_path: formatDisplayPath(resolvedOut, workspaceDir),
     aspect: layout.aspect,
     width: layout.width,
     height: layout.height,
@@ -467,6 +490,7 @@ module.exports = {
   getPositionLabel,
   buildPromptBindingSnippet,
   parseCsvList,
+  formatDisplayPath,
   hasUnsafePathTraversal,
   MIN_IMAGES,
   MAX_IMAGES,
