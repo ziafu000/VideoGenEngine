@@ -377,6 +377,11 @@ function runCli(args, envOverrides = {}) {
     const f5Entry = provJson.domains.tts.find(t => t.id === 'f5-tts');
     assert.ok(String(f5Entry.fallback_suggestion || '').includes('--tts kokoro'), 'f5-tts fallback should suggest --tts kokoro CPU option');
 
+    // Built-in engine capabilities advertise Apache-2.0 (Built-in)
+    assert.strictEqual(provJson.domains.video.find(p => p.id === 'offline').license, 'Apache-2.0 (Built-in)');
+    assert.strictEqual(provJson.domains.publish.find(p => p.id === 'stage_only').license, 'Apache-2.0 (Built-in)');
+    assert.strictEqual(provJson.domains.tts.find(p => p.id === 'none').license, 'Apache-2.0 (Built-in)');
+
     // Invalid gateway config preserves invalid_config; gateway-only ready emits --visual gateway in next_step
     const provInvalidGw = await capabilities.buildProvidersReport({
       env: { VIDEOGEN_GATEWAY_URL: 'http://evil.example.com' },

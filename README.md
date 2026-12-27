@@ -10,7 +10,7 @@
 [![Multi-Engine TTS](https://img.shields.io/badge/Multi--Engine%20TTS-7%20Adapters%20(6%20Local%20OSS)-8B5CF6)](engine/tts_providers/index.js)
 [![FFmpeg QC](https://img.shields.io/badge/FFmpeg%20QC-Black%20%7C%20Freeze%20%7C%20Silence-007808?logo=ffmpeg)](engine/qc.js)
 [![Keyless Open Media](https://img.shields.io/badge/Open%20Media-%240%20Keyless%20PD%2FCC0%2FCC--BY-F59E0B)](engine/providers/open_media.js)
-[![License](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
 🧭 **[Product Vision](VISION.md)** — compass, invariants, and non-goals &bull; 🤖 **[Agent Onboarding](skills/agent-onboarding.md)** &bull; 📘 **[Workflow Reference](WORKFLOW.md)** &bull; 🤝 **[Contributing](CONTRIBUTING.md)**
 
@@ -506,4 +506,4 @@ VideoGenEngine is designed around a **provider-agnostic architecture** that prio
 See [`CONTRIBUTING.md`](CONTRIBUTING.md) for development setup, Zero-Leak preflight rules, and pull request guidelines.
 See [`WORKFLOW.md`](WORKFLOW.md) for the complete technical pipeline reference.
 
-Distributed under the **MIT License**. See [`LICENSE`](LICENSE) for details.
+Distributed under the **Apache License 2.0**. See [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE) for details.

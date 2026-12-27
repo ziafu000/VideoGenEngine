@@ -17,7 +17,7 @@ const NONE_TTS_PROVIDER = Object.freeze({
   mode: 'offline',
   hardware: 'CPU only',
   languages: ['multi'],
-  license: 'MIT (Built-in)',
+  license: 'Apache-2.0 (Built-in)',
   recommended: 'smoke_test',
   implemented: true,
   requiresBridge: false,

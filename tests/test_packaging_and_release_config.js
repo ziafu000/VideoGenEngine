@@ -259,13 +259,32 @@ function run() {
     const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
 
     assert.strictEqual(pkg.name, 'videogen-engine', 'package.json name must be videogen-engine');
-    assert.strictEqual(pkg.license, 'MIT', 'package.json license must be MIT');
+    assert.strictEqual(pkg.license, 'Apache-2.0', 'package.json license must be Apache-2.0');
     assert.strictEqual(pkg.dependencies, undefined, 'package.json must have 0 runtime dependencies');
     assert.strictEqual(pkg.engines && pkg.engines.node, '>=20.0.0', 'package.json engines.node must be >=20.0.0');
     assert.ok(pkg.bin && typeof pkg.bin === 'object', 'package.json must declare bin object');
     assert.strictEqual(pkg.bin['videogen-engine'], './videogen', 'bin["videogen-engine"] must point to ./videogen');
     assert.strictEqual(pkg.bin.videogen, './videogen', 'bin.videogen must point to ./videogen');
     assert.ok(Array.isArray(pkg.files) && pkg.files.length >= 10, 'package.json must define a strict files allowlist');
+    assert.ok(pkg.files.includes('LICENSE'), 'package.json files allowlist must include LICENSE');
+    assert.ok(pkg.files.includes('NOTICE'), 'package.json files allowlist must include NOTICE');
+
+    const licensePath = path.join(PROJECT_DIR, 'LICENSE');
+    assert.ok(fs.existsSync(licensePath), 'Root LICENSE file must exist');
+    const licenseText = fs.readFileSync(licensePath, 'utf8');
+    const licenseLines = licenseText.replace(/\r\n/g, '\n').split('\n').map(l => l.trim()).filter(Boolean);
+    assert.strictEqual(licenseLines[0], 'Apache License', 'LICENSE must start with "Apache License"');
+    assert.strictEqual(licenseLines[1], 'Version 2.0, January 2004', 'LICENSE second line must be "Version 2.0, January 2004"');
+    assert.ok(licenseText.includes('http://www.apache.org/licenses/LICENSE-2.0'), 'LICENSE must include Apache 2.0 URL');
+    assert.ok(licenseText.includes('END OF TERMS AND CONDITIONS'), 'LICENSE must contain full terms through END OF TERMS AND CONDITIONS');
+    assert.ok(licenseText.includes('Copyright 2026 ZIAFU'), 'LICENSE appendix must carry Copyright 2026 ZIAFU');
+
+    const noticePath = path.join(PROJECT_DIR, 'NOTICE');
+    assert.ok(fs.existsSync(noticePath), 'Root NOTICE file must exist');
+    const noticeText = fs.readFileSync(noticePath, 'utf8');
+    assert.ok(noticeText.includes('VideoGenEngine'), 'NOTICE must name VideoGenEngine');
+    assert.ok(noticeText.includes('Copyright 2026 ZIAFU (https://github.com/ziafu000/VideoGenEngine)'), 'NOTICE must include ZIAFU copyright and repo URL');
+    assert.ok(noticeText.includes('This product includes software developed by ZIAFU.'), 'NOTICE must include attribution line');
     assert.ok(pkg.scripts && typeof pkg.scripts.prepublishOnly === 'string', 'package.json must define prepublishOnly');
     assert.ok(pkg.repository && pkg.repository.url === 'git+https://github.com/ziafu000/VideoGenEngine.git', 'repository.url must be set');
     assert.strictEqual(pkg.homepage, 'https://github.com/ziafu000/VideoGenEngine#readme', 'homepage must be set');
@@ -341,6 +360,7 @@ function run() {
       'README.md',
       'VISION.md',
       'LICENSE',
+      'NOTICE',
       'CONTRIBUTING.md',
       'package.json'
     ];
