@@ -180,3 +180,9 @@ Please open an issue on GitHub with:
 - Node.js version (`node -v`) and FFmpeg version (`ffmpeg -version`).
 - The command executed and relevant error logs.
 - Redact any sensitive prompts, channel IDs, or API keys before submitting!
+
+---
+
+## 📄 License
+
+VideoGenEngine is distributed under the **Apache License 2.0** (see [`LICENSE`](LICENSE) and [`NOTICE`](NOTICE)). By contributing, you agree that your contributions will be licensed under the Apache License 2.0; new third-party provider adapters should use Apache-2.0/MIT-compatible licensing.

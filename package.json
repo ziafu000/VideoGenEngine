@@ -27,7 +27,8 @@
     "AGENTS.md",
     "WORKFLOW.md",
     "CONTRIBUTING.md",
-    "LICENSE"
+    "LICENSE",
+    "NOTICE"
   ],
   "scripts": {
     "start": "node videogen",
@@ -67,7 +68,7 @@
     "ai-video-generation"
   ],
   "author": "ZIAFU",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "bugs": {
     "url": "https://github.com/ziafu000/VideoGenEngine/issues"
   },
