@@ -60,8 +60,29 @@ function parseEnvLine(rawLine) {
   return { key, value: val };
 }
 
-// Load .env from project root (gitignored — contains user-specific paths)
-const envPath = path.resolve(__dirname, '..', '.env');
+const PACKAGE_DIR = path.resolve(__dirname, '..');
+
+function resolveWorkspaceDir(options = {}) {
+  const env = (options && options.env) || process.env;
+  const cwd = path.resolve((options && options.cwd) || process.cwd());
+  const pkgDir = path.resolve((options && options.packageDir) || PACKAGE_DIR);
+  if (env && typeof env.VIDEOGEN_WORKSPACE_DIR === 'string' && env.VIDEOGEN_WORKSPACE_DIR.trim()) {
+    return path.resolve(env.VIDEOGEN_WORKSPACE_DIR.trim());
+  }
+  // When invoked from inside the package/repo tree, keep WORKSPACE_DIR === PACKAGE_DIR
+  // for 100% backward compatibility with repo-clone and test invocations.
+  const rel = path.relative(pkgDir, cwd);
+  if (rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))) {
+    return pkgDir;
+  }
+  return cwd;
+}
+
+const WORKSPACE_DIR = resolveWorkspaceDir();
+
+// Load .env from workspace root (gitignored — contains user-specific paths).
+// When invoked outside PACKAGE_DIR (e.g. standalone `npx videogen-engine`), only reads WORKSPACE_DIR/.env.
+const envPath = path.join(WORKSPACE_DIR, '.env');
 if (fs.existsSync(envPath)) {
   fs.readFileSync(envPath, 'utf8').split(/\r?\n/).forEach(line => {
     const parsed = parseEnvLine(line);
@@ -424,19 +445,23 @@ function getInitialPublishCdp() {
   return _initialPublishCdp;
 }
 
-const PROJECT_DIR = path.resolve(__dirname, '..');
+const PROJECT_DIR = WORKSPACE_DIR;
 const RENDERS_DIR = path.join(PROJECT_DIR, 'renders');
 const AUDIO_DIR = path.join(PROJECT_DIR, 'audio');
 const OUTPUT_DIR = path.join(PROJECT_DIR, 'output');
 const STORYBOARDS_DIR = path.join(PROJECT_DIR, 'storyboards');
 const ASSETS_DIR = path.join(PROJECT_DIR, 'assets');
 
-// Automatically ensure runtime directories exist on startup
-[RENDERS_DIR, AUDIO_DIR, OUTPUT_DIR, STORYBOARDS_DIR, ASSETS_DIR].forEach(dir => {
-  if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true });
-  }
-});
+// Inside a repo checkout (WORKSPACE_DIR === PACKAGE_DIR), ensure default workspace dirs exist on startup.
+// Outside PACKAGE_DIR (standalone `npx videogen-engine`), avoid polluting CWD on read-only commands;
+// write commands create their target subdirectories on demand.
+if (path.resolve(WORKSPACE_DIR) === path.resolve(PACKAGE_DIR)) {
+  [RENDERS_DIR, AUDIO_DIR, OUTPUT_DIR, STORYBOARDS_DIR, ASSETS_DIR].forEach(dir => {
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+  });
+}
 
 // Resolve candidate download directories (env override, D:\Downloads on WSL, C:\Users\<user>\Downloads, or native ~/Downloads)
 function resolveDownloadDirs(options = {}) {
@@ -955,6 +980,7 @@ function resolveStoryboardFile(storyboardArg, projectDir = null) {
   const raw = String(storyboardArg || '').trim();
   if (!raw) return null;
   const baseProjectDir = projectDir || configExports.PROJECT_DIR;
+  const pkgDir = configExports.PACKAGE_DIR || PACKAGE_DIR;
   const sbDir = (projectDir && path.resolve(projectDir) !== path.resolve(configExports.PROJECT_DIR))
     ? path.join(projectDir, 'storyboards')
     : configExports.STORYBOARDS_DIR;
@@ -967,6 +993,17 @@ function resolveStoryboardFile(storyboardArg, projectDir = null) {
     path.join(baseProjectDir, 'examples', 'storyboards', path.basename(raw)),
     path.join(baseProjectDir, 'examples', 'storyboards', raw)
   ];
+
+  // Fallback to read-only shipped examples inside PACKAGE_DIR when running from an external workspace
+  if (path.resolve(baseProjectDir) !== path.resolve(pkgDir)) {
+    if (/^examples[\\/]/i.test(raw)) {
+      candidates.push(path.join(pkgDir, raw));
+    }
+    candidates.push(
+      path.join(pkgDir, 'examples', 'storyboards', path.basename(raw)),
+      path.join(pkgDir, 'examples', 'storyboards', raw)
+    );
+  }
 
   for (const c of candidates) {
     if (fs.existsSync(c) && !fs.statSync(c).isDirectory()) return c;
@@ -1020,6 +1057,9 @@ const configExports = {
   toWinUploadPath,
   mntToWinDrivePath,
   resolveUploadStaging,
+  PACKAGE_DIR,
+  WORKSPACE_DIR,
+  resolveWorkspaceDir,
   PROJECT_DIR,
   RENDERS_DIR,
   AUDIO_DIR,

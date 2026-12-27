@@ -177,17 +177,58 @@ async function createCharacterAssets(sb, options = {}) {
   return await flow.createCharacterAssets(sb, options);
 }
 
-async function healthCheck() {
-  try {
-    const res = await fetch(`${config.CDP_URL}/json/version`, { signal: AbortSignal.timeout(2000) });
-    if (!res.ok) {
+async function healthCheck(options = {}) {
+  const pre = options && options.renderCdpProbe;
+  if (pre && typeof pre === 'object') {
+    const activeUrl = pre.url || config.CDP_URL;
+    if (pre.online) {
+      const flowTab = Boolean(pre.hasFlowTab);
+      return {
+        id: 'google-flow',
+        configured: true,
+        ready: true,
+        cdpUrl: activeUrl,
+        flowTabOpen: flowTab,
+        status: flowTab ? 'ready' : 'bridge_online_no_tab',
+        detail: flowTab
+          ? `CDP online (${activeUrl}), Google Flow tab open`
+          : `CDP online (${activeUrl}), Google Flow tab not open yet`
+      };
+    }
+    if (pre.httpStatus && pre.httpStatus > 0) {
       return {
         id: 'google-flow',
         configured: true,
         ready: false,
         status: 'bridge_error',
-        detail: `CDP Bridge (${config.CDP_URL}) returned HTTP ${res.status}`
+        detail: `CDP Bridge (${activeUrl}) returned HTTP ${pre.httpStatus}`
       };
+    }
+    return {
+      id: 'google-flow',
+      configured: true,
+      ready: false,
+      cdpUrl: activeUrl,
+      flowTabOpen: false,
+      status: 'cdp_offline',
+      detail: `CDP bridge offline at ${activeUrl} (run ./videogen bridge)`
+    };
+  }
+
+  try {
+    const { probeJsonEndpoint } = require('../capabilities');
+    const probe = await probeJsonEndpoint(`${config.CDP_URL}/json/version`, { timeoutMs: 2000 });
+    if (!probe.ok) {
+      if (probe.status > 0) {
+        return {
+          id: 'google-flow',
+          configured: true,
+          ready: false,
+          status: 'bridge_error',
+          detail: `CDP Bridge (${config.CDP_URL}) returned HTTP ${probe.status}`
+        };
+      }
+      throw new Error('CDP offline');
     }
     const pages = await cdpMod.listPages();
     const flowTab = pages.find(p => p.type === 'page' && p.url && p.url.includes('flow.google.com'));

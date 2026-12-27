@@ -11,10 +11,11 @@ function secToAss(s) {
 
 function secToSrt(s) {
   const safe = Math.max(0, Number.isFinite(s) ? s : 0);
-  const h = Math.floor(safe / 3600);
-  const m = Math.floor((safe % 3600) / 60);
-  const sec = Math.floor(safe % 60);
-  const ms = Math.floor((safe % 1) * 1000);
+  const totalMs = Math.round(safe * 1000);
+  const h = Math.floor(totalMs / 3600000);
+  const m = Math.floor((totalMs % 3600000) / 60000);
+  const sec = Math.floor((totalMs % 60000) / 1000);
+  const ms = totalMs % 1000;
   return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')},${String(ms).padStart(3, '0')}`;
 }
 
@@ -54,11 +55,60 @@ function computeSubtitleWindow(currentTime, rawDur, voiceDelay, audioDuration) {
   return { subStart, subEnd: Math.max(subStart, subEnd) };
 }
 
+function resolveShotVoiceDelay(shot) {
+  if (shot && shot.voice && typeof shot.voice.voice_delay_sec === 'number' && Number.isFinite(shot.voice.voice_delay_sec)) {
+    return shot.voice.voice_delay_sec;
+  }
+  if (shot && shot.audio && typeof shot.audio.voice_delay_sec === 'number' && Number.isFinite(shot.audio.voice_delay_sec)) {
+    return shot.audio.voice_delay_sec;
+  }
+  return 0.3;
+}
+
+function resolveSubtitleStyleConfig(storyboardData) {
+  const projStyle = (storyboardData && storyboardData.project && typeof storyboardData.project.subtitle_style === 'object' && storyboardData.project.subtitle_style) || {};
+  const legacyStyle = (storyboardData && typeof storyboardData.subtitle_style === 'object' && storyboardData.subtitle_style) || {};
+  const canonicalSubs = (storyboardData && typeof storyboardData.subtitles === 'object' && !Array.isArray(storyboardData.subtitles) && storyboardData.subtitles) || {};
+  const merged = { ...projStyle, ...legacyStyle };
+  for (const key of ['dialogueFontSize', 'protocolFontSize', 'dialogueMarginV', 'protocolMarginV']) {
+    if (typeof canonicalSubs[key] === 'number' && Number.isFinite(canonicalSubs[key])) {
+      merged[key] = canonicalSubs[key];
+    }
+  }
+  return merged;
+}
+
+function resolveUseShortsSubtitleStyle(storyboardData) {
+  const rawStyle = (storyboardData && storyboardData.subtitles && typeof storyboardData.subtitles.style === 'string')
+    ? storyboardData.subtitles.style.trim().toLowerCase()
+    : '';
+  if (rawStyle === 'bouncy_neon' || rawStyle === 'shorts' || rawStyle === 'shorts_yellow') {
+    return true;
+  }
+  if (rawStyle === 'dual_zone_cinema' || rawStyle === 'dual_zone' || rawStyle === 'clean') {
+    return false;
+  }
+  return Boolean(
+    (storyboardData && storyboardData.aspect_ratio === '9:16') ||
+    (storyboardData && storyboardData.geometry && storyboardData.geometry.aspect_ratio === '9:16') ||
+    (storyboardData && storyboardData.format === 'shorts_40s') ||
+    (storyboardData && storyboardData.project && (storyboardData.project.mode === 'shorts' || storyboardData.project.aspect_ratio === '9:16'))
+  );
+}
+
 function getDualZoneHeader(styleConfig = {}) {
-  const dialogueSize = styleConfig.dialogueFontSize || 34;
-  const protocolSize = styleConfig.protocolFontSize || 28;
-  const dialogueMarginV = styleConfig.dialogueMarginV || 38;
-  const protocolMarginV = styleConfig.protocolMarginV || 30;
+  const dialogueSize = (typeof styleConfig.dialogueFontSize === 'number' && Number.isFinite(styleConfig.dialogueFontSize) && styleConfig.dialogueFontSize > 0)
+    ? styleConfig.dialogueFontSize
+    : 34;
+  const protocolSize = (typeof styleConfig.protocolFontSize === 'number' && Number.isFinite(styleConfig.protocolFontSize) && styleConfig.protocolFontSize > 0)
+    ? styleConfig.protocolFontSize
+    : 28;
+  const dialogueMarginV = (typeof styleConfig.dialogueMarginV === 'number' && Number.isFinite(styleConfig.dialogueMarginV) && styleConfig.dialogueMarginV >= 0)
+    ? styleConfig.dialogueMarginV
+    : 38;
+  const protocolMarginV = (typeof styleConfig.protocolMarginV === 'number' && Number.isFinite(styleConfig.protocolMarginV) && styleConfig.protocolMarginV >= 0)
+    ? styleConfig.protocolMarginV
+    : 30;
 
   return `[Script Info]
 Title: VideoGen Dual-Zone Subtitles
@@ -79,7 +129,15 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 `;
 }
 
-const SHORTS_HEADER = `[Script Info]
+function getShortsHeader(styleConfig = {}) {
+  const fontSize = (typeof styleConfig.dialogueFontSize === 'number' && Number.isFinite(styleConfig.dialogueFontSize) && styleConfig.dialogueFontSize > 0)
+    ? styleConfig.dialogueFontSize
+    : 50;
+  const marginV = (typeof styleConfig.dialogueMarginV === 'number' && Number.isFinite(styleConfig.dialogueMarginV) && styleConfig.dialogueMarginV >= 0)
+    ? styleConfig.dialogueMarginV
+    : 280;
+
+  return `[Script Info]
 Title: VideoGen Shorts Subtitles
 ScriptType: v4.00+
 WrapStyle: 0
@@ -90,11 +148,12 @@ PlayResY: 1280
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: ShortsYellow,Arial Black,50,&H0000FFFF,&H000000FF,&H00000000,&H80000000,1,0,0,0,100,100,0,0,1,4.5,2.0,2,30,30,280,1
+Style: ShortsYellow,Arial Black,${fontSize},&H0000FFFF,&H000000FF,&H00000000,&H80000000,1,0,0,0,100,100,0,0,1,4.5,2.0,2,30,30,${marginV},1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 `;
+}
 
 /**
  * Generate ASS subtitles from storyboard and clip durations
@@ -103,12 +162,9 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
  * @param {string} outputPath 
  */
 function generateSubtitles(storyboardData, clipTimelines, outputPath) {
-  const isShorts = (storyboardData.aspect_ratio === '9:16') ||
-                   (storyboardData.geometry && storyboardData.geometry.aspect_ratio === '9:16') ||
-                   (storyboardData.format === 'shorts_40s') ||
-                   (storyboardData.project && (storyboardData.project.mode === 'shorts' || storyboardData.project.aspect_ratio === '9:16'));
-  const customStyles = storyboardData.subtitle_style || (storyboardData.project && storyboardData.project.subtitle_style) || {};
-  let assContent = isShorts ? SHORTS_HEADER : getDualZoneHeader(customStyles);
+  const useShortsStyle = resolveUseShortsSubtitleStyle(storyboardData);
+  const customStyles = resolveSubtitleStyleConfig(storyboardData);
+  let assContent = useShortsStyle ? getShortsHeader(customStyles) : getDualZoneHeader(customStyles);
 
   let currentTime = 0.0;
 
@@ -117,7 +173,7 @@ function generateSubtitles(storyboardData, clipTimelines, outputPath) {
     const shot = (storyboardData.shots || []).find(s => s.id === item.shotId) || (storyboardData.shots || [])[i];
     const dur = item.duration;
     const audioConf = (shot && shot.audio) || {};
-    const voiceDelay = typeof audioConf.voice_delay_sec === 'number' ? audioConf.voice_delay_sec : 0.3;
+    const voiceDelay = resolveShotVoiceDelay(shot);
 
     const { subStart, subEnd } = computeSubtitleWindow(currentTime, dur, voiceDelay, item.audioDuration);
     const startStr = secToAss(subStart);
@@ -140,7 +196,7 @@ function generateSubtitles(storyboardData, clipTimelines, outputPath) {
           assContent += `Dialogue: 0,${startStr},${endStr},SystemProtocol,,0,0,0,,${cleanSys}\n`;
         }
       } else if (text) {
-        const styleName = isShorts ? 'ShortsYellow' : 'AnimeDialogue';
+        const styleName = useShortsStyle ? 'ShortsYellow' : 'AnimeDialogue';
         assContent += `Dialogue: 0,${startStr},${endStr},${styleName},,0,0,0,,${text}\n`;
       }
     }
@@ -164,8 +220,7 @@ function generateSubtitles(storyboardData, clipTimelines, outputPath) {
     const item = clipTimelines[i];
     const shot = (storyboardData.shots || []).find(s => s.id === item.shotId) || (storyboardData.shots || [])[i];
     const dur = item.duration;
-    const audioConf = (shot && shot.audio) || {};
-    const voiceDelay = typeof audioConf.voice_delay_sec === 'number' ? audioConf.voice_delay_sec : 0.3;
+    const voiceDelay = resolveShotVoiceDelay(shot);
 
     const { subStart, subEnd } = computeSubtitleWindow(srtTime, dur, voiceDelay, item.audioDuration);
 
@@ -198,6 +253,9 @@ module.exports = {
   generateSubtitles,
   computeSubtitleWindow,
   resolveShotSubtitleText,
+  resolveShotVoiceDelay,
+  resolveSubtitleStyleConfig,
+  resolveUseShortsSubtitleStyle,
   secToAss,
   secToSrt
 };

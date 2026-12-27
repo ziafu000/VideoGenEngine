@@ -14,7 +14,7 @@ Compact deterministic contract for coding agents (including small local/MoE mode
 - **Deep pipeline internals:** read [`WORKFLOW.md`](WORKFLOW.md) on demand.
 
 ### Hard Agent Rules
-1. **Headless & Local Staging First:** Default to official headless APIs (`gemini`/`gateway`) or offline assembly (`examples/storyboards/hello_world_offline.json`) and `--stage-only`.
+1. **Headless & Local Staging First:** Default to official headless APIs (`gemini`/`gateway`), $0 keyless stock (`open-media`), or offline assembly (`examples/storyboards/hello_world_offline.json`) and `--stage-only`.
 2. **Never Auto-Install Heavy Weights:** Never run `pip install` for PyTorch/TTS without user consent; present `pip install -r requirements/<engine>.txt`.
 3. **Never Demand WSL2 or Chrome CDP:** Runs natively on Windows (`node videogen`), macOS, Linux, and optional WSL2. Only use `./videogen bridge` or live CDP uploaders when opted in.
 4. **Zero-Leak Boundary:** Real storyboards live in `storyboards/`, channel presets in `assets/channels/` (from `examples/channel_preset.example.json`), secrets/channel IDs in `.env`.
@@ -82,7 +82,7 @@ VideoGen/
 │   ├── f5_engine.py          # Local F5-TTS zero-shot voice cloning engine
 │   ├── voice_profiles.example.json # Runtime stock fallback profile map for VieNeu-TTS
 │   ├── thumbnail.js          # 16:9 / 9:16 thumbnail generator via engine/providers/ & 1080p scaler
-│   ├── subtitles.js          # Subtitle generator (Dual-Zone ASS & Kinetic Shorts ASS)
+│   ├── subtitles.js          # Subtitle generator (Dual-Zone ASS, Shorts ASS & SRT via libass)
 │   ├── compositor.js         # FFmpeg Concat Filter, static-cut ffconcat, silent-cinema & mixing
 │   ├── qc.js                 # Deterministic FFmpeg post-render QC gate (black/freeze/silence, mode-aware)
 │   ├── shorts.js             # Vertical 9:16 Shorts highlight extractor (cinematic blur canvas)
@@ -148,7 +148,7 @@ node videogen bridge [status]
    When `@Character` chips are attached, omit physical appearance descriptions (Zero Physical Descriptors Rule) and direct only action, expression, camera, lighting, and SFX.
 2. **Subtitle Modes:**
    - `"hardsub": false` for clean footage.
-   - `"hardsub": true` with `bouncy_neon` (micro-chunked Shorts ASS) or `dual_zone_cinema` (Tier A bottom dialogue + Tier B top HUD).
+   - `"hardsub": true` with `bouncy_neon` (high-visibility bold yellow Shorts ASS via `libass`) or `dual_zone_cinema` (Tier A bottom dialogue + optional Tier B top HUD) plus matching `.srt` softsubs; use `./videogen podcast-short` for word-highlighted captions & HyperFrames motion overlays.
 3. **Pre-Batch Verification:**
    - Run `./videogen validate <sb> --json` and `./videogen plan <sb> --json` (zero side effects) to verify schema types, placeholders, local assets, WPS density, video prompt guardrails, channel aliases, and runtime dependencies before rendering; optionally test a single shot via `./videogen render <sb> <shot_id> --force`.
 

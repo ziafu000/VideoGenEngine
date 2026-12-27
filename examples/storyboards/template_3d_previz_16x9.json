@@ -85,12 +85,7 @@
       "duration": 2,
       "duration_seconds": 2,
       "strategy": "LITERAL",
-      "ingredients": [
-        {
-          "type": "video",
-          "path": "renders/sample_3d_previz_16x9/previz/shot_02_previz.mp4"
-        }
-      ],
+      "reference_video": "auto",
       "previz": {
         "style": "lit",
         "fps": 12,

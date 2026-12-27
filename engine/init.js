@@ -64,12 +64,19 @@ function loadChannelPreset(presetPath, options = {}) {
     throw new Error(`Unsafe --channel-preset path rejected (path traversal detected): "${raw}"`);
   }
 
+  const packageDir = (options && options.packageDir) || config.PACKAGE_DIR || config.PROJECT_DIR;
   const candidates = path.isAbsolute(raw)
     ? [path.resolve(raw)]
     : [
       path.resolve(projectDir, raw),
       path.resolve(projectDir, 'assets', 'channels', raw),
-      path.resolve(projectDir, 'examples', raw)
+      path.resolve(projectDir, 'examples', raw),
+      ...(path.resolve(projectDir) !== path.resolve(packageDir)
+        ? [
+          path.resolve(packageDir, raw),
+          path.resolve(packageDir, 'examples', raw)
+        ]
+        : [])
     ];
 
   let foundPath = null;
@@ -257,7 +264,7 @@ function buildStarterStoryboard(options = {}) {
     throw new Error(`Unsupported --visual "${visual}". Allowed: ${ALLOWED_VISUALS.join(', ')}.`);
   }
 
-  const defaultTts = visual === 'offline' ? 'none' : (lang === 'vi' ? 'vieneu' : 'f5-tts');
+  const defaultTts = visual === 'offline' ? 'none' : (lang === 'vi' ? 'vieneu' : 'auto');
   const tts = String(options.tts || presetVoice.provider || defaultTts).trim().toLowerCase();
   if (!ALLOWED_TTS.includes(tts)) {
     throw new Error(`Unsupported --tts "${tts}". Allowed: ${ALLOWED_TTS.join(', ')}.`);
@@ -520,8 +527,13 @@ function initProject(options = {}) {
     : !options.out;
   if (shouldManageEnv) {
     const envPath = path.join(projectDir, '.env');
-    const envExamplePath = path.join(projectDir, '.env.example');
-    if (!fs.existsSync(envPath) && fs.existsSync(envExamplePath)) {
+    const localEnvExample = path.join(projectDir, '.env.example');
+    const packageDir = (options && options.packageDir) || config.PACKAGE_DIR || config.PROJECT_DIR;
+    const pkgEnvExample = path.join(packageDir, '.env.example');
+    const envExamplePath = fs.existsSync(localEnvExample)
+      ? localEnvExample
+      : (fs.existsSync(pkgEnvExample) ? pkgEnvExample : null);
+    if (!fs.existsSync(envPath) && envExamplePath) {
       fs.copyFileSync(envExamplePath, envPath);
       envCreated = true;
     }

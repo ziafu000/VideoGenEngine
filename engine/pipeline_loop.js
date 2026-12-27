@@ -212,6 +212,7 @@ async function runPipelineForStoryboard(sbPath, options = {}) {
     visibility = null,
     noUpload = false,
     stageOnly = false,
+    explicitPlatform: explicitPlatformOpt = undefined,
     thumbnailPath = null,
     storyboardId: explicitStoryboardId = null,
     resolution: requestedResolution = null,
@@ -249,6 +250,13 @@ async function runPipelineForStoryboard(sbPath, options = {}) {
   const { path: resolvedPath, data: sb } = resolveStoryboard(sbPath);
   const episodeName = lifecycle.resolveStoryboardLockId(sb, resolvedPath);
   const lockOpts = options.lockDir ? { lockDir: options.lockDir } : {};
+  const explicitPlatform = explicitPlatformOpt !== undefined
+    ? Boolean(explicitPlatformOpt)
+    : (options.targetPlatform !== undefined && options.targetPlatform !== null);
+  const sbDistMode = (sb && sb.distribution && typeof sb.distribution.mode === 'string')
+    ? sb.distribution.mode.trim().toLowerCase()
+    : null;
+  const effectiveStageOnly = Boolean(stageOnly || (!noUpload && !explicitPlatform && sbDistMode === 'stage_only'));
 
   return await lifecycle.withStoryboardLock(episodeName, async () => {
     const isSilentCinema = compositor.isSilentCinemaStoryboard(sb, env);
@@ -269,7 +277,7 @@ async function runPipelineForStoryboard(sbPath, options = {}) {
   if (!fs.existsSync(epAudioDir)) fs.mkdirSync(epAudioDir, { recursive: true });
 
   const episodeTitle = sb.episode_title || (sb.project && sb.project.title) || sb.title || episodeName;
-  const uploadModeLabel = stageOnly
+  const uploadModeLabel = effectiveStageOnly
     ? 'STAGE-ONLY (output/ready_to_publish)'
     : (noUpload
       ? 'BỎ QUA (--no-upload)'
@@ -294,7 +302,7 @@ async function runPipelineForStoryboard(sbPath, options = {}) {
   const renderNeedsBridge = !effectiveSkipRender && providers.storyboardRequiresBridge(sb, renderBridgeOpts);
   const voiceNeedsBridge = !effectiveSkipVoice && tts.ttsProviderRequiresBridge(sb, env);
 
-  if (!noUpload && !stageOnly) {
+  if (!noUpload && !effectiveStageOnly) {
     await cdp.assertCdpPublishIsolation();
   }
 
@@ -480,7 +488,7 @@ async function runPipelineForStoryboard(sbPath, options = {}) {
   let stagedBundle = null;
   let qcReport = null;
 
-  if (!noUpload && !stageOnly) {
+  if (!noUpload && !effectiveStageOnly) {
     if (skipQc) {
       console.warn(`    [!] Pre-upload QC gate skipped (--skip-qc).`);
     } else {
@@ -511,8 +519,8 @@ async function runPipelineForStoryboard(sbPath, options = {}) {
   const effectiveChannel = channel || ytMeta.channel || ytMeta.channel_id || sb.channel || null;
   const ytSchedule = (!draft && (ytMeta.schedule || sb.schedule)) || null;
 
-  if (stageOnly) {
-    console.log(`\n[-] [4/4] Cờ --stage-only được bật: Xuất gói ready_to_publish (bỏ qua upload CDP)...`);
+  if (effectiveStageOnly) {
+    console.log(`\n[-] [4/4] Cờ --stage-only / distribution.mode=stage_only: Xuất gói ready_to_publish (bỏ qua upload CDP)...`);
     const rawStageStoryboardId = explicitStoryboardId !== null && explicitStoryboardId !== undefined
       ? explicitStoryboardId
       : (sb.series_id || (sb.project && sb.project.id) || sb.project_name || episodeName);
@@ -642,7 +650,7 @@ async function runPipelineForStoryboard(sbPath, options = {}) {
 
   // Publication Success Accounting (A01)
   let publicationSuccess = true;
-  if (!noUpload && !stageOnly) {
+  if (!noUpload && !effectiveStageOnly) {
     const reqYt = targetPlatform === 'youtube' || targetPlatform === 'both' || targetPlatform === 'all';
     const reqFb = targetPlatform === 'facebook' || targetPlatform === 'both' || targetPlatform === 'all';
     const reqTt = targetPlatform === 'tiktok' || targetPlatform === 'all';
@@ -663,11 +671,11 @@ async function runPipelineForStoryboard(sbPath, options = {}) {
     qc: qcReport,
     uploads: uploadResults,
     staged: stagedBundle,
-    stageOnly: Boolean(stageOnly),
+    stageOnly: Boolean(effectiveStageOnly),
     paidCallsUsed: activePaidCallBudget ? activePaidCallBudget.used : 0,
     maxPaidCalls: activePaidCallBudget ? activePaidCallBudget.limit : null,
-    publicationSuccess: (noUpload || stageOnly) ? true : publicationSuccess,
-    productionOnly: Boolean(noUpload && !stageOnly),
+    publicationSuccess: (noUpload || effectiveStageOnly) ? true : publicationSuccess,
+    productionOnly: Boolean(noUpload && !effectiveStageOnly),
     completedAt: new Date().toISOString()
   };
 
@@ -699,6 +707,7 @@ async function runLoop(storyboardPaths = [], options = {}) {
     visibility = null,
     noUpload = false,
     stageOnly = false,
+    explicitPlatform: explicitPlatformOpt = undefined,
     thumbnailPath = null,
     resolution = null,
     targetPlatform = 'both',
@@ -733,6 +742,10 @@ async function runLoop(storyboardPaths = [], options = {}) {
       const lim = providers.resolveMaxPaidCalls({ maxPaidCalls }, env);
       return lim !== null ? providers.createPaidCallBudget(lim) : null;
     })();
+
+  const explicitPlatform = explicitPlatformOpt !== undefined
+    ? Boolean(explicitPlatformOpt)
+    : (options.targetPlatform !== undefined && options.targetPlatform !== null);
 
   let queue = Array.isArray(storyboardPaths) ? [...storyboardPaths] : [];
 
@@ -791,6 +804,7 @@ async function runLoop(storyboardPaths = [], options = {}) {
         visibility,
         noUpload,
         stageOnly,
+        explicitPlatform,
         thumbnailPath,
         resolution,
         targetPlatform,

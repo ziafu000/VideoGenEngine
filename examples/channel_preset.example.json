@@ -20,8 +20,7 @@
     "style": "clean_editorial"
   },
   "voice": {
-    "provider": "vieneu",
-    "profile": "default",
+    "provider": "auto",
     "language": "en",
     "target_density_wps": 2.5
   },
