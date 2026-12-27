@@ -2695,6 +2695,7 @@ async function disableNewAgentExperience(cdp, { timeoutMs = 15000, stepMs = 500 
 // Returns true when the switch was toggled off or waited through unmount and settled cleanly.
 async function ensureAgentModeOff(cdp, { timeoutMs = 3000, stepMs = 200 } = {}) {
   const state = await cdp.evaluate(`(() => {
+    ${FIND_VISIBLE_SETTINGS_TRIGGER_FN}
     const host = document.querySelector('flow-agent-mode-switch');
     if (!host) return 'off';
     const toggle = host.querySelector('button[aria-pressed="true"]');
@@ -2703,6 +2704,11 @@ async function ensureAgentModeOff(cdp, { timeoutMs = 3000, stepMs = 200 } = {}) 
       return 'turned_off';
     }
     if (document.querySelector(${JSON.stringify(AGENT_PROMPT_BOX_SELECTOR)})) {
+      return 'settling';
+    }
+    if (!document.querySelector('flow-home-page')
+      && document.querySelector(${JSON.stringify(SETTINGS_TRIGGER_SELECTOR)})
+      && !findVisibleSettingsTrigger()) {
       return 'settling';
     }
     return 'off';

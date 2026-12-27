@@ -1093,6 +1093,53 @@ async function runAgentUiTests() {
   assert.strictEqual(settlingDirectDisable.state.agentModeSwitchClicks, 0);
   assert.strictEqual(settlingDirectDisable.state.switchSettlePollsSeen, 2);
 
+  // Prompt box unmounts between detection and ensureAgentModeOff while settings trigger is still revealing
+  const promptBoxGoneBeforeTriggerReveals = new FakeAgentUiCdp({
+    agentUi: false,
+    agentModePressed: false,
+    inEditorAgentSwitchMountsPromptBox: true,
+    initialSwitchSettlePolls: 1,
+    initialTriggerHiddenPolls: 2,
+    settingsTriggerClass: 'prompt-settings-trigger'
+  });
+  assert.strictEqual(
+    await flow.disableNewAgentExperience(promptBoxGoneBeforeTriggerReveals, { timeoutMs: 500, stepMs: 5 }),
+    true,
+    'disableNewAgentExperience must wait for settings trigger reveal after prompt box finishes unmounting'
+  );
+  assert.strictEqual(promptBoxGoneBeforeTriggerReveals.state.agentModeSwitchClicks, 0);
+  assert.strictEqual(promptBoxGoneBeforeTriggerReveals.state.switchSettlePollsSeen, 1);
+  assert.strictEqual(promptBoxGoneBeforeTriggerReveals.state.triggerHiddenPollsSeen, 2);
+
+  const postTogglePromptBoxGoneBeforeTriggerReveals = new FakeAgentUiCdp({
+    agentUi: true,
+    agentModePressed: false,
+    inEditorAgentSwitchMountsPromptBox: true,
+    initialSwitchSettlePolls: 1,
+    initialTriggerHiddenPolls: 2,
+    settingsTriggerClass: 'prompt-settings-trigger'
+  });
+  assert.strictEqual(
+    await flow.disableNewAgentExperience(postTogglePromptBoxGoneBeforeTriggerReveals, { timeoutMs: 500, stepMs: 5 }),
+    true,
+    'Post-toggled_off branch must wait for settings trigger reveal after prompt box finishes unmounting'
+  );
+  assert.strictEqual(postTogglePromptBoxGoneBeforeTriggerReveals.state.agentToggleClicks, 1);
+  assert.strictEqual(postTogglePromptBoxGoneBeforeTriggerReveals.state.agentModeSwitchClicks, 0);
+  assert.strictEqual(postTogglePromptBoxGoneBeforeTriggerReveals.state.switchSettlePollsSeen, 1);
+  assert.strictEqual(postTogglePromptBoxGoneBeforeTriggerReveals.state.triggerHiddenPollsSeen, 2);
+
+  const homePageHiddenTrigger = new FakeAgentUiCdp({
+    agentUi: false,
+    onHomePage: true,
+    pathname: '/'
+  });
+  assert.strictEqual(
+    await flow.ensureAgentModeOff(homePageHiddenTrigger, { timeoutMs: 200, stepMs: 5 }),
+    false,
+    'ensureAgentModeOff must not treat flow-home-page hidden settings trigger as settling'
+  );
+
   // Settling timeout with flow-agent-mode-switch present must NOT conflate timeout with settled
   // and must NOT fall through to the full-screen rail error
   const neverUnmounts = new FakeAgentUiCdp({
