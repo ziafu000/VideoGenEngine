@@ -1,5 +1,5 @@
 /**
- * Comprehensive Synthetic Regression Test Suite for VideoGen Remediation (A01 - A14)
+ * Comprehensive Synthetic Regression Test Suite for VideoGen Remediation (A01 - A16)
  * Completely isolated, offline, synthetic fixtures only.
  */
 
@@ -444,6 +444,123 @@ function testA15_CrossPlatformWin32AndDarwinSupport() {
 }
 
 // -------------------------------------------------------------
+// A16: WSL2 guest IP route parsing prefers default/non-virtual interfaces
+// -------------------------------------------------------------
+function testA16_WslGuestIpRouteSelection() {
+  console.log('Testing A16: WSL2 guest IPv4 route selection...');
+  assert.strictEqual(typeof config.parseWslGuestIpFromRoutes, 'function', 'parseWslGuestIpFromRoutes must be exported');
+
+  // 1. docker0 (linkdown) listed before eth0 with default route on eth0 -> picks eth0
+  const dockerBeforeEth0 = [
+    'default via 192.168.112.1 dev eth0 proto kernel',
+    '172.17.0.0/16 dev docker0 proto kernel scope link src 172.17.0.1 linkdown',
+    '192.168.112.0/20 dev eth0 proto kernel scope link src 192.168.114.77'
+  ].join('\n');
+  assert.strictEqual(
+    config.parseWslGuestIpFromRoutes(dockerBeforeEth0),
+    '192.168.114.77',
+    'Must prefer default-route eth0 over docker0 linkdown'
+  );
+
+  // 2. Container/bridge interfaces (br-*, veth*, podman*, virbr*) before eth0 -> picks eth0
+  const manyVirtualsBeforeEth0 = [
+    'default via 172.24.0.1 dev eth0 proto kernel',
+    '172.18.0.0/16 dev br-abcdef1234 proto kernel scope link src 172.18.0.1',
+    '169.254.1.0/24 dev veth1234 proto kernel scope link src 169.254.1.2',
+    '10.88.0.0/16 dev podman0 proto kernel scope link src 10.88.0.1',
+    '192.168.122.0/24 dev virbr0 proto kernel scope link src 192.168.122.1 linkdown',
+    '172.24.0.0/20 dev eth0 proto kernel scope link src 172.24.11.42'
+  ].join('\n');
+  assert.strictEqual(
+    config.parseWslGuestIpFromRoutes(manyVirtualsBeforeEth0),
+    '172.24.11.42',
+    'Must skip br-*, veth*, podman*, virbr* and pick eth0'
+  );
+
+  // 3. No default line, active docker0 before active eth0 -> skips docker0 and returns eth0
+  const noDefaultActiveDocker = [
+    '172.17.0.0/16 dev docker0 proto kernel scope link src 172.17.0.1',
+    '172.19.0.0/16 dev br-001122aabb proto kernel scope link src 172.19.0.1',
+    '192.168.112.0/20 dev eth0 proto kernel scope link src 192.168.114.77'
+  ].join('\n');
+  assert.strictEqual(
+    config.parseWslGuestIpFromRoutes(noDefaultActiveDocker),
+    '192.168.114.77',
+    'Without default route, must prefer active non-virtual eth0 over active docker0/br-*'
+  );
+
+  // 4. Custom default-route interface (eth1) with both eth0 and eth1 present -> prefers eth1
+  const customDefaultEth1 = [
+    'default via 10.0.1.1 dev eth1 proto kernel',
+    '192.168.112.0/20 dev eth0 proto kernel scope link src 192.168.114.77',
+    '10.0.1.0/24 dev eth1 proto kernel scope link src 10.0.1.25'
+  ].join('\n');
+  assert.strictEqual(
+    config.parseWslGuestIpFromRoutes(customDefaultEth1),
+    '10.0.1.25',
+    'Must prefer custom default-route interface eth1 over eth0'
+  );
+
+  // 5. Linkdown default route before an active default route -> picks active default eth0
+  const linkdownDefaultBeforeActiveDefault = [
+    'default via 10.0.0.1 dev eth1 linkdown',
+    'default via 192.168.112.1 dev eth0 proto kernel',
+    '10.0.0.0/24 dev eth1 proto kernel scope link src 10.0.0.55 linkdown',
+    '192.168.112.0/20 dev eth0 proto kernel scope link src 192.168.114.77'
+  ].join('\n');
+  assert.strictEqual(
+    config.parseWslGuestIpFromRoutes(linkdownDefaultBeforeActiveDefault),
+    '192.168.114.77',
+    'Must prefer active default route eth0 over linkdown default route eth1'
+  );
+
+  // 6. Single linkdown default route with an active non-virtual eth0 -> prefers active non-virtual eth0
+  const linkdownDefaultWithActiveNonVirtual = [
+    'default via 10.0.0.1 dev eth1 linkdown',
+    '10.0.0.0/24 dev eth1 proto kernel scope link src 10.0.0.55 linkdown',
+    '192.168.112.0/20 dev eth0 proto kernel scope link src 192.168.114.77'
+  ].join('\n');
+  assert.strictEqual(
+    config.parseWslGuestIpFromRoutes(linkdownDefaultWithActiveNonVirtual),
+    '192.168.114.77',
+    'Must prefer active non-virtual eth0 over linkdown default interface eth1'
+  );
+
+  // 7. Non-hex Linux bridge (br-custom) before eth0 with no default route -> skips br-custom and picks eth0
+  const nonHexBridgeBeforeEth0 = [
+    '172.20.0.0/16 dev br-custom proto kernel scope link src 172.20.0.1',
+    '172.21.0.0/16 dev br-lan proto kernel scope link src 172.21.0.1',
+    '192.168.112.0/20 dev eth0 proto kernel scope link src 192.168.114.77'
+  ].join('\n');
+  assert.strictEqual(
+    config.parseWslGuestIpFromRoutes(nonHexBridgeBeforeEth0),
+    '192.168.114.77',
+    'Must skip non-hex br-* bridge interfaces (br-custom, br-lan) and pick eth0'
+  );
+
+  // 8. Fallback when only virtual routes exist -> returns valid non-loopback IPv4 rather than empty
+  const virtualOnly = [
+    '172.17.0.0/16 dev docker0 proto kernel scope link src 172.17.0.1 linkdown',
+    '172.18.0.0/16 dev br-deadbeef01 proto kernel scope link src 172.18.0.1'
+  ].join('\n');
+  assert.strictEqual(
+    config.parseWslGuestIpFromRoutes(virtualOnly),
+    '172.18.0.1',
+    'When only virtual routes exist, must fall back to remaining valid IPv4'
+  );
+
+  // 9. Empty, malformed, loopback-only, or invalid IPv4 -> returns ''
+  assert.strictEqual(config.parseWslGuestIpFromRoutes(''), '');
+  assert.strictEqual(config.parseWslGuestIpFromRoutes(null), '');
+  assert.strictEqual(config.parseWslGuestIpFromRoutes(undefined), '');
+  assert.strictEqual(config.parseWslGuestIpFromRoutes('default via 192.168.1.1 dev eth0\nnot a valid route'), '');
+  assert.strictEqual(config.parseWslGuestIpFromRoutes('127.0.0.0/8 dev lo scope link src 127.0.0.1'), '');
+  assert.strictEqual(config.parseWslGuestIpFromRoutes('10.0.0.0/8 dev eth0 scope link src 999.1.2.3'), '');
+
+  console.log('  [PASS] A16: WSL2 guest IPv4 route selection verified.');
+}
+
+// -------------------------------------------------------------
 // Run all tests
 // -------------------------------------------------------------
 (async () => {
@@ -462,9 +579,10 @@ function testA15_CrossPlatformWin32AndDarwinSupport() {
     testA13_ToWinPathCaching();
     testA14_PathContainmentAndEscaping();
     testA15_CrossPlatformWin32AndDarwinSupport();
+    testA16_WslGuestIpRouteSelection();
 
     console.log('\n============================================================');
-    console.log('🎉 ALL A01 - A14 REGRESSION TESTS PASSED SUCCESSFULLY!');
+    console.log('🎉 ALL A01 - A16 REGRESSION TESTS PASSED SUCCESSFULLY!');
     console.log('============================================================\n');
   } catch (err) {
     console.error('\n❌ TEST SUITE FAILED:', err);

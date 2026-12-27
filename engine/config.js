@@ -136,6 +136,75 @@ function getWinUser() {
   return process.env.USER || process.env.USERNAME || 'User';
 }
 
+const WSL_VIRTUAL_IFACE_RE = /^(?:docker\d*|br-\S*|veth\S*|podman\d*|virbr\d*|cni\d*|flannel\S*|lo)$/i;
+
+function isValidNonLoopbackIpv4(ip) {
+  if (typeof ip !== 'string') return false;
+  const parts = ip.split('.');
+  if (parts.length !== 4) return false;
+  const nums = parts.map((p) => (/^\d{1,3}$/.test(p) ? Number(p) : -1));
+  if (nums.some((n) => n < 0 || n > 255)) return false;
+  if (nums[0] === 127 || nums.every((n) => n === 0)) return false;
+  return true;
+}
+
+/**
+ * Parse the primary WSL2 guest IPv4 address from `ip route` output.
+ * Prefers an active default-route interface (e.g. `eth0`) and active non-virtual interfaces
+ * over `linkdown` routes and container/bridge interfaces (`docker*`, `br-*`, `veth*`, `podman*`, `virbr*`, `cni*`, `flannel*`).
+ * @param {string} routeOut
+ * @returns {string}
+ */
+function parseWslGuestIpFromRoutes(routeOut) {
+  if (typeof routeOut !== 'string' || !routeOut.trim()) return '';
+  const lines = routeOut.split(/\r?\n/);
+
+  const activeDefaultIfaces = [];
+  const linkdownDefaultIfaces = [];
+  const routes = [];
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const isLinkdown = /\blinkdown\b/i.test(line);
+    const defMatch = line.match(/^default\b.*\bdev\s+(\S+)/);
+    if (defMatch && defMatch[1]) {
+      const target = isLinkdown ? linkdownDefaultIfaces : activeDefaultIfaces;
+      if (!target.includes(defMatch[1])) target.push(defMatch[1]);
+    }
+    const srcMatch = line.match(/\bsrc\s+(\d{1,3}(?:\.\d{1,3}){3})\b/);
+    if (!srcMatch || !srcMatch[1]) continue;
+    const ip = srcMatch[1];
+    if (!isValidNonLoopbackIpv4(ip)) continue;
+    const devMatch = line.match(/\bdev\s+(\S+)/);
+    routes.push({
+      ip,
+      iface: devMatch && devMatch[1] ? devMatch[1] : '',
+      linkdown: isLinkdown
+    });
+  }
+
+  if (routes.length === 0) return '';
+
+  for (const iface of activeDefaultIfaces) {
+    const activeDefault = routes.find((r) => r.iface === iface && !r.linkdown);
+    if (activeDefault) return activeDefault.ip;
+  }
+
+  const activeNonVirtual = routes.find((r) => !WSL_VIRTUAL_IFACE_RE.test(r.iface) && !r.linkdown);
+  if (activeNonVirtual) return activeNonVirtual.ip;
+
+  for (const iface of [...activeDefaultIfaces, ...linkdownDefaultIfaces]) {
+    const anyDefault = routes.find((r) => r.iface === iface);
+    if (anyDefault) return anyDefault.ip;
+  }
+
+  const anyNonVirtual = routes.find((r) => !WSL_VIRTUAL_IFACE_RE.test(r.iface));
+  if (anyNonVirtual) return anyNonVirtual.ip;
+
+  const activeFallback = routes.find((r) => !r.linkdown);
+  return (activeFallback || routes[0]).ip;
+}
+
 // Determine WSL guest IP on the default route interface
 function getWslGuestIp() {
   if (process.platform === 'win32' || process.platform === 'darwin') {
@@ -147,10 +216,7 @@ function getWslGuestIp() {
       stdio: ['ignore', 'pipe', 'ignore'],
       timeout: 1000
     });
-    for (const line of routeOut.split(/\r?\n/)) {
-      const m = line.match(/\bsrc\s+(\d{1,3}(?:\.\d{1,3}){3})\b/);
-      if (m && m[1]) return m[1];
-    }
+    return parseWslGuestIpFromRoutes(routeOut);
   } catch {}
   return '';
 }
@@ -1079,6 +1145,7 @@ const configExports = {
   getPowerShellCmd,
   getWinHost,
   getWslGuestIp,
+  parseWslGuestIpFromRoutes,
   toWinPath,
   parseEnvLine,
   resolveStoryboardFile,
