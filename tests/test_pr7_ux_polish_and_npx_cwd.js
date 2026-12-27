@@ -13,6 +13,7 @@
 
 const assert = require('assert');
 const fs = require('fs');
+const http = require('http');
 const os = require('os');
 const path = require('path');
 const { execFileSync, spawnSync } = require('child_process');
@@ -433,7 +434,10 @@ function createSyntheticMp4(outPath, color = 'steelblue') {
     const hadRepoHelloOut = fs.existsSync(repoHelloOut);
 
     // 6a. doctor --json from isolated non-git temp dir exits 0 (DOCTOR_OK) and does not create workspace dirs
-    const extDocRes = runCli(['doctor', '--json'], { cwd: extWorkspace, env: { VIDEOGEN_SYNC_DOWNLOADS: '0' } });
+    const extDocRes = runCli(['doctor', '--json'], {
+      cwd: extWorkspace,
+      env: { VIDEOGEN_SYNC_DOWNLOADS: '0', LANG: 'vi_VN.UTF-8', LC_ALL: 'vi_VN.UTF-8', LANGUAGE: 'vi' }
+    });
     assert.strictEqual(extDocRes.status, 0, `External doctor --json must exit 0:\nstdout=${extDocRes.stdout}\nstderr=${extDocRes.stderr}`);
     const extDocJson = JSON.parse(extDocRes.stdout);
     assert.strictEqual(extDocJson.ok, true);
@@ -504,6 +508,18 @@ function createSyntheticMp4(outPath, color = 'steelblue') {
 
     const origExecFileAsync = capabilities.execFileAsync;
     try {
+      let capturedGitEnv = null;
+      capabilities.execFileAsync = async (bin, args, opts) => {
+        if (bin === 'git' && args[0] === 'rev-parse') {
+          capturedGitEnv = opts && opts.env;
+        }
+        return origExecFileAsync(bin, args, opts);
+      };
+      const localeCheckRes = await doctor.runSecurityChecks(extWorkspace, { silent: true, returnDetails: true });
+      assert.strictEqual(localeCheckRes.ok, true);
+      assert.strictEqual(localeCheckRes.mode, 'workspace');
+      assert.ok(capturedGitEnv && capturedGitEnv.LC_ALL === 'C' && capturedGitEnv.LANG === 'C' && capturedGitEnv.LANGUAGE === 'C', 'git rev-parse must force C locale');
+
       capabilities.execFileAsync = async (bin, args) => {
         if (bin === 'git' && args[0] === 'rev-parse') {
           return { error: Object.assign(new Error('dubious ownership'), { code: 128 }), status: 128, stdout: '', stderr: 'fatal: detected dubious ownership in repository' };
@@ -629,6 +645,27 @@ function createSyntheticMp4(outPath, color = 'steelblue') {
     assert.strictEqual(listTimeoutProbe.httpStatus, 0, 'discoverRenderCdp must report 0 on /json/list timeout, not 200');
     const flowTimeoutHealth = await googleFlowProvider.healthCheck({ renderCdpProbe: listTimeoutProbe });
     assert.strictEqual(flowTimeoutHealth.status, 'cdp_offline');
+
+    const nonJsonServer = http.createServer((req, res) => {
+      res.writeHead(200, { 'Content-Type': 'text/plain' });
+      res.end('plain text service');
+    });
+    await new Promise((resolve) => nonJsonServer.listen(0, '127.0.0.1', resolve));
+    try {
+      const port = nonJsonServer.address().port;
+      const nonJsonProbe = await capabilities.probeJsonEndpoint(`http://127.0.0.1:${port}/json/version`, { timeoutMs: 1500 });
+      assert.strictEqual(nonJsonProbe.ok, false);
+      assert.strictEqual(nonJsonProbe.status, 0, 'probeJsonEndpoint must return status 0 on HTTP 200 non-JSON body');
+      const nonJsonCdp = await capabilities.discoverRenderCdp({
+        env: { CDP_RENDER_HOST: '127.0.0.1', CDP_RENDER_PORT: String(port) },
+        includePages: true,
+        timeoutMs: 1500
+      });
+      assert.strictEqual(nonJsonCdp.online, false);
+      assert.strictEqual(nonJsonCdp.httpStatus, 0, 'discoverRenderCdp must not report HTTP 200 for non-JSON 200 service');
+    } finally {
+      await new Promise((resolve) => nonJsonServer.close(resolve));
+    }
 
     // Timing check: parallelized offline doctor --json + providers --json must finish rapidly (down from ~34s)
     const t0 = Date.now();

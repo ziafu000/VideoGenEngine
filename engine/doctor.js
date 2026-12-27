@@ -833,7 +833,8 @@ async function runSecurityChecks(projectDir = config.PROJECT_DIR, options = {}) 
 
     const gitProbe = await capabilities.execFileAsync('git', ['rev-parse', '--is-inside-work-tree'], {
       cwd: projectDir,
-      timeout: lifecycle.getFfprobeTimeoutMs()
+      timeout: lifecycle.getFfprobeTimeoutMs(),
+      env: { ...process.env, LC_ALL: 'C', LANG: 'C', LANGUAGE: 'C' }
     });
     const inGitWorkTree = !gitProbe.error && gitProbe.status === 0 && gitProbe.stdout.trim() === 'true';
 

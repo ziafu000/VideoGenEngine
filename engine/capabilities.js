@@ -108,7 +108,7 @@ async function probeJsonEndpoint(url, options = {}) {
             const data = JSON.parse(Buffer.concat(chunks).toString('utf8'));
             done({ ok: true, status, data });
           } catch {
-            done({ ok: false, status, data: null });
+            done({ ok: false, status: 0, data: null });
           }
         } else {
           done({ ok: false, status, data: null });
