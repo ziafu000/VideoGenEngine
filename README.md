@@ -66,7 +66,7 @@ Mutable workspace files (`storyboards/`, `renders/`, `audio/`, `output/`, `asset
 Works with **Claude Code, Codex, Cursor, Windsurf, OpenCode, Antigravity, or any terminal coding agent**. Open your agent inside `my-video-workspace` and paste:
 
 ```text
-Run `videogen doctor --json` and `videogen providers --json` in this workspace to inspect available hardware and providers. Ask me briefly about my hardware, language, topic, and budget ($0 keyless open-media / local TTS vs. cloud API). Then scaffold a project with `videogen init`, validate it with `videogen validate --json`, inspect cost with `videogen plan --max-paid-calls <N> --json`, and produce a locally staged, QC-verified video using `videogen run <storyboard> --stage-only` and `videogen qc <video> --storyboard <storyboard> --json`.
+Run `videogen doctor --json` and `videogen providers --json` in this workspace to inspect available hardware and providers. Ask me briefly about my hardware, language, topic, and budget ($0 keyless open-media / local TTS vs. cloud API). Then scaffold a project with `videogen init`, validate it with `videogen validate <storyboard> --json`, inspect cost with `videogen plan <storyboard> --max-paid-calls <N> --json`, and produce a locally staged, QC-verified video using `videogen run <storyboard> --stage-only` and `videogen qc <video> --storyboard <storyboard> --json`.
 ```
 
 ---
