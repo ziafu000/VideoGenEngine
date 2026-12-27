@@ -94,8 +94,8 @@ function normalizeTags(rawTags) {
   return out;
 }
 
-function copyFileAtomically(srcPath, destPath) {
-  lifecycle.assertSafeWriteTarget(destPath);
+function copyFileAtomically(srcPath, destPath, options = {}) {
+  lifecycle.assertSafeWriteTarget(destPath, options);
   const tmpPath = `${destPath}.tmp.${process.pid}.${Date.now()}`;
   try {
     fs.copyFileSync(srcPath, tmpPath);
@@ -407,6 +407,22 @@ function stagePublishBundle(options = {}) {
     extractFallbackThumbnail
   });
 
+  // Do not fall back to global subtitles: they may belong to another episode.
+  let stagedVtt = null;
+  if (require('./subtitles').isWebVttEnabled(sb)) {
+    const episodeId = config.sanitizeIdentifier(String(sb.series_id || (sb.project && sb.project.id) || sb.project_name || safeStoryboardId), 'storyboard');
+    const episodeDir = path.resolve(rendersDir, episodeId);
+    const candidate = path.join(episodeDir, 'subtitles.vtt');
+    if (fs.existsSync(candidate)) {
+      const realRenders = fs.realpathSync(rendersDir);
+      if (fs.realpathSync(episodeDir) !== path.join(realRenders, episodeId) || !fs.lstatSync(candidate).isFile()) {
+        throw new Error('[Stage Export Error] Unsafe episode WebVTT source');
+      }
+      stagedVtt = path.join(bundleDir, 'subtitles.vtt');
+      copyFileAtomically(candidate, stagedVtt, { baseDir: readyRoot });
+    }
+  }
+
   const resolvedTitle = sanitizeMetadataText(
     explicitTitle ||
     ytMeta.title ||
@@ -452,7 +468,8 @@ function stagePublishBundle(options = {}) {
     artifacts: {
       video: 'video.mp4',
       thumbnail: stagedThumb ? 'thumbnail.jpg' : null,
-      metadata: 'metadata.json'
+      metadata: 'metadata.json',
+      ...(stagedVtt ? { subtitles: 'subtitles.vtt' } : {})
     }
   };
 
