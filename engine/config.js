@@ -150,8 +150,8 @@ function isValidNonLoopbackIpv4(ip) {
 
 /**
  * Parse the primary WSL2 guest IPv4 address from `ip route` output.
- * Prefers the default-route interface (e.g. `eth0`) and active non-virtual interfaces
- * over container/bridge interfaces (`docker0`, `br-*`, `veth*`, `podman*`, `virbr*`, `linkdown`).
+ * Prefers an active default-route interface (e.g. `eth0`) and active non-virtual interfaces
+ * over `linkdown` routes and container/bridge interfaces (`docker*`, `br-*`, `veth*`, `podman*`, `virbr*`, `cni*`, `flannel*`).
  * @param {string} routeOut
  * @returns {string}
  */
