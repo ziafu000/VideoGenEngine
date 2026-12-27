@@ -615,11 +615,12 @@ function buildSilentCinemaFilterGraph({
     : 0;
 
   // 1. Normalize video & audio streams for every clip
+  // setpts can clear frame-rate metadata. Apply fps afterwards so xfade sees a constant rate.
   for (let i = 0; i < clips.length; i++) {
     const dur = safeDurations[i];
     filterParts.push(
       `[${i}:v]scale=${width}:${height}:force_original_aspect_ratio=decrease:flags=lanczos,` +
-      `pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,fps=${fps},format=yuv420p,setsar=1,setpts=PTS-STARTPTS[v${i}]`
+      `pad=${width}:${height}:(ow-iw)/2:(oh-ih)/2,setpts=PTS-STARTPTS,fps=${fps},format=yuv420p,setsar=1[v${i}]`
     );
     if (clips[i].hasAudio) {
       filterParts.push(

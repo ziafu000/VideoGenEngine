@@ -168,6 +168,7 @@ try {
     titleCard: { titleTextFile: titleTxt, subtitleTextFile: subTxt, start: 1, end: 5 },
     closingCard: { textFile: closeTxt, start: 23, end: 29 }
   });
+  assert.strictEqual(gXfade.filterComplex.split('setpts=PTS-STARTPTS,fps=30').length - 1, 3);
   assert.strictEqual(gXfade.xfadeOffsets.length, 2);
   assert.strictEqual(gXfade.xfadeOffsets[0], 9.65);
   assert.strictEqual(gXfade.xfadeOffsets[1], 19.3);
