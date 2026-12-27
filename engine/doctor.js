@@ -379,19 +379,31 @@ async function collectDoctorReport(options = {}) {
   if (!secDetail.ok) {
     allOk = false;
   }
-  const zeroLeakMsg = secDetail.mode === 'workspace'
-    ? (secDetail.ok
+  let zeroLeakMsg;
+  if (secDetail.mode === 'workspace') {
+    zeroLeakMsg = secDetail.ok
       ? 'Standalone workspace mode (non-git directory; git hook & tracked-file scan skipped)'
-      : `Workspace security check failed (${secDetail.issues.length} issue(s))`)
-    : (secDetail.ok
+      : `Workspace security check failed (${secDetail.issues.length} issue(s))`;
+  } else if (secDetail.mode === 'external_git') {
+    zeroLeakMsg = secDetail.ok
+      ? 'External git workspace mode (.env tracked-file scan clean; VideoGenEngine repo hook check skipped)'
+      : `External git workspace security check failed (${secDetail.issues.length} issue(s))`;
+  } else {
+    zeroLeakMsg = secDetail.ok
       ? 'Zero-Leak audit and pre-commit hook active and clean'
-      : `Zero-Leak audit failed (${secDetail.issues.length} issue(s))`);
+      : `Zero-Leak audit failed (${secDetail.issues.length} issue(s))`;
+  }
+  const zeroLeakFix = secDetail.ok
+    ? null
+    : (secDetail.mode === 'external_git'
+      ? 'Untrack any secret .env* files (git rm --cached <file>) and ensure git is accessible'
+      : 'Run npm run prepare and remove any tracked private files/secrets before committing');
   addCheck(
     'zero_leak',
     secDetail.ok,
     secDetail.ok ? 'ready' : 'error',
     zeroLeakMsg,
-    secDetail.ok ? null : 'Run npm run prepare and remove any tracked private files/secrets before committing',
+    zeroLeakFix,
     null
   );
 
@@ -811,7 +823,14 @@ async function runSecurityChecks(projectDir = config.PROJECT_DIR, options = {}) 
 
   log(`\n--- OPEN-SOURCE SECURITY & ZERO-LEAK AUDIT ---`);
   try {
-    // Check whether projectDir is inside a git work tree before enforcing git hook / ls-files rules
+    const hookFile = path.join(projectDir, '.githooks', 'pre-commit');
+    const hasDotGit = fs.existsSync(path.join(projectDir, '.git'));
+    const isVideoGenCheckout = (
+      path.resolve(projectDir) === path.resolve(config.PACKAGE_DIR) ||
+      fs.existsSync(hookFile) ||
+      fs.existsSync(path.join(projectDir, 'engine', 'doctor.js'))
+    );
+
     const gitProbe = await capabilities.execFileAsync('git', ['rev-parse', '--is-inside-work-tree'], {
       cwd: projectDir,
       timeout: lifecycle.getFfprobeTimeoutMs()
@@ -819,30 +838,43 @@ async function runSecurityChecks(projectDir = config.PROJECT_DIR, options = {}) 
     const inGitWorkTree = !gitProbe.error && gitProbe.status === 0 && gitProbe.stdout.trim() === 'true';
 
     if (!inGitWorkTree) {
-      mode = 'workspace';
-      log(`  [i] Workspace Mode (non-git directory): Git pre-commit hook & tracked-file scan skipped (safe for standalone npx workspaces)`);
-      if (returnDetails) {
-        return { ok: true, mode, hook_active: false, leaks_count: 0, issues: [], logs };
+      const stderr = String(gitProbe.stderr || '');
+      const notAGitRepo =
+        !hasDotGit &&
+        !isVideoGenCheckout &&
+        !(gitProbe.error && (gitProbe.error.killed || gitProbe.error.code === 'ENOENT')) &&
+        gitProbe.status === 128 &&
+        /not a git repository/i.test(stderr);
+
+      if (notAGitRepo) {
+        mode = 'workspace';
+        log(`  [i] Workspace Mode (non-git directory): Git pre-commit hook & tracked-file scan skipped (safe for standalone npx workspaces)`);
+        if (returnDetails) {
+          return { ok: true, mode, hook_active: false, leaks_count: 0, issues: [], logs };
+        }
+        return true;
       }
-      return true;
+
+      const reason = (
+        stderr ||
+        (gitProbe.error && gitProbe.error.message) ||
+        (gitProbe.status === 0 && gitProbe.stdout.trim() === 'false'
+          ? 'Not inside a Git work tree'
+          : `git rev-parse exited with status ${gitProbe.status}`)
+      ).trim();
+      throw new Error(reason);
     }
 
-    const hookFile = path.join(projectDir, '.githooks', 'pre-commit');
-    const isVideoGenCheckout = (
-      path.resolve(projectDir) === path.resolve(config.PACKAGE_DIR) ||
-      fs.existsSync(hookFile) ||
-      fs.existsSync(path.join(projectDir, 'engine', 'doctor.js'))
-    );
-
     if (!isVideoGenCheckout) {
-      mode = 'workspace';
+      mode = 'external_git';
       const lsRes = await capabilities.execFileAsync('git', ['ls-files'], {
         cwd: projectDir,
         timeout: lifecycle.getFfprobeTimeoutMs()
       });
-      const tracked = (!lsRes.error && lsRes.status === 0)
-        ? lsRes.stdout.split('\n').map(f => f.trim()).filter(Boolean)
-        : [];
+      if (lsRes.error || lsRes.status !== 0) {
+        throw new Error((lsRes.stderr || (lsRes.error && lsRes.error.message) || 'git ls-files failed').trim());
+      }
+      const tracked = lsRes.stdout.split('\n').map(f => f.trim()).filter(Boolean);
       const envTracked = tracked.filter(isBlockedEnvFile);
       if (envTracked.length > 0) {
         log(`  [✗] SECURITY ERROR: Secret env files are tracked by Git: ${envTracked.join(', ')}`);

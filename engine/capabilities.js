@@ -377,6 +377,30 @@ async function discoverRenderCdp(options = {}) {
   const publishCfg = config.getCdpPublishConfig(cdpEnvOpt);
   const primaryUrl = cdpMod.resolveCdpUrl({ context: 'render', ...cdpEnvOpt });
 
+  if (options && typeof options.probeCdpFn === 'function') {
+    const mocked = (await options.probeCdpFn(primaryUrl)) || {};
+    const online = Boolean(mocked.online);
+    const pages = Array.isArray(mocked.pages) ? mocked.pages : [];
+    const pageUrls = pages.filter(p => p && p.type === 'page').map(p => p.url || '');
+    const hasFlowTab = mocked.hasFlowTab !== undefined
+      ? Boolean(mocked.hasFlowTab)
+      : pageUrls.some(u => u.includes('flow.google.com'));
+    const hasElevenTab = mocked.hasElevenTab !== undefined
+      ? Boolean(mocked.hasElevenTab)
+      : pageUrls.some(u => u.includes('elevenlabs.io'));
+    return {
+      online,
+      url: mocked.url || primaryUrl,
+      browser: online ? (mocked.browser || 'Chrome') : null,
+      httpStatus: online
+        ? (mocked.httpStatus || 200)
+        : (typeof mocked.httpStatus === 'number' ? mocked.httpStatus : 0),
+      pages,
+      hasFlowTab,
+      hasElevenTab
+    };
+  }
+
   const candidateUrls = [primaryUrl];
   const hasExplicitPort = renderCfg.portSource !== 'default';
   const hostLower = String(renderCfg.host || '').trim().toLowerCase();
@@ -413,23 +437,12 @@ async function discoverRenderCdp(options = {}) {
   }
 
   const activeUrl = hit.url;
-  if (!hasExplicitEnv && config.CDP_URL !== activeUrl) {
-    config.CDP_URL = activeUrl;
-    config.CDP_RENDER_URL = activeUrl;
-    try {
-      const parsed = new URL(activeUrl);
-      if (parsed.port) {
-        const p = parseInt(parsed.port, 10);
-        config.CDP_PORT = p;
-        config.CDP_RENDER_PORT = p;
-      }
-    } catch {}
-  }
 
   let pages = [];
   let hasFlowTab = false;
   let hasElevenTab = false;
   let pagesOnline = true;
+  let pagesHttpStatus = hit.res.status || 200;
   if (options && options.includePages) {
     try {
       const listRes = await probeJsonEndpoint(`${activeUrl}/json/list`, {
@@ -443,17 +456,34 @@ async function discoverRenderCdp(options = {}) {
         hasElevenTab = pageUrls.some(u => u.includes('elevenlabs.io'));
       } else {
         pagesOnline = false;
+        pagesHttpStatus = (listRes && listRes.status > 0 && (listRes.status < 200 || listRes.status >= 300))
+          ? listRes.status
+          : 0;
       }
     } catch {
       pagesOnline = false;
+      pagesHttpStatus = 0;
     }
+  }
+
+  if (pagesOnline && !hasExplicitEnv && config.CDP_URL !== activeUrl) {
+    config.CDP_URL = activeUrl;
+    config.CDP_RENDER_URL = activeUrl;
+    try {
+      const parsed = new URL(activeUrl);
+      if (parsed.port) {
+        const p = parseInt(parsed.port, 10);
+        config.CDP_PORT = p;
+        config.CDP_RENDER_PORT = p;
+      }
+    } catch {}
   }
 
   return {
     online: pagesOnline,
     url: activeUrl,
-    browser: (hit.res.data && hit.res.data.Browser) || 'Chrome',
-    httpStatus: hit.res.status || 200,
+    browser: pagesOnline ? ((hit.res.data && hit.res.data.Browser) || 'Chrome') : null,
+    httpStatus: pagesOnline ? (hit.res.status || 200) : pagesHttpStatus,
     pages,
     hasFlowTab,
     hasElevenTab

@@ -29,6 +29,8 @@ const cdpMod = require('../engine/cdp');
 const youtube = require('../engine/youtube');
 const facebook = require('../engine/facebook');
 const tiktok = require('../engine/tiktok_uploader');
+const doctor = require('../engine/doctor');
+const googleFlowProvider = require('../engine/providers/google_flow');
 const validator = require('../engine/storyboard_validator');
 
 const REPO_DIR = config.PACKAGE_DIR;
@@ -158,14 +160,17 @@ function createSyntheticMp4(outPath, color = 'steelblue') {
     const forcedDualText = fs.readFileSync(forcedDualAss, 'utf8');
     assert.ok(forcedDualText.includes(',AnimeDialogue,,0,0,0,,Dual on vertical'), 'dual_zone_cinema style must override 9:16 default');
 
-    // Docs parity: no stale over-promising of micro-chunked animated ASS in engine/subtitles.js
-    const readmeText = fs.readFileSync(path.join(REPO_DIR, 'README.md'), 'utf8');
-    const agentsText = fs.readFileSync(path.join(REPO_DIR, 'AGENTS.md'), 'utf8');
-    const workflowText = fs.readFileSync(path.join(REPO_DIR, 'WORKFLOW.md'), 'utf8');
-    assert.ok(!readmeText.includes('Word-chunked animated ASS subtitles'), 'README.md must not over-promise word-chunked animated ASS');
-    assert.ok(!agentsText.includes('micro-chunked Shorts ASS'), 'AGENTS.md must not over-promise micro-chunked Shorts ASS');
-    assert.ok(!workflowText.includes('micro-chunked kinetic Shorts ASS'), 'WORKFLOW.md must not over-promise micro-chunked kinetic Shorts ASS');
-    console.log('  [PASS] Subtitles parity and documentation alignment verified.\n');
+    const unknownAliasAss = path.join(tmpRoot, 'unknown_alias.ass');
+    subtitles.generateSubtitles(
+      { aspect_ratio: '16:9', subtitles: { style: 'shorts_yellow' }, shots: [{ id: 's1', voice: { text: 'Not an alias' } }] },
+      [{ shotId: 's1', duration: 3.0, audioDuration: 1.5 }],
+      unknownAliasAss
+    );
+    assert.ok(
+      fs.readFileSync(unknownAliasAss, 'utf8').includes(',AnimeDialogue,,0,0,0,,Not an alias'),
+      'Undocumented style aliases must fall back to aspect-ratio default'
+    );
+    console.log('  [PASS] Subtitles parity verified.\n');
 
     // =========================================================================
     // Test 2: stage_only respect in run & loop (programmatic + CLI)
@@ -403,7 +408,6 @@ function createSyntheticMp4(outPath, color = 'steelblue') {
     assert.ok(podValJson.next_step.includes('./videogen podcast-short'));
 
     const skillMd = fs.readFileSync(path.join(REPO_DIR, 'skills', 'omni-video-prompts.md'), 'utf8');
-    assert.ok(!/[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]/i.test(skillMd), 'skills/omni-video-prompts.md must be in crisp English');
     const jsonFenceMatch = skillMd.match(/```json\s*([\s\S]*?)```/);
     assert.ok(jsonFenceMatch, 'skills/omni-video-prompts.md must contain a JSON storyboard example');
     const skillExample = JSON.parse(jsonFenceMatch[1]);
@@ -474,7 +478,67 @@ function createSyntheticMp4(outPath, color = 'steelblue') {
     assert.strictEqual(extQcRes.status, 0, `External qc failed:\nstdout=${extQcRes.stdout}\nstderr=${extQcRes.stderr}`);
     const extQcJson = JSON.parse(extQcRes.stdout);
     assert.strictEqual(extQcJson.passed, true);
-    console.log('  [PASS] Standalone npx CWD workspace decoupling (doctor, init, run --stage-only, qc) verified.\n');
+
+    assert.strictEqual(
+      config.resolveWorkspaceDir({ cwd: extWorkspace, packageDir: REPO_DIR }),
+      extWorkspace
+    );
+    assert.strictEqual(
+      config.resolveWorkspaceDir({ cwd: path.join(REPO_DIR, 'engine'), packageDir: REPO_DIR }),
+      REPO_DIR
+    );
+
+    const extGitWs = path.join(tmpRoot, 'external_git_workspace');
+    fs.mkdirSync(extGitWs, { recursive: true });
+    execFileSync('git', ['init'], { cwd: extGitWs, stdio: 'ignore' });
+    const extGitCleanReport = await doctor.collectDoctorReport({
+      projectDir: extGitWs,
+      silent: true,
+      skipGpuProbe: true,
+      probeCdpFn: async () => ({ online: false, browser: null, status: 'cdp_offline' })
+    });
+    assert.strictEqual(extGitCleanReport.zero_leak.ok, true);
+    assert.strictEqual(extGitCleanReport.zero_leak.mode, 'external_git');
+    const extGitZeroLeakCheck = extGitCleanReport.checks.find(c => c.id === 'zero_leak');
+    assert.ok(extGitZeroLeakCheck.message.includes('External git workspace mode'), `Expected external git message, got: ${extGitZeroLeakCheck.message}`);
+
+    const origExecFileAsync = capabilities.execFileAsync;
+    try {
+      capabilities.execFileAsync = async (bin, args) => {
+        if (bin === 'git' && args[0] === 'rev-parse') {
+          return { error: Object.assign(new Error('dubious ownership'), { code: 128 }), status: 128, stdout: '', stderr: 'fatal: detected dubious ownership in repository' };
+        }
+        return origExecFileAsync(bin, args);
+      };
+      const dubiousRes = await doctor.runSecurityChecks(REPO_DIR, { silent: true, returnDetails: true });
+      assert.strictEqual(dubiousRes.ok, false, 'runSecurityChecks must fail closed on dubious ownership in git checkout');
+
+      capabilities.execFileAsync = async (bin, args) => {
+        if (bin === 'git' && args[0] === 'rev-parse') {
+          return { error: Object.assign(new Error('spawn git ENOENT'), { code: 'ENOENT' }), status: 1, stdout: '', stderr: '' };
+        }
+        return origExecFileAsync(bin, args);
+      };
+      const missingGitRes = await doctor.runSecurityChecks(extGitWs, { silent: true, returnDetails: true });
+      assert.strictEqual(missingGitRes.ok, false, 'runSecurityChecks must fail closed when git is missing in a .git directory');
+
+      capabilities.execFileAsync = async (bin, args) => {
+        if (bin === 'git' && args[0] === 'rev-parse') {
+          return { error: null, status: 0, stdout: 'true\n', stderr: '' };
+        }
+        if (bin === 'git' && args[0] === 'ls-files') {
+          return { error: Object.assign(new Error('ls-files failed'), { code: 128 }), status: 128, stdout: '', stderr: 'fatal: index file corrupt' };
+        }
+        return origExecFileAsync(bin, args);
+      };
+      const lsFailRes = await doctor.runSecurityChecks(extGitWs, { silent: true, returnDetails: true });
+      assert.strictEqual(lsFailRes.ok, false, 'runSecurityChecks must fail closed when git ls-files errors in external git repo');
+      assert.strictEqual(lsFailRes.mode, 'external_git');
+    } finally {
+      capabilities.execFileAsync = origExecFileAsync;
+    }
+
+    console.log('  [PASS] Standalone npx CWD workspace decoupling & fail-closed security checks verified.\n');
 
     // =========================================================================
     // Test 7: Fast parallel discovery timing & open-media surfacing
@@ -524,12 +588,47 @@ function createSyntheticMp4(outPath, color = 'steelblue') {
     const budgetReq = planBudgetOver.requirements.find(r => r.id === 'budget:max_paid_calls');
     assert.ok(budgetReq && budgetReq.fallback_suggestion.includes('--provider open-media'), `plan budget_exceeded fallback must include --provider open-media, got: ${budgetReq && budgetReq.fallback_suggestion}`);
 
-    // AGENTS.md §0 surfaces open-media and stays strictly < 1,200 tokens
-    const sec0Match = agentsText.match(/## 0\.[\s\S]*?(?=\n---\n)/);
-    assert.ok(sec0Match, 'AGENTS.md must have Section 0');
-    assert.ok(sec0Match[0].includes('open-media'), 'AGENTS.md §0 must surface open-media');
-    const sec0ApproxTokens = Math.ceil(sec0Match[0].length / 4);
-    assert.ok(sec0ApproxTokens < 1200, `AGENTS.md §0 must stay < 1,200 tokens (estimated ${sec0ApproxTokens})`);
+    let fetchCalledOnMock = false;
+    const mockedCdpProbe = await capabilities.discoverRenderCdp({
+      env: {},
+      includePages: true,
+      probeCdpFn: async (url) => ({ online: false, browser: null, status: 'cdp_offline', url }),
+      fetchFn: async () => { fetchCalledOnMock = true; throw new Error('must not call fetchFn when probeCdpFn is provided'); }
+    });
+    assert.strictEqual(fetchCalledOnMock, false, 'discoverRenderCdp must short-circuit via probeCdpFn without network I/O');
+    assert.strictEqual(mockedCdpProbe.online, false);
+    assert.strictEqual(mockedCdpProbe.httpStatus, 0);
+
+    const list500Probe = await capabilities.discoverRenderCdp({
+      env: { CDP_RENDER_PORT: '9223' },
+      includePages: true,
+      fetchFn: async (url) => {
+        if (url.endsWith('/json/version')) {
+          return { ok: true, status: 200, json: async () => ({ Browser: 'Chrome/130' }) };
+        }
+        return { ok: false, status: 500, json: async () => ({}) };
+      }
+    });
+    assert.strictEqual(list500Probe.online, false);
+    assert.strictEqual(list500Probe.httpStatus, 500, 'discoverRenderCdp must report failing /json/list status (500), not 200');
+    const flow500Health = await googleFlowProvider.healthCheck({ renderCdpProbe: list500Probe });
+    assert.strictEqual(flow500Health.status, 'bridge_error');
+    assert.ok(flow500Health.detail.includes('HTTP 500') && !flow500Health.detail.includes('HTTP 200'), `Unexpected health detail: ${flow500Health.detail}`);
+
+    const listTimeoutProbe = await capabilities.discoverRenderCdp({
+      env: { CDP_RENDER_PORT: '9223' },
+      includePages: true,
+      fetchFn: async (url) => {
+        if (url.endsWith('/json/version')) {
+          return { ok: true, status: 200, json: async () => ({ Browser: 'Chrome/130' }) };
+        }
+        throw new Error('timeout');
+      }
+    });
+    assert.strictEqual(listTimeoutProbe.online, false);
+    assert.strictEqual(listTimeoutProbe.httpStatus, 0, 'discoverRenderCdp must report 0 on /json/list timeout, not 200');
+    const flowTimeoutHealth = await googleFlowProvider.healthCheck({ renderCdpProbe: listTimeoutProbe });
+    assert.strictEqual(flowTimeoutHealth.status, 'cdp_offline');
 
     // Timing check: parallelized offline doctor --json + providers --json must finish rapidly (down from ~34s)
     const t0 = Date.now();

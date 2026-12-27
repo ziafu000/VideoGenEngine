@@ -82,7 +82,7 @@ function resolveUseShortsSubtitleStyle(storyboardData) {
   const rawStyle = (storyboardData && storyboardData.subtitles && typeof storyboardData.subtitles.style === 'string')
     ? storyboardData.subtitles.style.trim().toLowerCase()
     : '';
-  if (rawStyle === 'bouncy_neon' || rawStyle === 'shorts' || rawStyle === 'shorts_yellow') {
+  if (rawStyle === 'bouncy_neon') {
     return true;
   }
   if (rawStyle === 'dual_zone_cinema' || rawStyle === 'dual_zone' || rawStyle === 'clean') {

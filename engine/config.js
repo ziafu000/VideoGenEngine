@@ -63,14 +63,8 @@ function parseEnvLine(rawLine) {
 const PACKAGE_DIR = path.resolve(__dirname, '..');
 
 function resolveWorkspaceDir(options = {}) {
-  const env = (options && options.env) || process.env;
   const cwd = path.resolve((options && options.cwd) || process.cwd());
   const pkgDir = path.resolve((options && options.packageDir) || PACKAGE_DIR);
-  if (env && typeof env.VIDEOGEN_WORKSPACE_DIR === 'string' && env.VIDEOGEN_WORKSPACE_DIR.trim()) {
-    return path.resolve(env.VIDEOGEN_WORKSPACE_DIR.trim());
-  }
-  // When invoked from inside the package/repo tree, keep WORKSPACE_DIR === PACKAGE_DIR
-  // for 100% backward compatibility with repo-clone and test invocations.
   const rel = path.relative(pkgDir, cwd);
   if (rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))) {
     return pkgDir;
