@@ -802,6 +802,15 @@ function countWords(text) {
   return cleaned.split(/\s+/).filter(Boolean).length;
 }
 
+function isPodcastShortClipSpec(sb) {
+  return Boolean(
+    isPlainObject(sb) &&
+    !Array.isArray(sb.shots) &&
+    typeof sb.source_video === 'string' &&
+    (isPlainObject(sb.framing) || Array.isArray(sb.scenes) || Array.isArray(sb.subtitles))
+  );
+}
+
 /**
  * Small-model-friendly zero-side-effect linter & validator for v2 storyboards.
  * Combines schema/runtime validation with local asset checks, WPS pacing overflow,
@@ -823,6 +832,27 @@ function lintStoryboard(sb, options = {}) {
   const sbDir = storyboardPath ? path.dirname(path.resolve(storyboardPath)) : projectDir;
   const env = (options && options.env) || process.env;
   const checkAssets = options && options.checkAssets !== undefined ? Boolean(options.checkAssets) : true;
+
+  if (isPodcastShortClipSpec(sb)) {
+    const relLabel = storyboardPath ? path.relative(projectDir, path.resolve(storyboardPath)).replace(/\\/g, '/') : '<clip_spec.json>';
+    const displaySb = relLabel && !relLabel.startsWith('..') ? relLabel : (storyboardPath || '<clip_spec.json>');
+    return {
+      ok: false,
+      valid: false,
+      code: 'PODCAST_SHORT_CLIP_SPEC',
+      storyboard: displaySb,
+      errors: [{
+        code: 'PODCAST_SHORT_CLIP_SPEC',
+        severity: 'error',
+        path: '/',
+        message: 'Detected a ./videogen podcast-short clip spec (source_video/framing/subtitles[]), not a schema_v2 storyboard.',
+        fix_hint: `This file is a ./videogen podcast-short clip spec, not a v2 storyboard. Run: ./videogen podcast-short ${displaySb}`
+      }],
+      warnings: [],
+      summary: { error_count: 1, warning_count: 0, shots_count: 0 },
+      next_step: `./videogen podcast-short ${displaySb}`
+    };
+  }
 
   const base = validateStoryboard(sb, { allowPlaceholders });
   const errors = base.errors.map(e => parseLegacyFinding(e, 'error'));
@@ -1148,6 +1178,7 @@ module.exports = {
   validateStoryboard,
   assertValidStoryboard,
   lintStoryboard,
+  isPodcastShortClipSpec,
   toJsonPointer,
   extractShotNarration,
   countWords,

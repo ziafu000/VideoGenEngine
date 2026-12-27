@@ -352,13 +352,23 @@ async function planStoryboard(input, options = {}) {
   const hasRegisteredVisual = Array.from(usedVisualProviders).some(
     pid => pid !== 'offline' && pid !== 'unknown' && Boolean(providersMod.getProvider(pid))
   );
-  if (hasRegisteredVisual && !hasExplicitEnv && !(options && options.providersModule) && usedVisualProviders.has('google-flow')) {
-    try {
-      const bridgeMod = require('./bridge');
-      await bridgeMod.isBridgeRunning({ context: 'render' });
-    } catch {}
+  let renderCdpProbe = null;
+  if (hasRegisteredVisual && !(options && options.providersModule)) {
+    if (usedVisualProviders.has('google-flow')) {
+      renderCdpProbe = await capabilities.discoverRenderCdp({
+        ...options,
+        hasExplicitEnv,
+        includePages: true,
+        timeoutMs: 1500
+      });
+    } else {
+      // Avoid unnecessary CDP timeout when the planned storyboard uses pure headless providers
+      renderCdpProbe = { online: false, url: null, browser: null, httpStatus: 0, pages: [], hasFlowTab: false, hasElevenTab: false };
+    }
   }
-  const providerHealth = hasRegisteredVisual ? await providersMod.healthCheck({ env }) : {};
+  const providerHealth = hasRegisteredVisual
+    ? await providersMod.healthCheck({ env, ...(renderCdpProbe ? { renderCdpProbe } : {}) })
+    : {};
 
   for (const pid of usedVisualProviders) {
     if (pid === 'unknown') continue;
@@ -409,7 +419,7 @@ async function planStoryboard(input, options = {}) {
         fix_command: status === 'ready'
           ? null
           : (isInvalid ? 'Fix GEMINI_API_BASE_URL / GEMINI_API_KEY in .env' : 'Set GEMINI_API_KEY=<your_key> in .env'),
-        fallback_suggestion: 'Use --provider gateway (VIDEOGEN_GATEWAY_URL) or run offline smoke test: examples/storyboards/hello_world_offline.json'
+        fallback_suggestion: 'Use --provider open-media ($0 keyless stock), --provider gateway (VIDEOGEN_GATEWAY_URL), or run offline smoke test: examples/storyboards/hello_world_offline.json'
       });
     } else if (pid === 'gateway') {
       const isInvalid = status === 'invalid_config';
@@ -428,7 +438,7 @@ async function planStoryboard(input, options = {}) {
           : (isInvalid
             ? 'Set a valid https:// (or loopback http://127.0.0.1) VIDEOGEN_GATEWAY_URL in .env'
             : 'Set VIDEOGEN_GATEWAY_URL=https://YOUR_GATEWAY_HOST in .env'),
-        fallback_suggestion: 'Use --provider gemini (GEMINI_API_KEY) or offline mode.'
+        fallback_suggestion: 'Use --provider open-media ($0 keyless stock), --provider gemini (GEMINI_API_KEY), or offline mode.'
       });
     } else if (pid === 'open-media') {
       pushReq({
@@ -592,7 +602,7 @@ async function planStoryboard(input, options = {}) {
         : `Re-run with --max-paid-calls ${estimatedPaidCalls} (or higher), or reduce paid shots`,
       fallback_suggestion: withinBudget
         ? null
-        : 'Pass --provider offline or rely on cached renders to stay within --max-paid-calls.'
+        : 'Pass --provider open-media ($0 keyless stock), --provider offline, or rely on cached renders to stay within --max-paid-calls.'
     });
   }
 

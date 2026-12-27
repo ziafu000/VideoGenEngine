@@ -21,23 +21,30 @@
 Run an end-to-end offline production with **no API keys, no Chrome, and no `npm install`** (requires only Node.js `>=20` and `ffmpeg`/`ffprobe`):
 
 ```bash
-# 1. Clone and inspect system readiness, hardware & Zero-Leak guards
-git clone https://github.com/ziafu000/VideoGenEngine.git && cd VideoGenEngine
-./videogen doctor --json
+# Option A: Standalone via npx from any empty workspace directory
+mkdir my-video-workspace && cd my-video-workspace
+npx videogen-engine doctor --json
 
-# 2. Generate 2 synthetic test frames for the offline demo storyboard
+# Generate 2 synthetic test frames in your workspace for the offline demo
 mkdir -p renders/hello_world_offline
 ffmpeg -y -f lavfi -i color=c=#1E3A5F:s=1280x720:d=1 -frames:v 1 renders/hello_world_offline/shot_01.png
 ffmpeg -y -f lavfi -i color=c=#8C4A1C:s=1280x720:d=1 -frames:v 1 renders/hello_world_offline/shot_02.png
 
-# 3. Assemble & stage locally (0 API spend, 0 uploads)
-./videogen run examples/storyboards/hello_world_offline.json --stage-only
+# Assemble & stage locally inside your CWD workspace (0 API spend, 0 uploads)
+npx videogen-engine run examples/storyboards/hello_world_offline.json --stage-only
 
-# 4. Run the deterministic FFmpeg QC gate (black / freeze / silence checks)
-./videogen qc output/hello_world_offline_Master.mp4 --storyboard examples/storyboards/hello_world_offline.json --json
+# Run the deterministic FFmpeg QC gate (black / freeze / silence checks)
+npx videogen-engine qc output/hello_world_offline_Master.mp4 --storyboard examples/storyboards/hello_world_offline.json --json
 ```
 
-> **CLI Entrypoints:** On Windows Native (PowerShell/CMD), replace `./videogen` with `node videogen`. You can also invoke the packaged npm binary via `npx videogen-engine <command>` or `npm link` inside a cloned workspace (workspace directories such as `storyboards/`, `renders/`, `audio/`, and `output/` currently resolve relative to the cloned repository/package root rather than an arbitrary external directory).
+```bash
+# Option B: From a cloned repository (zero npm install)
+git clone https://github.com/ziafu000/VideoGenEngine.git && cd VideoGenEngine
+./videogen doctor --json
+./videogen run examples/storyboards/hello_world_offline.json --stage-only
+```
+
+> **CLI Entrypoints & Workspace Resolution:** When invoked via `npx videogen-engine` (or `node /path/to/videogen`) from any external directory, mutable workspace paths (`storyboards/`, `renders/`, `audio/`, `output/`, `assets/`, `.env`) resolve relative to your current working directory (`process.cwd()`), while read-only shipped templates (`examples/`, `.env.example`) resolve automatically from the installed package. On Windows Native (PowerShell/CMD), use `npx videogen-engine <command>` or `node videogen <command>`.
 
 > 🎥 **25–40s Agent-Native Meta-Demo (Coming Soon):** *[Placeholder slot for the upcoming 25–40s terminal + 1080p render showcase demonstrating a coding agent running `doctor --json` → `providers --json` → `init` → `validate` → `plan` → `run --stage-only` → `qc --json` end-to-end.]*
 
@@ -106,7 +113,7 @@ VideoGenEngine is architected with a **100% hard boundary** between the open-sou
 3. 🎛️ **Universal Declarative Architecture (The 6-Dimensional Parameter Matrix):**
    Zero format lock-in. Any production format is declared through 6 orthogonal parameter dimensions in storyboard JSON (`geometry`, `timeline`, `voice`, `visuals`, `subtitles`, `audio_mix`):
    - **Clean Vertical Shorts (`9:16`):** Multi-shot 10s clips via Google Flow (`hardsub: false`), configurable narration density, and 3-bus audio mixing (Voice + SFX + BGM).
-   - **Subtitled Kinetic Shorts (`9:16`):** Word-chunked animated ASS subtitles (`bouncy_neon`) synchronized to narration cadence, or 9:16 source-video clipping with HyperFrames data-driven motion overlays (`./videogen podcast-short`).
+   - **Subtitled Vertical Shorts (`9:16`):** High-visibility bold yellow `libass` ASS captions (`bouncy_neon` / `ShortsYellow`) + matching `.srt` softsubs synchronized to shot voiceover timing, or 9:16 source-video clipping with word-highlighted ASS captions and HyperFrames data-driven motion overlays (`./videogen podcast-short`).
    - **Static Image-Cut Explainers (`16:9` / `9:16`):** Image-mode generation via headless `gemini`, HTTP `gateway`, or the `google-flow` adapter (**Nano Banana 3** default; backward-compatible with `Nano Banana Pro`) through `engine/providers/`, with automated settings lock (`ensureFlowSettings`), MD5 deduplication, automated semantic clause segmentation (`./videogen explainer`), multi-cut pacing (`applyMultiImagePacing`), and 1-pass static hard-cut assembly via FFmpeg `ffconcat`.
    - **Widescreen Multi-Shot & Silent-Cinema Series (`16:9`):** Character consistency via `@Character` ingredient chips (`./videogen character`, `flow_mode: "ingredients"`), Dual-Zone ASS subtitles (bottom dialogue + top HUD), or `cinema_silent` mode (`tts: false`) with `xfade` transitions and Unicode/logo title & closing cards.
    - **Custom Formats:** Copy `examples/storyboards/universal_template.json` or `examples/storyboards/template_short_9x16.json` into `storyboards/` and fill in your own workspace parameters and visual style.
@@ -119,9 +126,9 @@ VideoGenEngine is architected with a **100% hard boundary** between the open-sou
    - **Local Zero-Shot Voice Cloning (`f5-tts` — `engine/f5_engine.py`, MIT):** Offline CUDA/CPU zero-shot voice cloning via storyboard `voice.ref_audio` / `voice.ref_text` (or `F5_REF_AUDIO` / `F5_REF_TEXT`), configurable playback speed, trailing silence trimming with 2-tier padding, optional `assets/pronunciation_dict.json`, and broadcast EQ chain.
    - **Automatic Language/Hardware Routing (`provider: "auto"`) & Browser CDP (`elevenlabs`):** `voice.provider: "auto"` routes by `voice.language` + hardware + local runtime readiness (EN GPU → `chatterbox`, EN CPU → `kokoro`, VI → `vieneu`, multilingual → `omnivoice`) while preserving the legacy unset default (`vieneu`); optional `elevenlabs` reads inline `storyboard.voice_profiles` with `quota-axi` preflight and `previousHistoryId` polling. Missing optional Python engines fail closed with structured JSON-serializable `TTS_MISSING_DEP` errors (never auto-installing).
    - **Strict Anti-Voice-Doubling & Configurable Audio Bus:** Mandatory MD5 uniqueness assertions across shot audio/video inputs and independent `voice_volume`, `sfx_volume`, and `bgm_volume` (`0` omits BGM).
-5. 🔤 **Dual-Zone & Kinetic Subtitle Engine (`.ass` via `libass`):**
-   - **Dual-Zone Cinema ASS:** Tier A bottom-center dialogue + Tier B top-center HUD captions with `voice_delay_sec` synced to FFmpeg `adelay`.
-   - **Kinetic Shorts ASS:** Micro-chunked highlighted captions synchronized to spoken phrasing.
+5. 🔤 **Dual-Zone & Shorts Subtitle Engine (`.ass` via `libass` + `.srt`):**
+   - **Dual-Zone Cinema ASS (`dual_zone_cinema` / `clean`):** Tier A bottom-center dialogue + optional Tier B top-center HUD captions (`dialogueFontSize`, `protocolFontSize`, `dialogueMarginV`, `protocolMarginV` overrides under `subtitles`) with `voice_delay_sec` synced to FFmpeg `adelay` + matching `.srt` softsubs.
+   - **Shorts ASS (`bouncy_neon`):** High-visibility bold yellow `libass` ASS captions (`ShortsYellow`) synchronized to shot voiceover timing + matching `.srt` softsubs (for word-highlighted captions & animated motion overlays, use `./videogen podcast-short` + HyperFrames).
    - **Clean Footage Guardrail:** Mandatory prompt hygiene (`CLEAN FOOTAGE ONLY. STRICTLY NO ON-SCREEN TEXT. NO SUBTITLES. NO CAPTIONS.`) prevents unwanted AI-baked text.
 6. ⏱️ **Timeline Prompting & Anti-Freeze FFmpeg Compositor:**
    - Structures multi-beat 10s video prompts (`[0.0s - 3.0s]`, `[3.0s - 6.5s]`, `[6.5s - 10.0s]`) for dynamic camera choreography.
@@ -159,8 +166,8 @@ VideoGenEngine is architected with a **100% hard boundary** between the open-sou
 │     └── Structured `TTS_MISSING_DEP` errors + MD5 anti-doubling guard  │
 │                                                                        │
 │  4. SUBTITLES & OVERLAYS (`engine/subtitles.js`, `podcast_hyperframes/`)│
-│     ├── Kinetic Shorts ASS, Dual-Zone Cinema ASS, or Clean Footage     │
-│     └── Data-driven HyperFrames 9:16 motion components                 │
+│     ├── Shorts ASS / Dual-Zone Cinema ASS (+ SRT) or Clean Footage     │
+│     └── Word-highlighted ASS + HyperFrames 9:16 motion components      │
 │                                                                        │
 │  5. COMPOSITOR (`engine/compositor.js`, `shorts.js`, `podcast_clipper.js`)
 │     ├── Single-pass FFmpeg Concat Filter (anti-freeze PTS re-indexing) │
@@ -255,24 +262,24 @@ Or launch Chrome manually for the **render** context (`--remote-debugging-port=9
 | `./videogen plan <sb> [--provider=...] [--model=...] [--image-model=...] [--platform=...] [--max-paid-calls=<N>] [--stage-only] [--allow-placeholders] [--json]` | **Execution Planner** | Zero-side-effect preflight: runs `validate`, resolves the 5-level override chain (`CLI > Shot > Storyboard > .env > Default`), reports `estimated_paid_calls` vs. `--max-paid-calls`, checks required env vars and optional Python TTS packages read-only, and outputs exact 1-line `fix_command` (`pip install -r requirements/<engine>.txt`), CPU `fallback_suggestion`, and `next_step`. |
 | `./videogen bridge [status]` | **Bridge Health** | Reports Render/Publish CDP bridges & isolation status (`status`), or auto-spawns the Render Chrome bridge (and WSL2 TCP proxy if applicable). |
 | `./videogen explainer <transcript.txt \| "text"> [--scenes=scenes.json] [--out=storyboard.json]` | **Clause Storyboard Builder** | Segments a transcript into timed visual clauses, assigns visual strategies (`LITERAL`, `METAPHOR`, `TITLE_CARD`, `SPLIT_SCREEN`, `POSE_CHURN`), optionally loads JSON-only scene overrides (`--scenes`), and builds a static-cut storyboard JSON. |
-| `./videogen character <sb> [--force] [--provider=<name>] [--image-model=<id>]` | **Character Assets** | Automates character creation on Google Flow's `/character` route from `storyboard.characters` (default `Nano Banana 3`; backward-compatible with `Nano Banana Pro`). Skips exact-name matches unless `--force` is set. |
+| `./videogen character <sb> [--force] [--provider=<name>] [--image-model=<id>] [--max-paid-calls=<N>]` | **Character Assets** | Automates character creation on Google Flow's `/character` route from `storyboard.characters` (default `Nano Banana 3`; backward-compatible with `Nano Banana Pro`), enforcing `--max-paid-calls <N>` on billable providers. Skips exact-name matches unless `--force` is set. |
 | `./videogen asset3d <spec.pipe \| "expr"> [--out=...] [--preview] [--view=quad] [--force]` | **3D Parametric Assets** | Compiles Forma-Pipe specs (`forma-3d` / `sculta-3d`) into watertight `.glb` meshes with optional preview PNG and MD5 cache (`assets/3d/_cache/`). |
 | `./videogen previz <sb> [shots...] [--style=clay\|lit\|wireframe\|lookdev] [--fps=24] [--gpu\|--device=auto\|cuda\|optix\|cpu] [--denoise\|--no-denoise] [--still=<N>] [--frames=<start:end>] [--resume] [--force]` | **3D Base Reference & Lookdev** | Renders headless Blender 3D previz / lookdev videos (Cycles GPU + OIDN, PBR materials, studio environments, eased camera tracks, still/slice/resumable modes, backdrop composite & safe color grading) into `renders/<episode>/previz/`. |
 | `./videogen render <sb> [shots...] [--provider=<name>] [--model=<id>] [--image-model=<id>] [--max-paid-calls=<N>] [--with-previz] [--720p] [--force] [--allow-partial]` | **Render Visuals** | Renders image/video shots through `engine/providers/` (default `google-flow` with `Nano Banana 3` / `Omni 1.2 Flash`, or `gemini` / `gateway` / `open-media` / `<provider>/<model>`, or `offline` to skip remote rendering), enforces pre-render capability checks and `--max-paid-calls <N>` budget cap (with single-submit safety on paid video POSTs), attaches `@Character` chips & local `video`/`image` references (`reference_video` / `ingredients[]`), and downloads verified media. Fails closed on shot errors by default (`--allow-partial` opts in to continue). Use `--with-previz` to run 3D Previz first. |
 | `./videogen voice <sb> [shots...] [--force] [--write-back-durations]` | **Voiceover** | Synthesizes narration via `engine/tts_providers/` (`chatterbox`, `vieneu` CUDA/ONNX, `omnivoice`, `qwen3-tts`, `kokoro`, `f5-tts`, `elevenlabs` CDP, or `provider: "auto"`) with provider/model/backend-aware SHA-256 content-hash caching (`.voice_<shotId>.hash`), anti-doubling MD5 guards, structured `TTS_MISSING_DEP` diagnostics, and atomic writes. Writes measured timings to `audio/<ep>/clause_timings.json` without mutating the input storyboard unless `--write-back-durations` is passed. |
-| `./videogen subs <sb>` | **Subtitles** | Generates Dual-Zone ASS or Kinetic Shorts ASS subtitles. |
+| `./videogen subs <sb>` | **Subtitles** | Generates Dual-Zone Cinema ASS or Shorts ASS (`libass`) subtitles plus matching `.srt` softsubs. |
 | `./videogen assemble <sb> [--no-subs] [--allow-partial]` | **Compositor** | Unified storyboard assembly (`compositor.assembleStoryboard`): stitches video clips (single-pass Concat Filter), static cuts (`ffconcat`), or silent-cinema (`xfade` + Unicode/logo cards), mixes audio tracks (with optional 2-pass `audio_mix.normalize` loudness normalization & `LUFS / dBTP / LRA` telemetry), and burns optional hardsubs. Fails closed when required shot media is missing (`--allow-partial` skips missing shots). |
 | `./videogen qc <video.mp4> [--storyboard=<path>] [--json]` | **Pre-Upload FFmpeg QC** | Zero-dependency post-render quality gate (`ffprobe` stream/duration checks + single-pass `blackdetect`, `freezedetect`, `silencedetect`). Mode-aware for silent-cinema (`tts: false`) and static-cuts/image-mode storyboards; runs automatically before live uploads unless `--skip-qc` is passed. |
 | `./videogen verify <video> [ts...]` | **Visual QA** | Extracts high-resolution keyframes at specified timestamps for visual verification. |
 | `./videogen shorts <sb> [video]` | **Shorts Extraction** | Extracts 9:16 vertical highlight clips from a 16:9 master using cinematic blur framing and ASS hook/CTA overlays. Opt-in Downloads copy via `VIDEOGEN_SYNC_DOWNLOADS=1`. |
-| `./videogen thumb <sb> [prompt] [--vertical] [--count=<N>] [--provider=<name>] [--model=<id>] [--image-model=<id>]` | **Thumbnails** | Generates 16:9 or 9:16 thumbnails via `engine/providers/` (default `google-flow` / `Nano Banana 3`) and upscales to 1080p. Opt-in Downloads copy via `VIDEOGEN_SYNC_DOWNLOADS=1`. |
+| `./videogen thumb <sb> [prompt] [--vertical] [--count=<N>] [--provider=<name>] [--model=<id>] [--image-model=<id>] [--max-paid-calls=<N>]` | **Thumbnails** | Generates 16:9 or 9:16 thumbnails via `engine/providers/` (default `google-flow` / `Nano Banana 3`), enforcing `--max-paid-calls <N>` on billable providers, and upscales to 1080p. Opt-in Downloads copy via `VIDEOGEN_SYNC_DOWNLOADS=1`. |
 | `./videogen archive <sb> [--clean-all]` | **Archival** | Migrates the target episode's raw clips/images, audio, subtitles, storyboard backup, and final video to external paths (`DEST_ORIGINAL`, `DEST_FINAL`), cleaning only that episode's ephemeral files by default (preserving sibling episodes, `renders/.locks/`, and `output/ready_to_publish/`). Pass `--clean-all` for workspace-wide cleanup (still preserves `.gitkeep` and `renders/.locks/`). |
 | `./videogen upload <sb> [--channel <id_or_alias>] [--schedule "DD/MM/YYYY HH:mm"] [--stage-only] [--skip-qc]` | **YouTube Studio** | Runs pre-upload FFmpeg QC (unless `--skip-qc`) and uploads/schedules master video via the isolated publish CDP context (fail-closed isolation preflight, deterministic metadata handling, pre-flight metadata screening, fail-closed channel ID verification, and configurable visibility/scheduling; defaults to `unlisted`, while `run`/`loop` default to `private`). Pass `--stage-only` to export `video.mp4`, `thumbnail.jpg`, and `metadata.json` to `output/ready_to_publish/<channel>/<storyboardId>/` without publishing. |
 | `./videogen facebook <sb> [video] [--draft] [--schedule "DD/MM/YYYY HH:mm"] [--stage-only] [--skip-qc]` | **Facebook Reels** | Runs pre-upload FFmpeg QC (unless `--skip-qc`) and uploads/schedules 9:16 video to Meta Business Suite via the isolated publish CDP context (`--draft` saves for review; `--stage-only` exports a `ready_to_publish` bundle without publishing). |
 | `./videogen tiktok <sb \| video.mp4> [thumb.jpg] ["caption"] [--schedule "DD/MM/YYYY HH:mm"] [--stage-only] [--skip-qc]` | **TikTok Studio** | Runs pre-upload FFmpeg QC (unless `--skip-qc`) and uploads/schedules 9:16 video to TikTok Studio via the isolated publish CDP context (`--stage-only` exports a `ready_to_publish` bundle without publishing). |
 | `./videogen podcast-short <clip_spec.json> [--style=both\|clean\|motion] [--voice=original\|dub] [--out-dir=dir]` | **9:16 Clip & Motion Overlay** | Cuts a 1080×1920 clip using framing crops and renders a clean ASS variant and/or a HyperFrames motion-overlay variant driven purely by `spec.scenes`. |
-| **`./videogen run <sb> [--provider=<name>] [--model=<id>] [--image-model=<id>] [--max-paid-calls=<N>] [--720p] [--draft] [--no-upload] [--stage-only] [--skip-qc] [--force] [--allow-partial] [--write-back-durations]`** | **Full Pipeline** | Executes the end-to-end pipeline under a per-storyboard atomic lockfile (`renders/.locks/`, also guarding `loop`, `render`, `voice`, and `assemble`), enforces `--max-paid-calls <N>` and pre-upload FFmpeg QC (opt-out `--skip-qc`), auto-creating `characters[]` when defined, skipping the render Chrome bridge when no render/TTS browser step is needed, enforcing publish CDP isolation when uploading (or exporting to `output/ready_to_publish/<channel>/<storyboardId>/` with `--stage-only`), skipping TTS in silent-cinema mode, applying bounded Flow pacing jitter (`FLOW_JITTER_MIN_MS`/`FLOW_JITTER_MAX_MS`) & fail-closed circuit breaker (`FLOW_CIRCUIT_BREAKER_THRESHOLD`), and failing closed on shot/TTS errors unless `--allow-partial` is passed. Copying outputs to `WIN_DOWNLOADS_DIR` is opt-in (`VIDEOGEN_SYNC_DOWNLOADS=1`). |
-| **`./videogen loop [sbs...] [--provider=<name>] [--model=<id>] [--image-model=<id>] [--max-paid-calls=<N>] [--draft] [--no-upload] [--stage-only] [--skip-qc] [--720p] [--force] [--allow-partial] [--write-back-durations]`** | **Batch Loop** | Runs sequential batch production across specified storyboards or all `storyboards/*.json` with per-storyboard atomic lockfiles, shared `--max-paid-calls <N>` budget, pre-upload FFmpeg QC gate (`--skip-qc` opt-out), bounded random inter-episode jitter (`FLOW_JITTER_MIN_MS`/`FLOW_JITTER_MAX_MS`), fail-closed circuit-breaker and paid-budget halt propagation, and optional `--stage-only` bundle export while keeping CDP auto-upload enabled by default. |
+| **`./videogen run <sb> [--provider=<name>] [--model=<id>] [--image-model=<id>] [--max-paid-calls=<N>] [--720p] [--draft] [--no-upload] [--stage-only] [--skip-qc] [--force] [--allow-partial] [--write-back-durations]`** | **Full Pipeline** | Executes the end-to-end pipeline under a per-storyboard atomic lockfile (`renders/.locks/`, also guarding `loop`, `render`, `voice`, and `assemble`), enforces `--max-paid-calls <N>` and pre-upload FFmpeg QC (opt-out `--skip-qc`), auto-creating `characters[]` when defined, skipping the render Chrome bridge when no render/TTS browser step is needed, enforcing publish CDP isolation when uploading (or exporting to `output/ready_to_publish/<channel>/<storyboardId>/` when `--stage-only` or storyboard `distribution.mode: "stage_only"` is active without an explicit `--platform`), skipping TTS in silent-cinema mode, applying bounded Flow pacing jitter (`FLOW_JITTER_MIN_MS`/`FLOW_JITTER_MAX_MS`) & fail-closed circuit breaker (`FLOW_CIRCUIT_BREAKER_THRESHOLD`), and failing closed on shot/TTS errors unless `--allow-partial` is passed. Copying outputs to `WIN_DOWNLOADS_DIR` is opt-in (`VIDEOGEN_SYNC_DOWNLOADS=1`). |
+| **`./videogen loop [sbs...] [--provider=<name>] [--model=<id>] [--image-model=<id>] [--max-paid-calls=<N>] [--draft] [--no-upload] [--stage-only] [--skip-qc] [--720p] [--force] [--allow-partial] [--write-back-durations]`** | **Batch Loop** | Runs sequential batch production across specified storyboards or all `storyboards/*.json` with per-storyboard atomic lockfiles, shared `--max-paid-calls <N>` budget, pre-upload FFmpeg QC gate (`--skip-qc` opt-out), bounded random inter-episode jitter (`FLOW_JITTER_MIN_MS`/`FLOW_JITTER_MAX_MS`), fail-closed circuit-breaker and paid-budget halt propagation, and local staging via `--stage-only` or storyboard `distribution.mode: "stage_only"` (unless `--platform` is explicitly passed), keeping CDP auto-upload enabled otherwise. |
 
 ### 3D Base Reference, Commercial Lookdev, Forma Parametric Assets & Flow Media References (Opt-In)
 For shots that need exact 3D camera blocking, commercial PBR lookdev, or custom geometry before Google Flow stylization, start from `examples/storyboards/template_3d_previz_16x9.json` or `examples/storyboards/template_3d_lookdev_16x9.json`:
@@ -352,7 +359,7 @@ Every production is declared in a private JSON storyboard inside `storyboards/` 
 
 Included under `skills/` (100% channel-agnostic):
 - [`skills/agent-onboarding.md`](skills/agent-onboarding.md): Compact agent onboarding playbook — JSON discovery (`doctor --json`, `providers --json`), 1-turn hardware- and language-aware stack interview, 6-Step Golden Loop, and Common Errors -> Exact Fix table.
-- [`skills/omni-video-prompts.md`](skills/omni-video-prompts.md): Google Flow Timeline Prompting, Zero Physical Descriptors rule for `@Character` chips, Safety Filter vocabulary, and Pure SFX / Clean Footage guardrails.
+- [`skills/omni-video-prompts.md`](skills/omni-video-prompts.md): Google Omni 1.2 Flash multi-beat Timeline Prompting (`gemini` / `gateway` / `google-flow`), valid `schema_v2.json` example, Zero Physical Descriptors rule for `@Character` chips, Safety Filter vocabulary, and Pure SFX / Clean Footage guardrails.
 - [`skills/faceless-script-writer.md`](skills/faceless-script-writer.md): Retention-engineered script templates across educational explainers, documentaries, and mystery/crime formats.
 
 ---
@@ -384,7 +391,7 @@ VideoGen/
 │   ├── f5_engine.py          # Local F5-TTS zero-shot voice cloning engine
 │   ├── voice_profiles.example.json # Runtime stock fallback profile map for VieNeu-TTS
 │   ├── thumbnail.js          # 16:9 / 9:16 thumbnail generator via engine/providers/ & 1080p scaler
-│   ├── subtitles.js          # Dual-Zone ASS & Kinetic Shorts ASS subtitle generator
+│   ├── subtitles.js          # Dual-Zone ASS, Shorts ASS (libass) & SRT subtitle generator
 │   ├── compositor.js         # FFmpeg Concat Filter, static-cut `ffconcat`, silent-cinema & mixing
 │   ├── qc.js                 # Deterministic FFmpeg post-render QC gate (`./videogen qc`, mode-aware)
 │   ├── shorts.js             # Vertical 9:16 Shorts highlight extractor (cinematic blur canvas)
@@ -470,6 +477,7 @@ npm test
 - `tests/test_qc_and_paid_safety.js` — Pre-upload FFmpeg QC gate (`engine/qc.js` with synthetic FFmpeg black/freeze/silence/silent-cinema/static-cuts clips, `./videogen qc --json`, automatic upload hooks & `--skip-qc`), hard `--max-paid-calls` / `VIDEOGEN_MAX_PAID_CALLS` budget enforcement (including shared thumbnail & loop budgets and `./videogen plan --json` estimates), and disabled blind multi-retries (`maxRetries: 0`) on paid video-generation POST submissions in `gateway.js` and `gemini.js`.
 - `tests/test_open_media_provider.js` — Keyless open-media stock provider (`engine/providers/open_media.js`): strict fail-closed PD/CC0/CC-BY license classifier, NASA / Wikimedia Commons / Internet Archive search & pinned-ID resolvers, SSRF & redirect guards, FFmpeg video/image codec normalization, attribution sidecars & stale-sidecar cleanup, `--stage-only` metadata propagation, and `providers`/`init`/`plan`/`validate` integration.
 - `tests/test_packaging_and_release_config.js` — Launch packaging & release automation guardrails: `package.json` metadata/bin/allowlist/0-deps & behavioral `prepublishOnly` gating, `npm pack --dry-run --json` tarball allowlist & private-file exclusion verification, `.github/workflows/publish-npm.yml` parsed OIDC Trusted Publishing & executable step verification, and `.github/ISSUE_TEMPLATE/new-provider-adapter.yml` schema checks.
+- `tests/test_pr7_ux_polish_and_npx_cwd.js` — Subtitles `voice_delay_sec` / `subtitles.*` style parity, `distribution.mode: "stage_only"` handling in `run`/`loop`, `init` `auto` TTS defaults, `--max-paid-calls` on `thumb`/`character`, template & `podcast-short` validation, standalone `npx` CWD workspace decoupling & non-git/external-git `doctor` security modes, and parallel discovery probes.
 
 ---
 

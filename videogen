@@ -171,8 +171,9 @@ Commands:
 
   ./videogen providers [--json]
       List all 6 capability domains (video, image, llm, tts, previz_3d, publish)
-      presenting official headless APIs (gemini, gateway) and offline smoke test
-      ahead of optional CDP adapters (google-flow, elevenlabs, studio uploaders).
+      presenting official headless APIs (gemini, gateway), $0 keyless open-media
+      stock (NASA/Wikimedia/Internet Archive), and offline smoke test ahead of
+      optional CDP adapters (google-flow, elevenlabs, studio uploaders).
       Never prints API keys.
 
   ./videogen init [--slug=<name>] [--lang=en|vi|multi] [--visual=gemini|gateway|open-media|google-flow|offline] [--tts=auto|chatterbox|vieneu|f5-tts|omnivoice|qwen3-tts|kokoro|elevenlabs|none] [--aspect=9:16|16:9|1:1] [--platforms=youtube,facebook,tiktok] [--channel-preset=<path>] [--out=<path>] [--force] [--json]
@@ -208,8 +209,8 @@ Commands:
 
   ./videogen render <storyboard.json> [shot_01 shot_02...] [--provider=<name>] [--model=<id>] [--image-model=<id>] [--max-paid-calls=<N>] [--with-previz] [--720p] [--force] [--allow-partial]
       Render image or video shots through the Unified Provider Registry
-      (official headless gemini API, HTTP gateway, custom providers, or optional
-      google-flow CDP adapter).
+      (official headless gemini API, HTTP gateway, $0 keyless open-media stock,
+      custom providers, or optional google-flow CDP adapter).
       Supports --with-previz to render 3D previz references first, skips valid
       cached shots unless --force is set, enforces --max-paid-calls <N> before
       billable remote API calls, and fails closed by default (--allow-partial
@@ -219,9 +220,10 @@ Commands:
         - 1080p (default): Cloud AI Super-Resolution with automatic 720p fallback.
         - --720p: Direct CDN download for faster iteration.
 
-  ./videogen character <storyboard.json> [--force] [--provider=<name>] [--image-model=<id>]
+  ./videogen character <storyboard.json> [--force] [--provider=<name>] [--image-model=<id>] [--max-paid-calls=<N>]
       Create character assets from storyboard "characters[]" (default Nano Banana 3;
-      skips existing exact-name matches unless --force is set).
+      skips existing exact-name matches unless --force is set; enforces
+      --max-paid-calls <N> when targeting paid providers).
 
   ./videogen voice <storyboard.json> [shot_01 shot_02...] [--force] [--write-back-durations]
       Synthesize narration using the configured TTS provider (local VieNeu-TTS
@@ -232,9 +234,9 @@ Commands:
       input storyboards unless --write-back-durations is passed.
 
   ./videogen subs <storyboard.json>
-      Generate ASS and SRT subtitles from storyboard timings:
-      - Dual-Zone Cinema ASS (bottom dialogue + top HUD)
-      - Kinetic Shorts ASS (high-visibility vertical captions)
+      Generate libass ASS and matching SRT subtitles from storyboard timings:
+      - Dual-Zone Cinema ASS (bottom dialogue + optional top HUD)
+      - Shorts ASS (high-visibility bold yellow vertical captions)
 
   ./videogen assemble <storyboard.json> [--no-subs] [--allow-partial]
       Assemble final master video: single-pass FFmpeg Concat Filter, static-cut
@@ -259,9 +261,10 @@ Commands:
       clean variant (9:16 crop + ASS subtitles) and/or motion variant
       (HyperFrames overlays built from spec.scenes).
 
-  ./videogen thumb <storyboard.json | "prompt"> [--vertical] [--count=<N>] [--provider=<name>] [--model=<id>] [--image-model=<id>]
-      Generate 16:9 or 9:16 thumbnails via the Unified Provider Registry and
-      scale outputs to 1080p.
+  ./videogen thumb <storyboard.json | "prompt"> [--vertical] [--count=<N>] [--provider=<name>] [--model=<id>] [--image-model=<id>] [--max-paid-calls=<N>]
+      Generate 16:9 or 9:16 thumbnails via the Unified Provider Registry,
+      enforce --max-paid-calls <N> on billable providers, and scale outputs
+      to 1080p.
 
   ./videogen archive <storyboard.json> [--clean-all]
       Archive the target episode's raw materials (clips, images, audio, subtitles,
@@ -657,13 +660,16 @@ async function main() {
       case 'characters': {
         const parsed = parseAndValidateFlags(command, args.slice(1), {
           boolFlags: ['--force'],
-          valueFlags: ['--provider', '--model', '--image-model']
+          valueFlags: ['--provider', '--model', '--image-model', '--max-paid-calls']
         });
         const sbArg = parsed.positional[0];
         if (!sbArg) {
-          console.error('[!] Please provide a storyboard path: ./videogen character <storyboard.json> [--force] [--provider=<name>] [--image-model=<id>]');
+          console.error('[!] Please provide a storyboard path: ./videogen character <storyboard.json> [--force] [--provider=<name>] [--image-model=<id>] [--max-paid-calls=<N>]');
           process.exit(1);
         }
+        const maxPaidCalls = parsed.values['--max-paid-calls'] !== undefined
+          ? providers.parseMaxPaidCalls(parsed.values['--max-paid-calls'], { source: '--max-paid-calls', required: true })
+          : undefined;
         const { data: sb } = loadStoryboard(sbArg);
         const force = parsed.flags.has('--force');
         const provider = parsed.values['--provider'] || null;
@@ -683,7 +689,8 @@ async function main() {
           force,
           provider,
           model,
-          imageModel
+          imageModel,
+          maxPaidCalls
         });
         break;
       }
@@ -1067,10 +1074,12 @@ async function main() {
         let videoPath = target;
         if (!videoPath || !fs.existsSync(videoPath)) {
           // Automatically pick the most recent master video in output/
-          const masters = fs.readdirSync(config.OUTPUT_DIR)
-            .filter(f => f.endsWith('.mp4'))
-            .map(f => path.join(config.OUTPUT_DIR, f))
-            .sort((a, b) => fs.statSync(b).mtime.getTime() - fs.statSync(a).mtime.getTime());
+          const masters = fs.existsSync(config.OUTPUT_DIR)
+            ? fs.readdirSync(config.OUTPUT_DIR)
+              .filter(f => f.endsWith('.mp4'))
+              .map(f => path.join(config.OUTPUT_DIR, f))
+              .sort((a, b) => fs.statSync(b).mtime.getTime() - fs.statSync(a).mtime.getTime())
+            : [];
 
           if (masters.length > 0) {
             videoPath = masters[0];
@@ -1236,16 +1245,19 @@ async function main() {
       case 'thumbnail': {
         const parsed = parseAndValidateFlags(command, args.slice(1), {
           boolFlags: ['--vertical', '-v', '--shorts'],
-          valueFlags: ['--count', '--provider', '--model', '--image-model']
+          valueFlags: ['--count', '--provider', '--model', '--image-model', '--max-paid-calls']
         });
+        const maxPaidCalls = parsed.values['--max-paid-calls'] !== undefined
+          ? providers.parseMaxPaidCalls(parsed.values['--max-paid-calls'], { source: '--max-paid-calls', required: true })
+          : undefined;
         const isVertical = parsed.flags.has('--vertical') || parsed.flags.has('-v') || parsed.flags.has('--shorts') || parsed.positional.includes('9:16');
         const count = parsed.values['--count'] ? Math.max(1, parseInt(parsed.values['--count'], 10) || 4) : 4;
         const filteredArgs = parsed.positional.filter(a => a !== '9:16');
         const target = filteredArgs[0];
         if (!target) {
           console.error('[!] Please provide a storyboard path or prompt:');
-          console.error('    ./videogen thumb storyboards/my_project.json [--vertical] [--provider=<name>] [--image-model=<id>]');
-          console.error('    ./videogen thumb "Cinematic key visual..." [--vertical] [--provider=<name>] [--image-model=<id>]');
+          console.error('    ./videogen thumb storyboards/my_project.json [--vertical] [--provider=<name>] [--image-model=<id>] [--max-paid-calls=<N>]');
+          console.error('    ./videogen thumb "Cinematic key visual..." [--vertical] [--provider=<name>] [--image-model=<id>] [--max-paid-calls=<N>]');
           process.exit(1);
         }
 
@@ -1283,7 +1295,8 @@ async function main() {
           count,
           provider,
           model,
-          imageModel
+          imageModel,
+          maxPaidCalls
         });
         break;
       }
@@ -1490,6 +1503,7 @@ async function main() {
         const force = parsed.flags.has('--force');
         const allowPartial = parsed.flags.has('--allow-partial');
         const resolution = is720p ? '720p' : null;
+        const explicitPlatform = Boolean(parsed.values['--platform']);
         const targetPlatform = parsed.values['--platform'] || 'both';
         const channel = parsed.values['--channel'] || null;
         const provider = parsed.values['--provider'] || null;
@@ -1498,6 +1512,10 @@ async function main() {
 
         const { path: loadedSbPath, data: loadedSb } = loadStoryboard(sbArg);
         const lockId = lifecycle.resolveStoryboardLockId(loadedSb, loadedSbPath);
+        const sbDistMode = (loadedSb && loadedSb.distribution && typeof loadedSb.distribution.mode === 'string')
+          ? loadedSb.distribution.mode.trim().toLowerCase()
+          : null;
+        const effectiveStageOnly = Boolean(stageOnly || (!noUpload && !explicitPlatform && sbDistMode === 'stage_only'));
         const isSilentCinema = compositor.isSilentCinemaStoryboard(loadedSb);
         const effectiveSkipVoice = skipVoice || isSilentCinema;
         const renderBridgeOpts = {
@@ -1510,7 +1528,7 @@ async function main() {
         const voiceNeedsBridge = !effectiveSkipVoice && tts.ttsProviderRequiresBridge(loadedSb);
 
         const runReport = await lifecycle.withStoryboardLock(lockId, async () => {
-          if (!noUpload && !stageOnly) {
+          if (!noUpload && !effectiveStageOnly) {
             await cdp.assertCdpPublishIsolation();
           }
           if (renderNeedsBridge || voiceNeedsBridge) {
@@ -1530,7 +1548,8 @@ async function main() {
             draft: isDraft,
             visibility,
             noUpload,
-            stageOnly,
+            stageOnly: effectiveStageOnly,
+            explicitPlatform,
             skipBridge: true,
             skipRender,
             skipVoice,
@@ -1580,6 +1599,7 @@ async function main() {
         const force = parsed.flags.has('--force');
         const allowPartial = parsed.flags.has('--allow-partial');
         const resolution = is720p ? '720p' : null;
+        const explicitPlatform = Boolean(parsed.values['--platform']);
         const targetPlatform = parsed.values['--platform'] || 'both';
         const channel = parsed.values['--channel'] || null;
         const provider = parsed.values['--provider'] || null;
@@ -1600,10 +1620,18 @@ async function main() {
           };
           let renderNeedsBridge = false;
           let voiceNeedsBridge = false;
+          let anyNeedsLivePublish = false;
           const requiredTabs = new Set();
 
           const loadedList = sbArgs.map(p => loadStoryboard(p).data);
           for (const data of loadedList) {
+            const sbDistMode = (data && data.distribution && typeof data.distribution.mode === 'string')
+              ? data.distribution.mode.trim().toLowerCase()
+              : null;
+            const sbStageOnly = Boolean(stageOnly || (!noUpload && !explicitPlatform && sbDistMode === 'stage_only'));
+            if (!noUpload && !sbStageOnly) {
+              anyNeedsLivePublish = true;
+            }
             const sbSilent = compositor.isSilentCinemaStoryboard(data);
             const sbSkipRender = skipRender || providers.isOfflineVisualStoryboard(data, renderBridgeOpts);
             const sbRenderNeedsBridge = !sbSkipRender && providers.storyboardRequiresBridge(data, renderBridgeOpts);
@@ -1620,7 +1648,7 @@ async function main() {
             }
           }
 
-          if (!noUpload && !stageOnly) {
+          if (anyNeedsLivePublish) {
             await cdp.assertCdpPublishIsolation();
           }
           if (renderNeedsBridge || voiceNeedsBridge) {
@@ -1634,6 +1662,7 @@ async function main() {
           visibility,
           noUpload,
           stageOnly,
+          explicitPlatform,
           skipBridge: skipBridgeForLoop,
           skipRender,
           skipVoice,

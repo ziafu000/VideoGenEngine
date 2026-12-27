@@ -476,6 +476,7 @@ async function createCharacterAssets(sb, options = {}) {
 
   return await provider.createCharacterAssets(sb, {
     ...options,
+    paidCallBudget: budget,
     imageModel: target.model,
     modelSpec: target.spec
   });
