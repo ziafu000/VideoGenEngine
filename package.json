@@ -1,6 +1,6 @@
 {
   "name": "videogen-engine",
-  "version": "2.0.1",
+  "version": "2.0.2",
   "description": "0-dependency pure-headless video backend built for AI coding agents — declarative JSON storyboards, pluggable visual/TTS providers, and deterministic FFmpeg compositing & QC.",
   "main": "videogen",
   "bin": {
