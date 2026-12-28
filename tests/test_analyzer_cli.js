@@ -20,6 +20,7 @@ const path = require('path');
 const { execFileSync, spawnSync } = require('child_process');
 
 const config = require('../engine/config');
+const lifecycle = require('../engine/lifecycle');
 const analyzer = require('../engine/analyzer');
 const { assertValidStoryboard } = require('../engine/storyboard_validator');
 
@@ -94,6 +95,74 @@ function createAudioOnlyFile(outPath) {
   ], { stdio: 'ignore' });
 }
 
+function createRotatedPortraitVideo(outPath) {
+  fs.mkdirSync(path.dirname(outPath), { recursive: true });
+  const rawPath = `${outPath}.raw.mp4`;
+  try {
+    execFileSync('ffmpeg', [
+      '-nostdin', '-y', '-v', 'error',
+      '-f', 'lavfi', '-i', 'color=c=#224488:s=320x180:r=24:d=2',
+      '-an',
+      '-c:v', 'libx264', '-pix_fmt', 'yuv420p',
+      rawPath
+    ], { stdio: 'ignore' });
+    execFileSync('ffmpeg', [
+      '-nostdin', '-y', '-v', 'error',
+      '-display_rotation:v:0', '90',
+      '-i', rawPath,
+      '-c', 'copy',
+      outPath
+    ], { stdio: 'ignore' });
+  } finally {
+    try { if (fs.existsSync(rawPath)) fs.unlinkSync(rawPath); } catch {}
+  }
+}
+
+function createAudioWithCoverArt(outPath, coverJpgPath) {
+  fs.mkdirSync(path.dirname(outPath), { recursive: true });
+  fs.mkdirSync(path.dirname(coverJpgPath), { recursive: true });
+  execFileSync('ffmpeg', [
+    '-nostdin', '-y', '-v', 'error',
+    '-f', 'lavfi', '-i', 'color=c=#CC3333:s=200x200:d=0.1',
+    '-frames:v', '1', '-update', '1',
+    coverJpgPath
+  ], { stdio: 'ignore' });
+  execFileSync('ffmpeg', [
+    '-nostdin', '-y', '-v', 'error',
+    '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=44100:duration=1.5',
+    '-i', coverJpgPath,
+    '-map', '0:a', '-map', '1:v',
+    '-c:a', 'aac', '-b:a', '96k',
+    '-c:v', 'mjpeg',
+    '-disposition:v:0', 'attached_pic',
+    outPath
+  ], { stdio: 'ignore' });
+}
+
+function createCoverArtBeforeVideoContainer(outPath, coverJpgPath, sourceVideoPath) {
+  fs.mkdirSync(path.dirname(outPath), { recursive: true });
+  execFileSync('ffmpeg', [
+    '-nostdin', '-y', '-v', 'error',
+    '-i', coverJpgPath,
+    '-i', sourceVideoPath,
+    '-map', '0:v:0', '-map', '1:v:0', '-map', '1:a:0',
+    '-c:v:0', 'mjpeg', '-disposition:v:0', 'attached_pic',
+    '-c:v:1', 'copy', '-c:a:0', 'copy',
+    outPath
+  ], { stdio: 'ignore' });
+}
+
+function createNonZeroPtsOffsetVideo(sourceVideoPath, outTsPath, offsetSec = 10) {
+  fs.mkdirSync(path.dirname(outTsPath), { recursive: true });
+  execFileSync('ffmpeg', [
+    '-nostdin', '-y', '-v', 'error',
+    '-i', sourceVideoPath,
+    '-c', 'copy',
+    '-output_ts_offset', String(offsetSec),
+    outTsPath
+  ], { stdio: 'ignore' });
+}
+
 async function run() {
   const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'videogen-analyze-test-'));
 
@@ -165,6 +234,9 @@ async function run() {
     const segsUniform = analyzer.buildShotSegments([], 24.0, { maxShots: 3 });
     assert.strictEqual(segsUniform.method, 'fallback_uniform');
     assert.strictEqual(segsUniform.segments.length, 3);
+
+    assert.strictEqual(analyzer.formatDisplayPath('/tmp/ws_root', '/tmp/ws_root'), '.');
+    assert.strictEqual(analyzer.formatDisplayPath('/tmp/ws_root/sub/a.mp4', '/tmp/ws_root'), 'sub/a.mp4');
     console.log('  [PASS] Unit helpers verified.\n');
 
     // =========================================================================
@@ -428,12 +500,202 @@ async function run() {
     assert.notStrictEqual(extraPos.status, 0);
     assert.strictEqual(JSON.parse(extraPos.stdout).code, 'ANALYZE_TOO_MANY_ARGUMENTS');
 
-    // Verify 0 npm runtime deps & no shell exec/execSync usage in engine/analyzer.js
+    // Verify 0 npm runtime deps
     const pkg = JSON.parse(fs.readFileSync(path.join(REPO_DIR, 'package.json'), 'utf8'));
     assert.strictEqual(pkg.dependencies, undefined, 'package.json must maintain 0 runtime deps');
-    const analyzerSrc = fs.readFileSync(path.join(REPO_DIR, 'engine', 'analyzer.js'), 'utf8');
-    assert.ok(!/\bexecSync\b|\bexec\s*\(/.test(analyzerSrc), 'engine/analyzer.js must use argv-only subprocesses (no shell exec)');
     console.log('  [PASS] All fail-closed error codes, path guards & JSON error envelopes verified.\n');
+
+    // =========================================================================
+    // Test 8: Behavioral argv-only / no-shell-injection test & ${...} filenames
+    // =========================================================================
+    console.log('Test 8: Behavioral argv-only shell-metacharacter safety & ${...} placeholder filenames...');
+    const shellWs = path.join(tmpRoot, 'shell_ws');
+    const sentinelFile = path.join(shellWs, 'pwned_sentinel');
+    const sentinelOutFile = path.join(shellWs, 'pwned_out');
+    const metaVideo = path.join(shellWs, 'clip_$(touch pwned_sentinel);&${v1}.mp4');
+    const metaOut = path.join(shellWs, 'out_$(touch pwned_out);&${run1}');
+    createSilentColorVideo(metaVideo, { color: '#336699', size: '320x180', fps: 24, duration: 2 });
+
+    const observedExecCalls = [];
+    const observedSpawnCalls = [];
+    const metaReport = analyzer.analyzeVideo(metaVideo, {
+      out: metaOut,
+      workspaceDir: shellWs,
+      execFn(bin, args, opts) {
+        assert.ok(Array.isArray(args), 'execFn must receive an argv array');
+        assert.ok(!opts || !opts.shell, 'execFn must never enable shell execution');
+        observedExecCalls.push({ bin, args, opts });
+        return lifecycle.runExecFileSync(bin, args, opts);
+      },
+      spawnFn(bin, args, opts) {
+        assert.ok(Array.isArray(args), 'spawnFn must receive an argv array');
+        assert.ok(!opts || !opts.shell, 'spawnFn must never enable shell execution');
+        observedSpawnCalls.push({ bin, args, opts });
+        return lifecycle.runSpawnSync(bin, args, opts);
+      }
+    });
+    assert.strictEqual(metaReport.ok, true);
+    assert.ok(observedExecCalls.length >= 1, 'expected ffprobe execFn call');
+    assert.ok(observedSpawnCalls.length >= 3, 'expected ffmpeg scan, keyframe & contact sheet spawnFn calls');
+    assert.strictEqual(fs.existsSync(sentinelFile), false, 'shell metacharacters in video path must not execute');
+    assert.strictEqual(fs.existsSync(sentinelOutFile), false, 'shell metacharacters in --out path must not execute');
+
+    const metaSbAbs = path.join(metaOut, 'storyboard.json');
+    const metaSbRaw = fs.readFileSync(metaSbAbs, 'utf8');
+    assert.ok(!/\$\{[^}]+\}/.test(metaSbRaw), 'generated storyboard must neutralize literal ${...} from paths');
+    const metaVal = runCli(['validate', metaSbAbs, '--json'], { cwd: shellWs });
+    assert.strictEqual(metaVal.status, 0, `validate on \${...} filename storyboard failed:\nstdout=${metaVal.stdout}\nstderr=${metaVal.stderr}`);
+    assert.strictEqual(JSON.parse(metaVal.stdout).errors.length, 0);
+
+    // Also verify --out . returns '.' for out_dir
+    const dotWs = path.join(tmpRoot, 'dot_out_ws');
+    const dotVideo = path.join(dotWs, 'input.mp4');
+    createSilentColorVideo(dotVideo, { color: '#445566', size: '320x180', fps: 24, duration: 1.5 });
+    const dotRes = runCli(['analyze', 'input.mp4', '--out', '.', '--json'], { cwd: dotWs });
+    assert.strictEqual(dotRes.status, 0, `--out . analyze failed:\nstdout=${dotRes.stdout}\nstderr=${dotRes.stderr}`);
+    const dotJson = JSON.parse(dotRes.stdout);
+    assert.strictEqual(dotJson.out_dir, '.');
+    assert.strictEqual(dotJson.storyboard_path, 'storyboard.json');
+    console.log('  [PASS] Behavioral argv-only shell safety, ${...} path neutralization & --out . verified.\n');
+
+    // =========================================================================
+    // Test 9: Rotated portrait metadata, attached_pic filtering & non-zero PTS offset
+    // =========================================================================
+    console.log('Test 9: Rotated portrait video, attached_pic stream filtering & non-zero PTS offset...');
+    const rotatedVideo = path.join(tmpRoot, 'inputs', 'rotated_90.mp4');
+    createRotatedPortraitVideo(rotatedVideo);
+    const rotOut = path.join(tmpRoot, 'rot_out');
+    const rotRes = runCli(['analyze', rotatedVideo, '--out', rotOut, '--json']);
+    assert.strictEqual(rotRes.status, 0, `rotated video analyze failed:\nstdout=${rotRes.stdout}\nstderr=${rotRes.stderr}`);
+    const rotJson = JSON.parse(rotRes.stdout);
+    assert.strictEqual(rotJson.metadata.width, 180, '90-deg rotated 320x180 video must report display width=180');
+    assert.strictEqual(rotJson.metadata.height, 320, '90-deg rotated 320x180 video must report display height=320');
+    assert.strictEqual(rotJson.metadata.aspect_ratio, '9:16');
+    assert.ok(rotJson.contact_sheet.tile_size.height > rotJson.contact_sheet.tile_size.width, 'contact sheet tiles must be portrait for rotated portrait video');
+    const rotSb = JSON.parse(fs.readFileSync(path.join(rotOut, 'storyboard.json'), 'utf8'));
+    assert.strictEqual(rotSb.geometry.aspect_ratio, '9:16');
+    assert.deepStrictEqual(rotSb.geometry.output_resolution, { width: 180, height: 320 });
+    const rotKfDims = ffprobeDims(path.join(rotOut, 'keyframes', 'shot_01.jpg'));
+    assert.strictEqual(rotKfDims.width, 180);
+    assert.strictEqual(rotKfDims.height, 320);
+
+    // Also verify legacy tags.rotate fallback (e.g. older containers/FFmpeg versions)
+    const tagRotMeta = analyzer.probeVideoMetadata(rotatedVideo, {
+      execFn() {
+        return JSON.stringify({
+          streams: [{
+            index: 0,
+            codec_type: 'video',
+            codec_name: 'h264',
+            width: 1920,
+            height: 1080,
+            avg_frame_rate: '30/1',
+            duration: '4.0',
+            disposition: { attached_pic: 0 },
+            tags: { rotate: '270' }
+          }],
+          format: { format_name: 'mp4', duration: '4.0', size: '1024' }
+        });
+      }
+    });
+    assert.strictEqual(tagRotMeta.width, 1080);
+    assert.strictEqual(tagRotMeta.height, 1920);
+    assert.strictEqual(tagRotMeta.aspect_ratio, '9:16');
+
+    const coverJpg = path.join(tmpRoot, 'inputs', 'cover.jpg');
+    const audioCoverM4a = path.join(tmpRoot, 'inputs', 'song_with_cover.m4a');
+    createAudioWithCoverArt(audioCoverM4a, coverJpg);
+    const coverOnlyRes = runCli(['analyze', audioCoverM4a, '--json']);
+    assert.notStrictEqual(coverOnlyRes.status, 0, 'audio with attached_pic cover art must fail as no video stream');
+    assert.strictEqual(JSON.parse(coverOnlyRes.stdout).code, 'ANALYZE_NO_VIDEO_STREAM');
+
+    const coverPlusVideo = path.join(tmpRoot, 'inputs', 'cover_then_video.mp4');
+    createCoverArtBeforeVideoContainer(coverPlusVideo, coverJpg, multiVideo);
+    const cpvOut = path.join(tmpRoot, 'cpv_out');
+    const cpvRes = runCli(['analyze', coverPlusVideo, '--out', cpvOut, '--json']);
+    assert.strictEqual(cpvRes.status, 0, `cover+video analyze failed:\nstdout=${cpvRes.stdout}\nstderr=${cpvRes.stderr}`);
+    const cpvJson = JSON.parse(cpvRes.stdout);
+    assert.strictEqual(cpvJson.metadata.video_codec, 'h264', 'must select real video stream rather than attached_pic mjpeg');
+    assert.strictEqual(cpvJson.metadata.width, 320);
+    assert.strictEqual(cpvJson.metadata.height, 180);
+    assert.strictEqual(cpvJson.detection.shots_count, 3);
+
+    // Verify stream-0 attached_pic skipping and explicit -map 0:<vIdx> / -map 0:<aIdx> propagation
+    const mapSpyOut = path.join(tmpRoot, 'map_spy_out');
+    const mapSpyCalls = [];
+    const mapSpyReport = analyzer.analyzeVideo(multiVideo, {
+      out: mapSpyOut,
+      execFn() {
+        return JSON.stringify({
+          streams: [
+            { index: 0, codec_type: 'video', codec_name: 'mjpeg', width: 200, height: 200, disposition: { attached_pic: 1 } },
+            { index: 1, codec_type: 'video', codec_name: 'h264', width: 320, height: 180, avg_frame_rate: '24/1', duration: '6.0', disposition: { attached_pic: 0 } },
+            { index: 2, codec_type: 'audio', codec_name: 'aac', channels: 1, sample_rate: '44100' }
+          ],
+          format: { format_name: 'mov,mp4', duration: '6.0', size: '4096' }
+        });
+      },
+      spawnFn(bin, args, opts) {
+        mapSpyCalls.push({ bin, args });
+        if (args.includes('null')) {
+          return { status: 0, stderr: '[Parsed_showinfo_2 @ 0x1] n:0 pts_time:2.0\n[Parsed_volumedetect_0 @ 0x1] mean_volume: -20.0 dB\n[Parsed_volumedetect_0 @ 0x1] max_volume: -10.0 dB\n' };
+        }
+        const outTarget = args[args.length - 1];
+        fs.writeFileSync(outTarget, Buffer.from([0xff, 0xd8, 0xff, 0xd9]));
+        return { status: 0, stderr: '' };
+      }
+    });
+    assert.strictEqual(mapSpyReport.metadata.video_stream_index, 1);
+    assert.strictEqual(mapSpyReport.metadata.audio_stream_index, 2);
+    const scanArgs = mapSpyCalls[0].args;
+    assert.ok(scanArgs.includes('-map') && scanArgs.includes('0:1') && scanArgs.includes('0:2'), `scan must map 0:1 and 0:2, got: ${scanArgs.join(' ')}`);
+    const kfArgs = mapSpyCalls[1].args;
+    assert.ok(kfArgs.includes('-map') && kfArgs.includes('0:1'), `keyframe extraction must map 0:1, got: ${kfArgs.join(' ')}`);
+
+    const shiftedTs = path.join(tmpRoot, 'inputs', 'shifted_pts.ts');
+    createNonZeroPtsOffsetVideo(multiVideo, shiftedTs, 10);
+    const ptsOut = path.join(tmpRoot, 'pts_out');
+    const ptsRes = runCli(['analyze', shiftedTs, '--out', ptsOut, '--json']);
+    assert.strictEqual(ptsRes.status, 0, `shifted PTS analyze failed:\nstdout=${ptsRes.stdout}\nstderr=${ptsRes.stderr}`);
+    const ptsJson = JSON.parse(ptsRes.stdout);
+    assert.strictEqual(ptsJson.detection.method, 'scene_detect', 'non-zero start_time clip must still detect scene cuts');
+    assert.strictEqual(ptsJson.detection.raw_cuts_detected, 2);
+    assert.strictEqual(ptsJson.detection.shots_count, 3);
+    assert.ok(ptsJson.audio && ptsJson.audio.silence_total_sec >= 1.2 && ptsJson.audio.silence_total_sec <= 1.8, `expected ~1.5s silence on shifted PTS clip, got ${ptsJson.audio && ptsJson.audio.silence_total_sec}`);
+    console.log('  [PASS] Rotated portrait, attached_pic filtering & non-zero PTS offset verified.\n');
+
+    // =========================================================================
+    // Test 10: keyframesDir symlink escape, file collision & escaping keyframe symlink
+    // =========================================================================
+    console.log('Test 10: keyframesDir symlink escape, non-directory collision & keyframe symlink rejection...');
+    const outsideVictimDir = path.join(tmpRoot, 'outside_victim');
+    fs.mkdirSync(outsideVictimDir, { recursive: true });
+    const victimShot = path.join(outsideVictimDir, 'shot_01.jpg');
+    fs.writeFileSync(victimShot, 'DO_NOT_DELETE', 'utf8');
+
+    const symKfOut = path.join(tmpRoot, 'sym_kf_out');
+    fs.mkdirSync(symKfOut, { recursive: true });
+    fs.symlinkSync(outsideVictimDir, path.join(symKfOut, 'keyframes'));
+    const symKfRes = runCli(['analyze', multiVideo, '--out', symKfOut, '--json']);
+    assert.notStrictEqual(symKfRes.status, 0);
+    assert.strictEqual(JSON.parse(symKfRes.stdout).code, 'ANALYZE_UNSAFE_PATH');
+    assert.strictEqual(fs.readFileSync(victimShot, 'utf8'), 'DO_NOT_DELETE', 'external directory files must not be deleted or overwritten via keyframes symlink');
+
+    const fileKfOut = path.join(tmpRoot, 'file_kf_out');
+    fs.mkdirSync(fileKfOut, { recursive: true });
+    fs.writeFileSync(path.join(fileKfOut, 'keyframes'), 'blocking file', 'utf8');
+    const fileKfRes = runCli(['analyze', multiVideo, '--out', fileKfOut, '--json']);
+    assert.notStrictEqual(fileKfRes.status, 0);
+    assert.strictEqual(JSON.parse(fileKfRes.stdout).code, 'ANALYZE_INVALID_OUTPUT_DIR');
+
+    const symShotOut = path.join(tmpRoot, 'sym_shot_out');
+    fs.mkdirSync(path.join(symShotOut, 'keyframes'), { recursive: true });
+    fs.symlinkSync(victimShot, path.join(symShotOut, 'keyframes', 'shot_01.jpg'));
+    const symShotRes = runCli(['analyze', multiVideo, '--out', symShotOut, '--json']);
+    assert.notStrictEqual(symShotRes.status, 0);
+    assert.strictEqual(JSON.parse(symShotRes.stdout).code, 'ANALYZE_UNSAFE_PATH');
+    assert.strictEqual(fs.readFileSync(victimShot, 'utf8'), 'DO_NOT_DELETE', 'escaping keyframe symlink target must remain untouched');
+    console.log('  [PASS] Symlink escape & non-directory collision guards verified.\n');
 
     console.log('=== ALL VIDEOGEN ANALYZE TESTS PASSED ===\n');
   } finally {

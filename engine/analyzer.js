@@ -92,10 +92,91 @@ function formatDisplayPath(targetPath, workspaceDir = config.WORKSPACE_DIR) {
   const resolvedTarget = path.resolve(String(targetPath || ''));
   const resolvedWs = path.resolve(String(workspaceDir || config.WORKSPACE_DIR));
   const rel = path.relative(resolvedWs, resolvedTarget).replace(/\\/g, '/');
-  if (rel && rel !== '..' && !rel.startsWith('../') && !path.isAbsolute(rel)) {
+  if (rel === '') {
+    return '.';
+  }
+  if (rel !== '..' && !rel.startsWith('../') && !path.isAbsolute(rel)) {
     return rel;
   }
   return capabilities.maskPathValue(resolvedTarget);
+}
+
+function neutralizePlaceholders(value) {
+  let out = String(value || '');
+  while (/\$\{[^}]+\}/.test(out)) {
+    out = out.replace(/\$\{([^}]+)\}/g, '$1');
+  }
+  return out;
+}
+
+function isAttachedPicStream(stream) {
+  return Boolean(stream && stream.disposition && Number(stream.disposition.attached_pic) === 1);
+}
+
+function extractStreamRotation(stream) {
+  if (!stream || typeof stream !== 'object') return 0;
+  if (Array.isArray(stream.side_data_list)) {
+    for (const sd of stream.side_data_list) {
+      if (sd && sd.rotation !== undefined && sd.rotation !== null) {
+        const rot = Number(sd.rotation);
+        if (Number.isFinite(rot)) return rot;
+      }
+    }
+  }
+  if (stream.tags && typeof stream.tags === 'object') {
+    for (const [k, v] of Object.entries(stream.tags)) {
+      if (String(k).toLowerCase() === 'rotate' && v !== undefined && v !== null) {
+        const rot = Number(v);
+        if (Number.isFinite(rot)) return rot;
+      }
+    }
+  }
+  return 0;
+}
+
+function assertSafeWritePath(targetPath, baseDir = null) {
+  try {
+    const opts = baseDir ? { baseDir } : {};
+    lifecycle.assertSafeWriteTarget(targetPath, opts);
+  } catch (err) {
+    throw createAnalyzeError(
+      'ANALYZE_UNSAFE_PATH',
+      capabilities.maskPathValue(err.message),
+      { fixHint: 'Choose non-symlink output paths inside your workspace or temp directory.' }
+    );
+  }
+}
+
+function assertSafeSubdirectory(dirPath, baseDir) {
+  assertSafeWritePath(dirPath, baseDir);
+  let stat = null;
+  try {
+    stat = fs.lstatSync(dirPath);
+  } catch (err) {
+    if (!err || err.code !== 'ENOENT') {
+      throw createAnalyzeError(
+        'ANALYZE_INVALID_OUTPUT_DIR',
+        `Cannot inspect output directory "${capabilities.maskPathValue(dirPath)}": ${capabilities.maskPathValue(err.message)}`,
+        { fixHint: 'Choose a clean, writable --out directory.' }
+      );
+    }
+  }
+  if (stat) {
+    if (stat.isSymbolicLink()) {
+      throw createAnalyzeError(
+        'ANALYZE_UNSAFE_PATH',
+        `Refusing to use symlinked output subdirectory: "${capabilities.maskPathValue(dirPath)}".`,
+        { fixHint: 'Remove the symlink or choose a clean --out directory.' }
+      );
+    }
+    if (!stat.isDirectory()) {
+      throw createAnalyzeError(
+        'ANALYZE_INVALID_OUTPUT_DIR',
+        `Output subdirectory target exists and is not a directory: "${capabilities.maskPathValue(dirPath)}".`,
+        { fixHint: 'Remove the conflicting file or choose a clean --out directory.' }
+      );
+    }
+  }
 }
 
 /**
@@ -259,7 +340,7 @@ function probeVideoMetadata(resolvedVideoPath, options = {}) {
   try {
     raw = execFn('ffprobe', [
       '-v', 'error',
-      '-show_entries', 'stream=index,codec_type,codec_name,width,height,r_frame_rate,avg_frame_rate,duration,channels,sample_rate,pix_fmt',
+      '-show_entries', 'stream=index,codec_type,codec_name,width,height,r_frame_rate,avg_frame_rate,duration,channels,sample_rate,pix_fmt:stream_disposition=attached_pic:stream_side_data=rotation:stream_tags=rotate',
       '-show_entries', 'format=format_name,duration,size',
       '-of', 'json',
       config.toWinPath(resolvedVideoPath)
@@ -288,7 +369,7 @@ function probeVideoMetadata(resolvedVideoPath, options = {}) {
   }
 
   const streams = Array.isArray(parsed.streams) ? parsed.streams : [];
-  const videoStream = streams.find(s => s && s.codec_type === 'video') || null;
+  const videoStream = streams.find(s => s && s.codec_type === 'video' && !isAttachedPicStream(s)) || null;
   const audioStream = streams.find(s => s && s.codec_type === 'audio') || null;
 
   if (!videoStream) {
@@ -299,8 +380,18 @@ function probeVideoMetadata(resolvedVideoPath, options = {}) {
     );
   }
 
-  const width = Number(videoStream.width) || 0;
-  const height = Number(videoStream.height) || 0;
+  const codedWidth = Number(videoStream.width) || 0;
+  const codedHeight = Number(videoStream.height) || 0;
+  const rotation = extractStreamRotation(videoStream);
+  const swapDims = Math.abs(Math.round(rotation)) % 180 === 90;
+  const width = swapDims ? codedHeight : codedWidth;
+  const height = swapDims ? codedWidth : codedHeight;
+  const videoStreamIndex = videoStream.index !== undefined && videoStream.index !== null && Number.isInteger(Number(videoStream.index)) && Number(videoStream.index) >= 0
+    ? Number(videoStream.index)
+    : null;
+  const audioStreamIndex = audioStream && audioStream.index !== undefined && audioStream.index !== null && Number.isInteger(Number(audioStream.index)) && Number(audioStream.index) >= 0
+    ? Number(audioStream.index)
+    : null;
   const formatDuration = parseFloat(parsed.format && parsed.format.duration);
   const videoDuration = parseFloat(videoStream.duration);
   const durationSec = Number.isFinite(formatDuration) && formatDuration > 0
@@ -327,12 +418,15 @@ function probeVideoMetadata(resolvedVideoPath, options = {}) {
     duration_sec: durationSec,
     width,
     height,
+    rotation,
     fps,
     aspect_ratio: mapAspectRatio(width, height),
     resolution: mapResolutionTier(width, height),
     video_codec: videoStream.codec_name || null,
     audio_codec: audioStream ? (audioStream.codec_name || null) : null,
     has_audio: Boolean(audioStream),
+    video_stream_index: videoStreamIndex,
+    audio_stream_index: audioStreamIndex,
     audio_channels: audioStream && Number(audioStream.channels) > 0 ? Number(audioStream.channels) : null,
     audio_sample_rate: audioStream && Number(audioStream.sample_rate) > 0 ? Number(audioStream.sample_rate) : null,
     pix_fmt: videoStream.pix_fmt || null,
@@ -561,15 +655,19 @@ function resolveDefaultOutDir(resolvedVideoPath, workspaceDir) {
 /**
  * Extract a representative JPEG keyframe for a single shot with fast-seek -> accurate-seek -> frame-0 fallback.
  */
-function extractShotKeyframe(resolvedVideoPath, targetSec, outJpgPath, spawnFn) {
+function extractShotKeyframe(resolvedVideoPath, targetSec, outJpgPath, spawnFn, options = {}) {
   const winIn = config.toWinPath(resolvedVideoPath);
   const winOut = config.toWinPath(outJpgPath);
   const tsStr = roundMetric(Math.max(0, targetSec), 3).toFixed(3);
+  const videoStreamIndex = options && Number.isInteger(options.videoStreamIndex) && options.videoStreamIndex >= 0
+    ? options.videoStreamIndex
+    : null;
+  const mapArgs = videoStreamIndex !== null ? ['-map', `0:${videoStreamIndex}`] : [];
 
   const attempts = [
-    ['-nostdin', '-y', '-v', 'error', '-ss', tsStr, '-i', winIn, '-frames:v', '1', '-q:v', '2', '-update', '1', winOut],
-    ['-nostdin', '-y', '-v', 'error', '-i', winIn, '-ss', tsStr, '-frames:v', '1', '-q:v', '2', '-update', '1', winOut],
-    ['-nostdin', '-y', '-v', 'error', '-i', winIn, '-frames:v', '1', '-q:v', '2', '-update', '1', winOut]
+    ['-nostdin', '-y', '-v', 'error', '-ss', tsStr, '-i', winIn, ...mapArgs, '-frames:v', '1', '-q:v', '2', '-update', '1', winOut],
+    ['-nostdin', '-y', '-v', 'error', '-i', winIn, '-ss', tsStr, ...mapArgs, '-frames:v', '1', '-q:v', '2', '-update', '1', winOut],
+    ['-nostdin', '-y', '-v', 'error', '-i', winIn, ...mapArgs, '-frames:v', '1', '-q:v', '2', '-update', '1', winOut]
   ];
 
   let lastErr = '';
@@ -665,7 +763,7 @@ function buildSkeletonStoryboard({
   const rawStem = path.basename(resolvedVideoPath, path.extname(resolvedVideoPath));
   const safeStem = config.sanitizeIdentifier(rawStem, 'reference_video');
   const projectSlug = config.sanitizeIdentifier(`analyzed_${safeStem}`, 'analyzed_reference');
-  const humanTitle = rawStem.replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim() || 'Reference Video';
+  const humanTitle = neutralizePlaceholders(rawStem).replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim() || 'Reference Video';
   const hasActiveAudio = Boolean(metadata.has_audio);
 
   const avgDurationSec = roundMetric(
@@ -725,8 +823,8 @@ function buildSkeletonStoryboard({
       targets: ['stage_only']
     },
     analysis: {
-      source_video: formatDisplayPath(resolvedVideoPath, workspaceDir),
-      contact_sheet: contactSheetDisplayPath,
+      source_video: neutralizePlaceholders(formatDisplayPath(resolvedVideoPath, workspaceDir)),
+      contact_sheet: neutralizePlaceholders(contactSheetDisplayPath),
       threshold: detection.threshold,
       detection_mode: detection.method,
       has_audio: metadata.has_audio,
@@ -742,7 +840,7 @@ function buildSkeletonStoryboard({
         duration_sec: s.duration_sec,
         start_sec: s.start_sec,
         end_sec: s.end_sec,
-        keyframe: s.keyframe_path,
+        keyframe: neutralizePlaceholders(s.keyframe_path),
         prompt: `TODO: Describe ${s.id} (${s.start_sec.toFixed(2)}s - ${s.end_sec.toFixed(2)}s) from contact_sheet.jpg tile #${s.index} — visual subject, action, camera movement, lighting, and atmosphere. CLEAN FOOTAGE ONLY. STRICTLY NO ON-SCREEN TEXT. AUDIO: SFX ONLY.`
       };
       if (hasActiveAudio) {
@@ -850,12 +948,34 @@ function analyzeVideo(videoPath, options = {}) {
     resolvedOutDir = resolveDefaultOutDir(resolvedVideo, workspaceDir);
   }
 
-  if (fs.existsSync(resolvedOutDir) && !fs.statSync(resolvedOutDir).isDirectory()) {
-    throw createAnalyzeError(
-      'ANALYZE_INVALID_OUTPUT_DIR',
-      `--out target exists and is not a directory: "${capabilities.maskPathValue(resolvedOutDir)}".`,
-      { fixHint: 'Pass a directory path to --out.' }
-    );
+  let outLstat = null;
+  try {
+    outLstat = fs.lstatSync(resolvedOutDir);
+  } catch (err) {
+    if (!err || err.code !== 'ENOENT') {
+      throw createAnalyzeError(
+        'ANALYZE_INVALID_OUTPUT_DIR',
+        `Cannot inspect --out directory: ${capabilities.maskPathValue(err.message)}`,
+        { fixHint: 'Pass a directory path to --out.' }
+      );
+    }
+  }
+  if (outLstat) {
+    let isDir = outLstat.isDirectory();
+    if (outLstat.isSymbolicLink()) {
+      try {
+        isDir = fs.statSync(resolvedOutDir).isDirectory();
+      } catch {
+        isDir = false;
+      }
+    }
+    if (!isDir) {
+      throw createAnalyzeError(
+        'ANALYZE_INVALID_OUTPUT_DIR',
+        `--out target exists and is not a directory: "${capabilities.maskPathValue(resolvedOutDir)}".`,
+        { fixHint: 'Pass a directory path to --out.' }
+      );
+    }
   }
 
   // Validate & resolve --storyboard path
@@ -885,19 +1005,12 @@ function analyzeVideo(videoPath, options = {}) {
   const contactSheetPath = path.join(resolvedOutDir, 'contact_sheet.jpg');
   const analysisJsonPath = path.join(resolvedOutDir, 'analysis.json');
   const keyframesDir = path.join(resolvedOutDir, 'keyframes');
+  const sbBaseDir = config.isPathContained(resolvedOutDir, resolvedStoryboardPath) ? resolvedOutDir : null;
 
-  // Verify symlink-safe write targets before creating directories
-  try {
-    lifecycle.assertSafeWriteTarget(contactSheetPath);
-    lifecycle.assertSafeWriteTarget(analysisJsonPath);
-    lifecycle.assertSafeWriteTarget(resolvedStoryboardPath);
-  } catch (err) {
-    throw createAnalyzeError(
-      'ANALYZE_UNSAFE_PATH',
-      capabilities.maskPathValue(err.message),
-      { fixHint: 'Choose non-symlink output paths inside your workspace or temp directory.' }
-    );
-  }
+  assertSafeWritePath(contactSheetPath, resolvedOutDir);
+  assertSafeWritePath(analysisJsonPath, resolvedOutDir);
+  assertSafeWritePath(resolvedStoryboardPath, sbBaseDir);
+  assertSafeSubdirectory(keyframesDir, resolvedOutDir);
 
   // 2. FFprobe metadata extraction
   const metadata = probeVideoMetadata(resolvedVideo, { execFn });
@@ -906,11 +1019,21 @@ function analyzeVideo(videoPath, options = {}) {
   const ffmpegScanArgs = [
     '-nostdin',
     '-v', 'info',
-    '-i', config.toWinPath(resolvedVideo),
-    '-vf', `select='gt(scene,${threshold})',showinfo`
+    '-i', config.toWinPath(resolvedVideo)
   ];
+  if (metadata.video_stream_index !== null && metadata.video_stream_index !== undefined) {
+    ffmpegScanArgs.push('-map', `0:${metadata.video_stream_index}`);
+  }
+  ffmpegScanArgs.push('-vf', `setpts=PTS-STARTPTS,select='gt(scene,${threshold})',showinfo`);
   if (metadata.has_audio) {
-    ffmpegScanArgs.push('-af', `volumedetect,silencedetect=n=${SILENCE_NOISE_DB}:d=${SILENCE_MIN_DUR_SEC}`);
+    if (metadata.audio_stream_index !== null && metadata.audio_stream_index !== undefined) {
+      ffmpegScanArgs.push('-map', `0:${metadata.audio_stream_index}`);
+    } else if (metadata.video_stream_index !== null && metadata.video_stream_index !== undefined) {
+      ffmpegScanArgs.push('-map', '0:a:0');
+    }
+    ffmpegScanArgs.push('-af', `asetpts=PTS-STARTPTS,volumedetect,silencedetect=n=${SILENCE_NOISE_DB}:d=${SILENCE_MIN_DUR_SEC}`);
+  } else {
+    ffmpegScanArgs.push('-an');
   }
   ffmpegScanArgs.push('-f', 'null', '-');
 
@@ -955,24 +1078,35 @@ function analyzeVideo(videoPath, options = {}) {
   }
 
   // 4. Prepare output directories & extract per-shot keyframes
+  assertSafeSubdirectory(keyframesDir, resolvedOutDir);
   fs.mkdirSync(keyframesDir, { recursive: true });
-  fs.mkdirSync(path.dirname(resolvedStoryboardPath), { recursive: true });
-  try {
-    lifecycle.assertSafeWriteTarget(contactSheetPath);
-    lifecycle.assertSafeWriteTarget(analysisJsonPath);
-    lifecycle.assertSafeWriteTarget(resolvedStoryboardPath);
-  } catch (err) {
-    throw createAnalyzeError('ANALYZE_UNSAFE_PATH', capabilities.maskPathValue(err.message));
+  const sbParentDir = path.dirname(resolvedStoryboardPath);
+  if (fs.existsSync(sbParentDir) && !fs.statSync(sbParentDir).isDirectory()) {
+    throw createAnalyzeError(
+      'ANALYZE_INVALID_STORYBOARD_PATH',
+      `--storyboard parent path exists and is not a directory: "${capabilities.maskPathValue(sbParentDir)}".`,
+      { fixHint: 'Pass a JSON file path inside a valid directory to --storyboard.' }
+    );
   }
+  fs.mkdirSync(sbParentDir, { recursive: true });
+  assertSafeSubdirectory(keyframesDir, resolvedOutDir);
+  assertSafeWritePath(contactSheetPath, resolvedOutDir);
+  assertSafeWritePath(analysisJsonPath, resolvedOutDir);
+  assertSafeWritePath(resolvedStoryboardPath, sbBaseDir);
 
   // Clean stale shot_*.jpg keyframes from any prior run in the same --out directory
-  try {
-    for (const entry of fs.readdirSync(keyframesDir)) {
-      if (/^shot_\d+\.jpg$/i.test(entry)) {
-        fs.unlinkSync(path.join(keyframesDir, entry));
-      }
+  for (const entry of fs.readdirSync(keyframesDir)) {
+    if (/^shot_\d+\.jpg$/i.test(entry)) {
+      const entryPath = path.join(keyframesDir, entry);
+      assertSafeWritePath(entryPath, resolvedOutDir);
+      try {
+        const entryStat = fs.lstatSync(entryPath);
+        if (entryStat.isFile() || entryStat.isSymbolicLink()) {
+          fs.unlinkSync(entryPath);
+        }
+      } catch {}
     }
-  } catch {}
+  }
 
   const padWidth = Math.max(2, String(segResult.segments.length).length);
   const shots = [];
@@ -985,8 +1119,10 @@ function analyzeVideo(videoPath, options = {}) {
       3
     );
     const kfAbsPath = path.join(keyframesDir, `${id}.jpg`);
-    lifecycle.assertSafeWriteTarget(kfAbsPath);
-    extractShotKeyframe(resolvedVideo, keyframeTimeSec, kfAbsPath, spawnFn);
+    assertSafeWritePath(kfAbsPath, resolvedOutDir);
+    extractShotKeyframe(resolvedVideo, keyframeTimeSec, kfAbsPath, spawnFn, {
+      videoStreamIndex: metadata.video_stream_index
+    });
 
     shots.push({
       id,
@@ -1066,7 +1202,8 @@ function analyzeVideo(videoPath, options = {}) {
     );
   }
 
-  lifecycle.writeFileAtomically(resolvedStoryboardPath, JSON.stringify(storyboard, null, 2) + '\n', 'utf8');
+  const sbWriteOpts = sbBaseDir ? { encoding: 'utf8', baseDir: sbBaseDir } : { encoding: 'utf8' };
+  lifecycle.writeFileAtomically(resolvedStoryboardPath, JSON.stringify(storyboard, null, 2) + '\n', sbWriteOpts);
 
   const result = {
     ok: true,
@@ -1090,7 +1227,10 @@ function analyzeVideo(videoPath, options = {}) {
     next_step: `Inspect ${contactSheetDisplayPath}, populate shot prompts in ${storyboardDisplayPath}, then run: ./videogen validate ${storyboardDisplayPath} --json`
   };
 
-  lifecycle.writeFileAtomically(analysisJsonPath, JSON.stringify(result, null, 2) + '\n', 'utf8');
+  lifecycle.writeFileAtomically(analysisJsonPath, JSON.stringify(result, null, 2) + '\n', {
+    encoding: 'utf8',
+    baseDir: resolvedOutDir
+  });
 
   return result;
 }
