@@ -174,7 +174,13 @@ silent-cinema (which use different timing models), no sidecar is automatically
 generated; use `subs` and verify the timing against the final video before
 staging. `--stage-only` copies an existing episode-scoped VTT into the bundle
 and lists it under `metadata.json` → `artifacts.subtitles`, without uploading it.
-Regenerate captions after changing the storyboard or clip timings.
+Regenerate captions after changing the storyboard or clip timings. If the same
+bundle is staged again without a WebVTT source (or with export disabled), a
+sidecar named by its previous metadata is moved with that metadata to a unique
+`output/.stage-vtt-backup-*/` directory, outside `ready_to_publish`. The original
+render sidecar is untouched. An unmanaged or symlinked subtitle is never moved or overwritten;
+staging reports an error instead of silently mixing old and new artifacts. Use
+only files named in the current bundle's `metadata.json` for manual publication.
 
 
 ## 📖 Storyboard Specification (SSOT)

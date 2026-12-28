@@ -107,6 +107,46 @@ function copyFileAtomically(srcPath, destPath, options = {}) {
   }
 }
 
+// Only a prior bundle's own metadata authorizes moving its generated sidecar.
+function findOwnedStagedVtt({ outputDir, bundleDir, channel, storyboardId }) {
+  const subtitlePath = path.join(bundleDir, 'subtitles.vtt');
+  let stat;
+  try {
+    stat = fs.lstatSync(subtitlePath);
+  } catch (err) {
+    if (err.code === 'ENOENT') return null;
+    throw err;
+  }
+  const realOutput = fs.realpathSync(outputDir);
+  if (!stat.isFile() || fs.realpathSync(bundleDir) !== path.join(realOutput, 'ready_to_publish', channel, storyboardId)) {
+    throw new Error('[Stage Export Error] Unsafe staged WebVTT path');
+  }
+
+  const metadataPath = path.join(bundleDir, 'metadata.json');
+  let previousMetadata;
+  let previous;
+  try {
+    if (!fs.lstatSync(metadataPath).isFile()) throw new Error('Metadata is not a regular file');
+    previousMetadata = fs.readFileSync(metadataPath);
+    previous = JSON.parse(previousMetadata.toString('utf8'));
+  } catch {
+    throw new Error('[Stage Export Error] Unmanaged staged WebVTT; move it out of the bundle before restaging');
+  }
+  if (!previous || previous.storyboardId !== storyboardId || previous.channel !== channel || previous.artifacts?.subtitles !== 'subtitles.vtt') {
+    throw new Error('[Stage Export Error] Unmanaged staged WebVTT; move it out of the bundle before restaging');
+  }
+  return { subtitlePath, previousMetadata };
+}
+
+function archiveOwnedStagedVtt(previous, outputDir) {
+  // Unique backup outside ready_to_publish; a manual publisher sees only current artifacts.
+  const backupDir = fs.mkdtempSync(path.join(path.resolve(outputDir), '.stage-vtt-backup-'));
+  fs.writeFileSync(path.join(backupDir, 'metadata.json'), previous.previousMetadata, { flag: 'wx' });
+  const backupPath = path.join(backupDir, 'subtitles.vtt');
+  fs.renameSync(previous.subtitlePath, backupPath);
+  return backupPath;
+}
+
 function findNewestImageInDir(dirPath) {
   if (!dirPath || !fs.existsSync(dirPath)) return null;
   const exts = new Set(['.jpg', '.jpeg', '.png', '.webp']);
@@ -387,6 +427,28 @@ function stagePublishBundle(options = {}) {
     throw new Error(`[Stage Export Error] Bundle directory escapes ready_to_publish root: ${bundleDir}`);
   }
 
+  // Do not fall back to global subtitles: they may belong to another episode.
+  let vttSource = null;
+  if (require('./subtitles').isWebVttEnabled(sb)) {
+    const episodeId = config.sanitizeIdentifier(String(sb.series_id || (sb.project && sb.project.id) || sb.project_name || safeStoryboardId), 'storyboard');
+    const episodeDir = path.resolve(rendersDir, episodeId);
+    const candidate = path.join(episodeDir, 'subtitles.vtt');
+    if (fs.existsSync(candidate)) {
+      const realRenders = fs.realpathSync(rendersDir);
+      if (fs.realpathSync(episodeDir) !== path.join(realRenders, episodeId) || !fs.lstatSync(candidate).isFile()) {
+        throw new Error('[Stage Export Error] Unsafe episode WebVTT source');
+      }
+      vttSource = candidate;
+    }
+  }
+
+  // A disabled or absent source cannot leave an earlier caption in this bundle.
+  // Validate ownership before updating video, thumbnail or metadata.
+  const ownedVtt = findOwnedStagedVtt({
+    outputDir, bundleDir, channel: safeChannel, storyboardId: safeStoryboardId
+  });
+  const previousVtt = vttSource ? null : ownedVtt;
+
   fs.mkdirSync(bundleDir, { recursive: true });
 
   const destVideo = path.join(bundleDir, 'video.mp4');
@@ -407,21 +469,8 @@ function stagePublishBundle(options = {}) {
     extractFallbackThumbnail
   });
 
-  // Do not fall back to global subtitles: they may belong to another episode.
-  let stagedVtt = null;
-  if (require('./subtitles').isWebVttEnabled(sb)) {
-    const episodeId = config.sanitizeIdentifier(String(sb.series_id || (sb.project && sb.project.id) || sb.project_name || safeStoryboardId), 'storyboard');
-    const episodeDir = path.resolve(rendersDir, episodeId);
-    const candidate = path.join(episodeDir, 'subtitles.vtt');
-    if (fs.existsSync(candidate)) {
-      const realRenders = fs.realpathSync(rendersDir);
-      if (fs.realpathSync(episodeDir) !== path.join(realRenders, episodeId) || !fs.lstatSync(candidate).isFile()) {
-        throw new Error('[Stage Export Error] Unsafe episode WebVTT source');
-      }
-      stagedVtt = path.join(bundleDir, 'subtitles.vtt');
-      copyFileAtomically(candidate, stagedVtt, { baseDir: readyRoot });
-    }
-  }
+  const stagedVtt = vttSource ? path.join(bundleDir, 'subtitles.vtt') : null;
+  if (stagedVtt) copyFileAtomically(vttSource, stagedVtt, { baseDir: readyRoot });
 
   const resolvedTitle = sanitizeMetadataText(
     explicitTitle ||
@@ -474,7 +523,21 @@ function stagePublishBundle(options = {}) {
   };
 
   const destMeta = path.join(bundleDir, 'metadata.json');
-  lifecycle.writeFileAtomically(destMeta, `${JSON.stringify(metadata, null, 2)}\n`, 'utf8');
+  const backupPath = previousVtt ? archiveOwnedStagedVtt(previousVtt, outputDir) : null;
+  try {
+    lifecycle.writeFileAtomically(destMeta, `${JSON.stringify(metadata, null, 2)}\n`, 'utf8');
+  } catch (err) {
+    if (backupPath) {
+      try {
+        // Do not overwrite a file that appeared while restaging; the backup is retained.
+        fs.copyFileSync(backupPath, previousVtt.subtitlePath, fs.constants.COPYFILE_EXCL);
+      } catch (restoreErr) {
+        throw new Error(`[Stage Export Error] Failed to update metadata: ${err.message}. Previous WebVTT retained at ${backupPath}: ${restoreErr.message}`, { cause: err });
+      }
+    }
+    throw err;
+  }
+  if (backupPath) console.log(`[-] Previous staged WebVTT preserved at: ${backupPath}`);
 
   return {
     dir: bundleDir,
