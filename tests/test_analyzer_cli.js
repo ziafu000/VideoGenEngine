@@ -11,6 +11,9 @@
  *   5. Longer 0-cut video -> uniform slicing fallback respecting --max-shots + very short video edge case
  *   6. Human-readable CLI output & --help documentation
  *   7. Fail-closed error handling, security path traversal guards, home-path masking & structured --json errors
+ *   8. Behavioral argv-only shell-metacharacter safety, ${...} placeholder filenames & --out .
+ *   9. Rotated portrait metadata, attached_pic stream filtering & non-zero PTS offset
+ *  10. keyframesDir symlink escape, non-directory collision & keyframe symlink rejection
  */
 
 const assert = require('assert');

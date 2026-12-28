@@ -262,7 +262,7 @@ npm test
 - **Core, Schema & Onboarding:** `schema_v2.json` validation, JSON-Pointer linter, `doctor`/`providers`/`init`/`plan --json`, external CWD workspace resolution, atomic lockfiles, and content-hash caching.
 - **Visual & Media Providers:** Unified Provider Registry 5-level override chain, headless `gemini` (Interactions + Files API mock), HTTP `gateway` (image/video/LLM + SSRF guards), keyless `open-media` license/attribution verification, and `google-flow` DOM/ingredient helpers.
 - **Local & Cloud TTS:** Modular TTS registry, `provider: "auto"` language/hardware routing, `chatterbox`/`vieneu`/`omnivoice`/`qwen3-tts`/`kokoro`/`f5-tts`/`elevenlabs` adapters, structured `TTS_MISSING_DEP` errors, and MD5 anti-doubling guards.
-- **3D Previz, Compositor & QC:** Forma `.glb` + Blender previz/lookdev, `./videogen refsheet`, single-pass FFmpeg assembly, 2-pass `loudnorm`, ASS/SRT subtitles, HyperFrames overlays, FFmpeg QC gate, and `--max-paid-calls` single-submit safety.
+- **3D Previz, Compositor & QC:** Forma `.glb` + Blender previz/lookdev, `./videogen analyze`, `./videogen refsheet`, single-pass FFmpeg assembly, 2-pass `loudnorm`, ASS/SRT subtitles, HyperFrames overlays, FFmpeg QC gate, and `--max-paid-calls` single-submit safety.
 - **Publishing Bridges:** Isolated render/publish CDP preflight, fail-closed channel locks, YouTube/Facebook/TikTok upload helpers, pacing jitter, circuit breakers, `--stage-only`, and episode-scoped archival.
 - **Security, Packaging & Zero-Leak:** `.githooks/pre-commit` & `doctor` Zero-Leak parity, RCE/path-traversal/secret-redaction guards, zero-dep `package.json`, and `npm pack --dry-run` tarball allowlist checks.
 

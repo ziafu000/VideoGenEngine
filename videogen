@@ -60,7 +60,7 @@ const pipelineLoop = require('./engine/pipeline_loop');
  * Validate CLI flags for a subcommand and reject any unrecognized options cleanly.
  * @param {string} cmdName
  * @param {string[]} argList
- * @param {{ boolFlags?: string[], valueFlags?: string[] }} spec
+ * @param {{ boolFlags?: string[], valueFlags?: string[], jsonErrorCode?: string|null }} spec
  * @returns {{ positional: string[], values: Record<string, string>, flags: Set<string> }}
  */
 function parseAndValidateFlags(cmdName, argList = [], { boolFlags = [], valueFlags = [], jsonErrorCode = null } = {}) {
