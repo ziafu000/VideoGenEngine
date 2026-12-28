@@ -17,6 +17,7 @@
  *   ./videogen subs <storyboard>           Generate Dual-Zone or Kinetic Shorts ASS subtitles
  *   ./videogen assemble <storyboard>       Composite clips/stills, mix audio, burn subtitles
  *   ./videogen qc <video> [--storyboard]   Pre-upload FFmpeg quality gate (black/freeze/silence)
+ *   ./videogen analyze <video> [opts]      Analyze reference video -> contact sheet & schema_v2 skeleton
  *   ./videogen refsheet <imgs...> [opts]   Compose 2-9 reference images into a 16:9 or 9:16 contact sheet
  *   ./videogen verify <video> [timestamps] Extract verification keyframes
  *   ./videogen archive <storyboard>        Archive materials & master to configured storage
@@ -42,6 +43,7 @@ const tts = require('./engine/tts');
 const subtitles = require('./engine/subtitles');
 const compositor = require('./engine/compositor');
 const qc = require('./engine/qc');
+const analyzer = require('./engine/analyzer');
 const refsheet = require('./engine/refsheet');
 const archive = require('./engine/archive');
 const youtube = require('./engine/youtube');
@@ -58,16 +60,31 @@ const pipelineLoop = require('./engine/pipeline_loop');
  * Validate CLI flags for a subcommand and reject any unrecognized options cleanly.
  * @param {string} cmdName
  * @param {string[]} argList
- * @param {{ boolFlags?: string[], valueFlags?: string[] }} spec
+ * @param {{ boolFlags?: string[], valueFlags?: string[], jsonErrorCode?: string|null }} spec
  * @returns {{ positional: string[], values: Record<string, string>, flags: Set<string> }}
  */
-function parseAndValidateFlags(cmdName, argList = [], { boolFlags = [], valueFlags = [] } = {}) {
+function parseAndValidateFlags(cmdName, argList = [], { boolFlags = [], valueFlags = [], jsonErrorCode = null } = {}) {
   const boolSet = new Set(boolFlags);
   const valueSet = new Set(valueFlags);
   const positional = [];
   const values = {};
   const flags = new Set();
   const stripQ = (v) => String(v || '').replace(/^["']|["']$/g, '').trim();
+  const wantsJsonError = Boolean(jsonErrorCode && boolSet.has('--json') && argList.includes('--json'));
+  const failFlag = (message) => {
+    if (wantsJsonError) {
+      process.stdout.write(JSON.stringify({
+        ok: false,
+        code: jsonErrorCode,
+        error: message,
+        fix_hint: `Run "./videogen --help" to see supported options for "${cmdName}".`,
+        next_step: `./videogen --help`
+      }) + '\n');
+    } else {
+      console.error(`[!] ${message}`);
+    }
+    process.exit(1);
+  };
 
   for (let i = 0; i < argList.length; i++) {
     const tok = argList[i];
@@ -87,33 +104,28 @@ function parseAndValidateFlags(cmdName, argList = [], { boolFlags = [], valueFla
       if (valueSet.has(flagName)) {
         const parsedVal = stripQ(tok.slice(eqIdx + 1));
         if (!parsedVal) {
-          console.error(`[!] Missing value for flag "${flagName}" on "${cmdName}". Run "./videogen --help" for usage.`);
-          process.exit(1);
+          failFlag(`Missing value for flag "${flagName}" on "${cmdName}". Run "./videogen --help" for usage.`);
         }
         values[flagName] = parsedVal;
         continue;
       }
-      console.error(`[!] Unknown flag for "${cmdName}": ${tok}. Run "./videogen --help" to see supported options.`);
-      process.exit(1);
+      failFlag(`Unknown flag for "${cmdName}": ${tok}. Run "./videogen --help" to see supported options.`);
     }
 
     if (valueSet.has(tok)) {
       const nextTok = argList[i + 1];
       if (i + 1 >= argList.length || nextTok.startsWith('--') || /^-[a-zA-Z]/.test(nextTok)) {
-        console.error(`[!] Missing value for flag "${tok}" on "${cmdName}". Run "./videogen --help" for usage.`);
-        process.exit(1);
+        failFlag(`Missing value for flag "${tok}" on "${cmdName}". Run "./videogen --help" for usage.`);
       }
       const parsedVal = stripQ(argList[++i]);
       if (!parsedVal) {
-        console.error(`[!] Missing value for flag "${tok}" on "${cmdName}". Run "./videogen --help" for usage.`);
-        process.exit(1);
+        failFlag(`Missing value for flag "${tok}" on "${cmdName}". Run "./videogen --help" for usage.`);
       }
       values[tok] = parsedVal;
       continue;
     }
 
-    console.error(`[!] Unknown flag for "${cmdName}": ${tok}. Run "./videogen --help" to see supported options.`);
-    process.exit(1);
+    failFlag(`Unknown flag for "${cmdName}": ${tok}. Run "./videogen --help" to see supported options.`);
   }
 
   return { positional, values, flags };
@@ -254,6 +266,13 @@ Commands:
       Run deterministic 0-dependency FFmpeg post-render content quality checks
       (ffprobe container/stream/duration + blackdetect, freezedetect, silencedetect).
       Mode-aware for silent-cinema (tts: false) and static-cuts/image-mode storyboards.
+
+  ./videogen analyze <video-path> [--out=<dir>] [--storyboard=<path>] [--threshold=<0.0-1.0>] [--max-shots=<n>] [--json]
+      Headless 0-dependency reference video analyzer powered by FFprobe & FFmpeg:
+      extracts container/stream metadata, detects shot cuts (with single-shot or
+      uniform fallback), extracts per-shot keyframes, composes a tiled
+      contact_sheet.jpg, summarizes audio volume/silence pacing, and generates a
+      valid schema_v2.json skeleton storyboard ready for AI agents.
 
   ./videogen refsheet <img1> <img2> [...img9] [--images=a.png,b.png,...] [--labels='Hero,Rival,...'] [--aspect=16:9|9:16] [--out=<path>] [--json]
       Compose 2 to 9 reference images into a clean, text-free high-resolution
@@ -1065,6 +1084,62 @@ async function main() {
           console.log(`    Next step: ${report.next_step}`);
         }
         if (!report.ok) process.exit(1);
+        break;
+      }
+
+      case 'analyze': {
+        const parsed = parseAndValidateFlags('analyze', args.slice(1), {
+          boolFlags: ['--json'],
+          valueFlags: ['--out', '--storyboard', '--threshold', '--max-shots'],
+          jsonErrorCode: 'ANALYZE_INVALID_FLAG'
+        });
+        const asJson = parsed.flags.has('--json');
+        try {
+          if (parsed.positional.length > 1) {
+            const err = new Error(`Unexpected extra positional argument(s) for "analyze": ${parsed.positional.slice(1).join(' ')}.`);
+            err.code = 'ANALYZE_TOO_MANY_ARGUMENTS';
+            err.fix_hint = 'Pass a single <video-path> followed by optional flags (--out, --storyboard, --threshold, --max-shots, --json).';
+            throw err;
+          }
+          const result = analyzer.analyzeVideo(parsed.positional[0], {
+            out: parsed.values['--out'] || null,
+            storyboard: parsed.values['--storyboard'] || null,
+            threshold: parsed.values['--threshold'] !== undefined ? parsed.values['--threshold'] : undefined,
+            maxShots: parsed.values['--max-shots'] !== undefined ? parsed.values['--max-shots'] : undefined
+          });
+          if (asJson) {
+            process.stdout.write(JSON.stringify(result) + '\n');
+          } else {
+            const m = result.metadata;
+            const d = result.detection;
+            const cs = result.contact_sheet;
+            console.log(`[✓] Analyzed reference video: ${result.video_path}`);
+            console.log(`    Metadata      : ${m.width}x${m.height} (${m.aspect_ratio}, ${m.resolution}) | ${m.fps} fps | ${m.duration_sec}s | video=${m.video_codec || 'unknown'} | audio=${m.has_audio ? (m.audio_codec || 'yes') : 'none'}`);
+            console.log(`    Shot Detection: ${d.shots_count} shot(s) via ${d.method} (threshold=${d.threshold}, raw_cuts=${d.raw_cuts_detected}, max_shots=${d.max_shots})`);
+            if (result.audio) {
+              console.log(`    Audio Pacing  : mean=${result.audio.mean_volume_db ?? 'n/a'} dB | max=${result.audio.max_volume_db ?? 'n/a'} dB | silence=${result.audio.silence_total_sec}s (${Math.round((result.audio.silence_ratio || 0) * 100)}%, ${result.audio.silence_segments.length} segment(s))`);
+            } else {
+              console.log(`    Audio Pacing  : no audio stream`);
+            }
+            console.log(`    Contact Sheet : ${cs.path} (${cs.width}x${cs.height}, ${cs.grid.rows}x${cs.grid.cols} grid)`);
+            console.log(`    Storyboard v2 : ${result.storyboard_path}`);
+            console.log(`    Next step     : ${result.next_step}`);
+          }
+        } catch (err) {
+          if (asJson) {
+            process.stdout.write(JSON.stringify({
+              ok: false,
+              code: err.code || 'ANALYZE_ERROR',
+              error: capabilities.maskPathValue(err.message || String(err)),
+              fix_hint: err.fix_hint || null,
+              next_step: err.next_step || './videogen analyze <video-path> [--out <dir>] [--storyboard <path>] [--threshold <0.0-1.0>] [--max-shots <n>] [--json]'
+            }) + '\n');
+            process.exit(1);
+          }
+          console.error(`[!] ${capabilities.maskPathValue(err.message || String(err))}`);
+          if (err.fix_hint) console.error(`    Fix: ${err.fix_hint}`);
+          process.exit(1);
+        }
         break;
       }
 
