@@ -155,13 +155,69 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 `;
 }
 
+function collectSoftSubtitleCues(storyboardData, clipTimelines) {
+  const cues = [];
+  let srtTime = 0.0;
+
+  for (let i = 0; i < clipTimelines.length; i++) {
+    const item = clipTimelines[i];
+    const shot = (storyboardData.shots || []).find(s => s.id === item.shotId) || (storyboardData.shots || [])[i];
+    const dur = item.duration;
+    const voiceDelay = resolveShotVoiceDelay(shot);
+
+    const { subStart, subEnd } = computeSubtitleWindow(srtTime, dur, voiceDelay, item.audioDuration);
+
+    if (shot) {
+      const { text, sysText } = resolveShotSubtitleText(shot);
+      let combined = '';
+      if (sysText && text && sysText !== text) {
+        combined = `${sysText}\n${text}`;
+      } else {
+        combined = sysText || text;
+      }
+      combined = combined.replace(/\{\\[^}]+\}/g, '').replace(/\\N/g, '\n').trim();
+
+      if (combined) {
+        cues.push({ subStart, subEnd, combined });
+      }
+    }
+    srtTime += dur;
+  }
+
+  return cues;
+}
+
+function isWebVttEnabled(storyboardData) {
+  const subs = storyboardData && storyboardData.subtitles;
+  return Boolean(subs && subs.enabled !== false && subs.export_vtt === true);
+}
+
+/** Export a standalone UTF-8 WebVTT sidecar, without changing ASS/SRT. */
+function generateWebVtt(storyboardData, clipTimelines, outputPath, options = {}) {
+  if (!isWebVttEnabled(storyboardData)) return null;
+  let content = 'WEBVTT\n\n';
+  for (const { subStart, subEnd, combined } of collectSoftSubtitleCues(storyboardData, clipTimelines)) {
+    if (Math.round(subEnd * 1000) <= Math.round(subStart * 1000)) continue;
+    // Empty lines terminate a WebVTT cue. Escape text, not the generated timestamp arrow.
+    const payload = combined.replace(/\r\n?/g, '\n').replace(/\0/g, '')
+      .split('\n').filter(line => line.trim()).join('\n')
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    if (!payload) continue;
+    content += `${secToSrt(subStart).replace(',', '.')} --> ${secToSrt(subEnd).replace(',', '.')}\n${payload}\n\n`;
+  }
+  // Keep importing the subtitle helpers side-effect free.
+  require('./lifecycle').writeFileAtomically(outputPath, content, { encoding: 'utf8', baseDir: options.baseDir });
+  console.log(`[✓] Đã tạo file WebVTT: ${outputPath}`);
+  return outputPath;
+}
+
 /**
  * Generate ASS subtitles from storyboard and clip durations
  * @param {Object} storyboardData 
  * @param {Array<{shotId: string, duration: number, audioDuration?: number}>} clipTimelines 
  * @param {string} outputPath 
  */
-function generateSubtitles(storyboardData, clipTimelines, outputPath) {
+function generateSubtitles(storyboardData, clipTimelines, outputPath, options = {}) {
   const useShortsStyle = resolveUseShortsSubtitleStyle(storyboardData);
   const customStyles = resolveSubtitleStyleConfig(storyboardData);
   let assContent = useShortsStyle ? getShortsHeader(customStyles) : getDualZoneHeader(customStyles);
@@ -212,45 +268,26 @@ function generateSubtitles(storyboardData, clipTimelines, outputPath) {
 
   // Tự động tạo file Softsub SRT chuẩn cho YouTube Studio
   const srtPath = outputPath.replace(/\.ass$/i, '.srt');
-  let srtContent = '';
-  let srtIndex = 1;
-  let srtTime = 0.0;
-
-  for (let i = 0; i < clipTimelines.length; i++) {
-    const item = clipTimelines[i];
-    const shot = (storyboardData.shots || []).find(s => s.id === item.shotId) || (storyboardData.shots || [])[i];
-    const dur = item.duration;
-    const voiceDelay = resolveShotVoiceDelay(shot);
-
-    const { subStart, subEnd } = computeSubtitleWindow(srtTime, dur, voiceDelay, item.audioDuration);
-
-    if (shot) {
-      const { text, sysText } = resolveShotSubtitleText(shot);
-      let combined = '';
-      if (sysText && text && sysText !== text) {
-        combined = `${sysText}\n${text}`;
-      } else {
-        combined = sysText || text;
-      }
-      combined = combined.replace(/\{\\[^}]+\}/g, '').replace(/\\N/g, '\n').trim();
-
-      if (combined) {
-        srtContent += `${srtIndex++}\n${secToSrt(subStart)} --> ${secToSrt(subEnd)}\n${combined}\n\n`;
-      }
-    }
-    srtTime += dur;
-  }
+  const cues = collectSoftSubtitleCues(storyboardData, clipTimelines);
+  const srtContent = cues.map(({ subStart, subEnd, combined }, index) =>
+    `${index + 1}\n${secToSrt(subStart)} --> ${secToSrt(subEnd)}\n${combined}\n\n`).join('');
 
   if (srtContent) {
     fs.writeFileSync(srtPath, srtContent, 'utf8');
     console.log(`[✓] Đã tạo file Softsub SRT (YouTube CC): ${srtPath}`);
   }
 
+  if (isWebVttEnabled(storyboardData)) {
+    const vttPath = options.vttPath || path.join(path.dirname(outputPath), `${path.basename(outputPath, path.extname(outputPath))}.vtt`);
+    generateWebVtt(storyboardData, clipTimelines, vttPath, { baseDir: options.vttBaseDir });
+  }
   return outputPath;
 }
 
 module.exports = {
   generateSubtitles,
+  generateWebVtt,
+  isWebVttEnabled,
   computeSubtitleWindow,
   resolveShotSubtitleText,
   resolveShotVoiceDelay,

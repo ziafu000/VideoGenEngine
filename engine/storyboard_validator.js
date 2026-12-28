@@ -413,6 +413,7 @@ function validateStoryboard(sb, options = {}) {
   if (isPlainObject(sb.subtitles)) {
     checkBoolean(sb.subtitles.enabled, '$.subtitles.enabled');
     checkBoolean(sb.subtitles.hardsub, '$.subtitles.hardsub');
+    checkBoolean(sb.subtitles.export_vtt, '$.subtitles.export_vtt');
     checkNumberRange(sb.subtitles.dialogueFontSize, '$.subtitles.dialogueFontSize', { min: 0, exclusiveMin: true });
     checkNumberRange(sb.subtitles.protocolFontSize, '$.subtitles.protocolFontSize', { min: 0, exclusiveMin: true });
     checkNumberRange(sb.subtitles.dialogueMarginV, '$.subtitles.dialogueMarginV', { min: 0 });

@@ -2079,9 +2079,12 @@ async function assembleStoryboard(sb, options = {}) {
     throw new Error(`Unsafe subtitle output path outside RENDERS_DIR: ${assPath}`);
   }
 
+  const subtitlesModule = require('./subtitles');
+  const vttPath = path.join(epRenderDir, 'subtitles.vtt');
   if (!noHardsub) {
-    const subtitlesModule = require('./subtitles');
-    subtitlesModule.generateSubtitles(sb, timelines, assPath);
+    subtitlesModule.generateSubtitles(sb, timelines, assPath, { vttPath, vttBaseDir: config.RENDERS_DIR });
+  } else if (subtitlesModule.isWebVttEnabled(sb)) {
+    subtitlesModule.generateWebVtt(sb, timelines, vttPath, { baseDir: config.RENDERS_DIR });
   }
 
   const rawTitle = (sb.project && sb.project.id) || sb.project_name || sb.series_id || episodeName || ((sb.project && sb.project.title) || sb.title || 'master');

@@ -256,6 +256,7 @@ Commands:
       Generate libass ASS and matching SRT subtitles from storyboard timings:
       - Dual-Zone Cinema ASS (bottom dialogue + optional top HUD)
       - Shorts ASS (high-visibility bold yellow vertical captions)
+      - Optional episode-scoped WebVTT with subtitles.export_vtt: true
 
   ./videogen assemble <storyboard.json> [--no-subs] [--allow-partial]
       Assemble final master video: single-pass FFmpeg Concat Filter, static-cut
@@ -980,7 +981,10 @@ async function main() {
         if (!config.isPathContained(config.RENDERS_DIR, outAss)) {
           throw new Error(`Unsafe subtitle output path outside RENDERS_DIR: ${outAss}`);
         }
-        subtitles.generateSubtitles(sb, timelines, outAss);
+        subtitles.generateSubtitles(sb, timelines, outAss, {
+          vttPath: path.join(epRenderDir, 'subtitles.vtt'),
+          vttBaseDir: config.RENDERS_DIR
+        });
 
         // Also duplicate to episode directory if it exists
         if (fs.existsSync(epRenderDir)) {

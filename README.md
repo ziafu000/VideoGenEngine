@@ -147,7 +147,7 @@ See [WORKFLOW.md §2.2](WORKFLOW.md#22-port-architecture--starting-the-bridge) f
 | `./videogen previz <sb> [shots...] [--style=clay\|lit\|wireframe\|lookdev] [--fps=24] [--device=auto\|cuda\|optix\|cpu] [--still=<N>] [--frames=<s:e>] [--resume] [--force]` | **3D Previz & Lookdev** | Renders headless Blender 3D previz/lookdev clips (Cycles GPU/OIDN, PBR materials, eased camera tracks) into `renders/<ep>/previz/`. |
 | `./videogen render <sb> [shots...] [--provider=...] [--model=...] [--image-model=...] [--max-paid-calls=<N>] [--with-previz] [--720p] [--force] [--allow-partial]` | **Render Visuals** | Renders image/video shots via `engine/providers/` with pre-render checks, `--max-paid-calls` enforcement, `@Character`/media references, and fail-closed error handling. |
 | `./videogen voice <sb> [shots...] [--force] [--write-back-durations]` | **Voiceover** | Synthesizes narration via `engine/tts_providers/` with SHA-256 caching, MD5 anti-doubling guards, and non-mutating `clause_timings.json` output. |
-| `./videogen subs <sb>` | **Subtitles** | Generates Dual-Zone Cinema ASS or Shorts ASS (`libass`) subtitles plus matching `.srt` softsubs. |
+| `./videogen subs <sb>` | **Subtitles** | Generates Dual-Zone Cinema ASS or Shorts ASS (`libass`) subtitles plus matching `.srt` softsubs (optional WebVTT). |
 | `./videogen assemble <sb> [--no-subs] [--allow-partial]` | **Compositor** | Stitches video clips (Concat Filter), static cuts (`ffconcat`), or silent-cinema (`xfade`/cards), mixes 3-bus audio (+ optional 2-pass `loudnorm`), and burns optional hardsubs. |
 | `./videogen qc <video.mp4> [--storyboard=<path>] [--json]` | **FFmpeg QC Gate** | Runs mode-aware stream, black-frame, freeze-frame, and silence checks; runs automatically before live uploads unless `--skip-qc` is passed. |
 | `./videogen analyze <video-path> [--out=<dir>] [--storyboard=<path>] [--threshold=<0.0-1.0>] [--max-shots=<n>] [--json]` | **Reference Analyzer** | Extracts video/audio metadata, detects shot cuts, renders per-shot keyframes + tiled `contact_sheet.jpg`, summarizes audio volume/silence pacing, and outputs a valid `schema_v2.json` skeleton storyboard. |
@@ -164,6 +164,26 @@ See [WORKFLOW.md §2.2](WORKFLOW.md#22-port-architecture--starting-the-bridge) f
 * Deep-dive guides: [3D Previz, Lookdev & Forma (`WORKFLOW.md §8.6`)](WORKFLOW.md#86-opt-in-3d-base-reference-engine--forma-parametric-assets-videogen-asset3d-videogen-previz) &bull; [2-Pass Audio Loudness (`WORKFLOW.md §8.7`)](WORKFLOW.md#87-opt-in-2-pass-audio-loudness-normalization-audio_mixnormalize) &bull; [9:16 Clip & HyperFrames Overlays (`WORKFLOW.md §1.3`)](WORKFLOW.md#13-post-production--audio-mixing-ffmpeg--hyperframes).
 
 ---
+
+### Optional WebVTT captions
+
+Set `"subtitles": { "export_vtt": true }` in the storyboard to produce
+`renders/<episode>/subtitles.vtt` with `videogen subs` or normal clip-concat
+assembly. The sidecar uses the same text and timing as SRT; it does not change
+ASS/SRT or burn captions into the video. `subtitles.enabled: false` disables
+WebVTT, while `hardsub: false` allows a standalone sidecar. For static cuts or
+silent-cinema (which use different timing models), no sidecar is automatically
+generated; use `subs` and verify the timing against the final video before
+staging. `--stage-only` copies an existing episode-scoped VTT into the bundle
+and lists it under `metadata.json` → `artifacts.subtitles`, without uploading it.
+Regenerate captions after changing the storyboard or clip timings. If the same
+bundle is staged again without a WebVTT source (or with export disabled), a
+sidecar named by its previous metadata is moved with that metadata to a unique
+`output/.stage-vtt-backup-*/` directory, outside `ready_to_publish`. The original
+render sidecar is untouched. An unmanaged or symlinked subtitle is never moved or overwritten;
+staging reports an error instead of silently mixing old and new artifacts. Use
+only files named in the current bundle's `metadata.json` for manual publication.
+
 
 ## 📖 Storyboard Specification (SSOT)
 

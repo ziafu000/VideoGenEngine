@@ -283,6 +283,7 @@
       "properties": {
         "enabled": { "type": "boolean" },
         "hardsub": { "type": "boolean" },
+        "export_vtt": { "type": "boolean" },
         "style": { "type": "string" },
         "dialogueFontSize": { "type": "number", "exclusiveMinimum": 0 },
         "protocolFontSize": { "type": "number", "exclusiveMinimum": 0 },
