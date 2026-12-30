@@ -131,9 +131,11 @@ function makeValidStoryboard(shots, name = 'previz_check_test') {
     fs.mkdirSync(stubTempRoot, { recursive: true });
 
     const capturedJobFile = path.join(tmpDir, 'captured_check_job.json');
+    const capturedArgsFile = path.join(tmpDir, 'captured_check_args.json');
     const passStub = makeStubBlender(tmpDir, 'pass_stub', `
 const fs = require('fs');
 const args = process.argv.slice(2);
+fs.writeFileSync(${JSON.stringify(capturedArgsFile)}, JSON.stringify(args), 'utf8');
 const jobPath = args[args.indexOf('--') + 1];
 const job = JSON.parse(fs.readFileSync(jobPath, 'utf8'));
 fs.writeFileSync(${JSON.stringify(capturedJobFile)}, JSON.stringify(job), 'utf8');
@@ -178,6 +180,14 @@ console.log(JSON.stringify(report));
     const capturedJob = JSON.parse(fs.readFileSync(capturedJobFile, 'utf8'));
     assert.strictEqual(capturedJob.check_only, true);
     assert.strictEqual(capturedJob.check_samples, 5);
+    assert.strictEqual(capturedJob.check_thresholds, undefined);
+    assert.strictEqual(capturedJob.ground_z, undefined);
+    const capturedArgs = JSON.parse(fs.readFileSync(capturedArgsFile, 'utf8'));
+    const pyExitIdx = capturedArgs.indexOf('--python-exit-code');
+    const pyIdx = capturedArgs.indexOf('--python');
+    const sepIdx = capturedArgs.indexOf('--');
+    assert.ok(pyExitIdx >= 0 && capturedArgs[pyExitIdx + 1] === '1', 'Must pass --python-exit-code 1');
+    assert.ok(pyExitIdx < pyIdx && pyIdx < sepIdx, '--python-exit-code 1 must precede --python and --');
     assert.strictEqual(fs.readdirSync(stubTempRoot).length, 0, 'Temp check dir must be cleaned up after pass');
 
     // Warning-only stub: passes in default mode, fails in --strict mode
@@ -261,6 +271,64 @@ fs.writeFileSync(job.check_report_path, '{not valid json', 'utf8');
     assert.strictEqual(corruptRes.ok, false);
     assert.strictEqual(corruptRes.code, 'BLENDER_INVALID_REPORT');
     assert.strictEqual(fs.readdirSync(stubTempRoot).length, 0, 'Temp dir must be cleaned up after malformed report');
+
+    // Clean-exit no-report stub surfaces masked stderr tail
+    const noReportStub = makeStubBlender(tmpDir, 'noreport_stub', `
+console.error('Traceback: File "/home/alice/project/asset.glb" not found');
+process.exit(0);
+`);
+    const noReportRes = await previz.checkPrevizStoryboard(onePrevizSb, { blenderInfo: noReportStub, tempRoot: stubTempRoot });
+    assert.strictEqual(noReportRes.ok, false);
+    assert.strictEqual(noReportRes.code, 'BLENDER_INVALID_REPORT');
+    assert.ok(noReportRes.issues[0].detail.includes('/home/<user>/project/asset.glb'), 'Clean-exit stderr must be surfaced and masked');
+    assert.ok(!noReportRes.issues[0].detail.includes('/home/alice/'), 'Local username must not leak in clean-exit stderr');
+
+    // Error paths redact local OS user paths uniformly inside makeFailure
+    const missingBinRes = await previz.checkPrevizForShot(onePrevizSb.shots[0], onePrevizSb, {
+      blenderInfo: { bin: '/home/alice/tools/missing-blender', prefixArgs: [], isWinExe: false },
+      tempRoot: stubTempRoot
+    });
+    assert.strictEqual(missingBinRes.ok, false);
+    assert.strictEqual(missingBinRes.code, 'BLENDER_EXEC_FAILED');
+    assert.ok(missingBinRes.summary.message.includes('/home/<user>/'));
+    assert.ok(!missingBinRes.summary.message.includes('/home/alice/'));
+    assert.ok(!missingBinRes.issues[0].detail.includes('/home/alice/'));
+
+    const missingAssetSb = makeValidStoryboard([
+      {
+        id: 'shot_missing_asset',
+        duration_sec: 2,
+        prompt: 'Missing asset shot. AUDIO: SFX ONLY. STRICTLY NO VOICE. CLEAN FOOTAGE ONLY. STRICTLY NO ON-SCREEN TEXT.',
+        previz: { style: 'clay', fps: 24, duration_seconds: 2, assets: [{ name: 'Ghost', forma_file: '/home/alice/meshes/missing.pipe' }] }
+      }
+    ]);
+    const missingAssetRes = await previz.checkPrevizForShot(missingAssetSb.shots[0], missingAssetSb, {
+      blenderInfo: passStub,
+      tempRoot: stubTempRoot
+    });
+    assert.strictEqual(missingAssetRes.ok, false);
+    assert.strictEqual(missingAssetRes.code, 'PREVIZ_ASSET_ERROR');
+    assert.ok(missingAssetRes.summary.message.includes('/home/<user>/'));
+    assert.ok(!missingAssetRes.summary.message.includes('/home/alice/'));
+    assert.ok(!missingAssetRes.issues[0].detail.includes('/home/alice/'));
+
+    const badConfigSb = makeValidStoryboard([
+      {
+        id: 'shot_bad_cfg',
+        duration_sec: 2,
+        prompt: 'Bad config shot. AUDIO: SFX ONLY. STRICTLY NO VOICE. CLEAN FOOTAGE ONLY. STRICTLY NO ON-SCREEN TEXT.',
+        previz: { style: 'clay', fps: 24, duration_seconds: 2, backdrop_color: '/home/alice/bad' }
+      }
+    ]);
+    const badConfigRes = await previz.checkPrevizForShot(badConfigSb.shots[0], badConfigSb, {
+      blenderInfo: passStub,
+      tempRoot: stubTempRoot
+    });
+    assert.strictEqual(badConfigRes.ok, false);
+    assert.strictEqual(badConfigRes.code, 'PREVIZ_CONFIG_ERROR');
+    assert.ok(badConfigRes.summary.message.includes('/home/<user>/'));
+    assert.ok(!badConfigRes.summary.message.includes('/home/alice/'));
+    assert.ok(!badConfigRes.issues[0].detail.includes('/home/alice/'));
 
     // Timeout stub
     const slowStub = makeStubBlender(tmpDir, 'slow_stub', `
@@ -382,6 +450,22 @@ issues, st = mod.check_framing_for_asset(
 )
 assert any(i["code"] == "SUBJECT_TINY_IN_FRAME" and i["severity"] == "warning" for i in issues)
 
+# Edge-on planar subject inside viewport (v_min == v_max == 0.5) must not report SUBJECT_OUT_OF_FRAME
+issues, st = mod.check_framing_for_asset(
+    fake_scene, fake_cam, "EdgeOnPlane", (0, 0, 0.5), (1, 1, 0.5), 1,
+    projector=lambda pt: (0.3 + pt[0] * 0.4, 0.5, 5.0)
+)
+assert issues == [], f"Expected 0 issues for edge-on plane in viewport, got {issues}"
+assert st["visible_corners"] == 8 and st["out_of_frame"] is False
+
+# Edge-on planar subject outside viewport must still report SUBJECT_OUT_OF_FRAME
+issues, st = mod.check_framing_for_asset(
+    fake_scene, fake_cam, "OffscreenPlane", (0, 0, 0.5), (1, 1, 0.5), 1,
+    projector=lambda pt: (1.2 + pt[0] * 0.3, 0.5, 5.0)
+)
+assert any(i["code"] == "SUBJECT_OUT_OF_FRAME" and i["severity"] == "error" for i in issues)
+assert st["out_of_frame"] is True
+
 # 3. Check 2: Ground contact
 issues, clr = mod.check_ground_contact("Grounded", (0, 0, 0.005), 0.0, 1)
 assert issues == [] and abs(clr - 0.005) < 1e-6
@@ -394,9 +478,6 @@ assert len(issues) == 1 and issues[0]["code"] == "GROUND_PENETRATION" and issues
 
 issues, clr = mod.check_ground_contact("Floating", (0, 0, 0.4), 0.0, 1)
 assert len(issues) == 1 and issues[0]["code"] == "GROUND_FLOATING" and issues[0]["severity"] == "warning"
-
-issues, clr = mod.check_ground_contact("Drone", (0, 0, 2.0), 0.0, 1, check_floating=False)
-assert issues == [], "check_floating=False must suppress floating warning"
 
 # 4. Check 3: Pairwise AABB mesh overlap
 issues, st = mod.check_aabb_overlaps([
@@ -431,6 +512,18 @@ issues, st = mod.check_camera_motion(jump_samples, 24)
 codes = {i["code"] for i in issues}
 assert "CAMERA_POS_JUMP" in codes and "CAMERA_ROT_JUMP" in codes
 assert all(i["severity"] == "error" for i in issues)
+
+# 12 earlier warning-level jumps must never drop a subsequent error-level jump or non-finite transform
+capped_samples = [(1, (0.0, -5.0, 2.0), (1.0, 0.0, 0.0, 0.0))]
+for fr in range(2, 14):
+    capped_samples.append((fr, ((fr - 1) * 1.2, -5.0, 2.0), (1.0, 0.0, 0.0, 0.0)))
+capped_samples.append((14, (50.0, -5.0, 2.0), (1.0, 0.0, 0.0, 0.0)))
+capped_samples.append((15, (float("nan"), -5.0, 2.0), (1.0, 0.0, 0.0, 0.0)))
+issues, st = mod.check_camera_motion(capped_samples, 24)
+assert len(issues) <= mod.DEFAULT_CHECK_THRESHOLDS["max_camera_jump_issues"]
+err_codes = {i["code"] for i in issues if i["severity"] == "error"}
+assert "CAMERA_POS_JUMP" in err_codes, f"Error pos jump must survive warning cap, got {issues}"
+assert "CAMERA_INVALID_TRANSFORM" in err_codes, f"Invalid transform error must survive warning cap, got {issues}"
 
 # 6. Verify run_job(check_only_override=True) NEVER calls bpy.ops.render.render
 render_called = []
@@ -735,6 +828,48 @@ print("PY_CHECK_MATH_OK")
       const rHuman = runCli(['previz', realSbPath, 'shot_clean', '--check']);
       assert.strictEqual(rHuman.status, 0);
       assert.ok(rHuman.stdout.includes('Previz check passed:'), `Expected neutral English summary, got: ${rHuman.stdout}`);
+
+      // 6i. Edge-on planar subject in real Blender must not trigger false SUBJECT_OUT_OF_FRAME
+      const planeSb = makeValidStoryboard([
+        {
+          id: 'shot_edge_on_plane',
+          duration_sec: 1,
+          prompt: 'Edge-on plane. AUDIO: SFX ONLY. STRICTLY NO VOICE. CLEAN FOOTAGE ONLY. STRICTLY NO ON-SCREEN TEXT.',
+          previz: {
+            style: 'clay',
+            fps: 24,
+            duration_seconds: 1,
+            ground: false,
+            camera: { preset: 'static', distance: 5.0, elevation_deg: 0, start_angle_deg: 0, target: [0, 0, 0.5] },
+            assets: [{ name: 'FlatPlane', primitive: 'plane', pos: [0, 0, 0.5], scale: 1.0 }]
+          }
+        }
+      ], 'real_blender_plane_check');
+      const planeSbPath = path.join(tmpDir, 'real_blender_plane_check.json');
+      fs.writeFileSync(planeSbPath, JSON.stringify(planeSb, null, 2), 'utf8');
+      const rPlane = runCli(['previz', planeSbPath, '--check', '--json']);
+      assert.strictEqual(rPlane.status, 0, `Edge-on plane must pass, stdout=${rPlane.stdout}`);
+      const jPlane = JSON.parse(rPlane.stdout);
+      assert.strictEqual(jPlane.ok, true);
+      assert.strictEqual(jPlane.metrics.shots[0].framing.any_out_of_frame, false);
+
+      // 6j. Python exception in Blender exits non-zero as BLENDER_EXEC_FAILED (not BLENDER_INVALID_REPORT)
+      const badPrimSb = makeValidStoryboard([
+        {
+          id: 'shot_bad_prim',
+          duration_sec: 1,
+          prompt: 'Bad primitive. AUDIO: SFX ONLY. STRICTLY NO VOICE. CLEAN FOOTAGE ONLY. STRICTLY NO ON-SCREEN TEXT.',
+          previz: {
+            style: 'clay',
+            fps: 24,
+            duration_seconds: 1,
+            assets: [{ name: 'BadObj', primitive: 'not_a_real_primitive', pos: [0, 0, 0.5] }]
+          }
+        }
+      ], 'real_blender_bad_prim');
+      const badPrimRes = await previz.checkPrevizStoryboard(badPrimSb, { blenderInfo: liveBlender });
+      assert.strictEqual(badPrimRes.ok, false);
+      assert.strictEqual(badPrimRes.code, 'BLENDER_EXEC_FAILED', `Expected BLENDER_EXEC_FAILED via --python-exit-code 1, got ${badPrimRes.code}`);
 
       console.log('  [PASS] Real headless Blender geometric checks verified across all 4 categories.\n');
     }

@@ -4,6 +4,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { spawn, spawnSync } = require('child_process');
 const config = require('./config');
+const capabilities = require('./capabilities');
 const lifecycle = require('./lifecycle');
 const forma = require('./forma');
 const providerHelpers = require('./providers/helpers');
@@ -977,6 +978,7 @@ async function renderPrevizForShot(shot, sb = {}, options = {}) {
       ...(Array.isArray(blenderInfo.prefixArgs) ? blenderInfo.prefixArgs : []),
       '--background',
       '--factory-startup',
+      '--python-exit-code', '1',
       '--python', toBlenderPath(TEMPLATE_SCRIPT),
       '--',
       toBlenderPath(jobJsonPath)
@@ -1245,15 +1247,6 @@ function parseCheckSamples(raw) {
   return n;
 }
 
-function maskLocalUserPath(rawPath) {
-  const str = String(rawPath || '');
-  if (!str) return str;
-  return str.replace(
-    /((?:\/(?:home|Users)\/|\/mnt\/[a-zA-Z]\/Users\/|[a-zA-Z]:(?:\\{1,2}|\/)Users(?:\\{1,2}|\/)))([^\\/\s"'`]+)/gi,
-    '$1<user>'
-  );
-}
-
 function normalizeCheckIssue(issue, fallbackShot = null) {
   const obj = (issue && typeof issue === 'object') ? issue : {};
   const sev = String(obj.severity || 'error').trim().toLowerCase() === 'warning' ? 'warning' : 'error';
@@ -1267,7 +1260,7 @@ function normalizeCheckIssue(issue, fallbackShot = null) {
     severity: sev,
     frame,
     object: obj.object !== undefined && obj.object !== null ? String(obj.object) : null,
-    detail: String(obj.detail || '')
+    detail: capabilities.maskPathValue(String(obj.detail || ''))
   };
 }
 
@@ -1295,13 +1288,14 @@ async function checkPrevizForShot(shot, sb = {}, options = {}) {
 
   const makeFailure = (code, detail, extraMetrics = {}) => {
     const elapsedMs = Date.now() - startedAt;
+    const safeDetail = capabilities.maskPathValue(detail);
     const issue = normalizeCheckIssue({
       shot: shotId,
       code,
       severity: 'error',
       frame: null,
       object: null,
-      detail
+      detail: safeDetail
     }, shotId);
     return {
       ok: false,
@@ -1313,7 +1307,7 @@ async function checkPrevizForShot(shot, sb = {}, options = {}) {
         error_count: 1,
         warning_count: 0,
         issue_count: 1,
-        message: detail
+        message: safeDetail
       },
       issues: [issue],
       metrics: {
@@ -1361,7 +1355,7 @@ async function checkPrevizForShot(shot, sb = {}, options = {}) {
   }
 
   if (!fs.existsSync(TEMPLATE_SCRIPT)) {
-    return makeFailure('TEMPLATE_NOT_FOUND', `Previz template script not found: ${maskLocalUserPath(TEMPLATE_SCRIPT)}`);
+    return makeFailure('TEMPLATE_NOT_FOUND', `Previz template script not found: ${TEMPLATE_SCRIPT}`);
   }
 
   const tempParent = options.tempRoot ? path.resolve(options.tempRoot) : os.tmpdir();
@@ -1385,22 +1379,10 @@ async function checkPrevizForShot(shot, sb = {}, options = {}) {
       return out;
     });
 
-    const shotPreviz = (shot && typeof shot.previz === 'object' && shot.previz) ? shot.previz : {};
-    const sbPreviz = (sb && typeof sb.previz === 'object' && sb.previz) ? sb.previz : {};
-    const checkThresholds = (options.thresholds && typeof options.thresholds === 'object')
-      ? options.thresholds
-      : (shotPreviz.check_thresholds || sbPreviz.check_thresholds || undefined);
-    const rawGroundZ = shotPreviz.ground_z ?? sbPreviz.ground_z;
-    const groundZ = (rawGroundZ !== undefined && rawGroundZ !== null && Number.isFinite(Number(rawGroundZ)))
-      ? Number(rawGroundZ)
-      : undefined;
-
     const jobSpec = {
       check_only: true,
       check_samples: checkSamples,
       check_report_path: toBlenderPath(reportJsonPath),
-      ...(checkThresholds ? { check_thresholds: checkThresholds } : {}),
-      ...(groundZ !== undefined ? { ground_z: groundZ } : {}),
       shot_id: shotId,
       episode: episodeName,
       width: resolvedConfig.width,
@@ -1422,6 +1404,7 @@ async function checkPrevizForShot(shot, sb = {}, options = {}) {
       ...(Array.isArray(blenderInfo.prefixArgs) ? blenderInfo.prefixArgs : []),
       '--background',
       '--factory-startup',
+      '--python-exit-code', '1',
       '--python', toBlenderPath(TEMPLATE_SCRIPT),
       '--',
       toBlenderPath(jobJsonPath),
@@ -1440,12 +1423,12 @@ async function checkPrevizForShot(shot, sb = {}, options = {}) {
     if (proc.error) {
       return makeFailure(
         'BLENDER_EXEC_FAILED',
-        `Failed to launch Blender (${maskLocalUserPath(blenderInfo.bin)}) for "${shotId}": ${proc.error.message}`
+        `Failed to launch Blender (${blenderInfo.bin}) for "${shotId}": ${proc.error.message}`
       );
     }
 
     if (proc.status !== 0) {
-      const errDetail = maskLocalUserPath(String(proc.stderr || proc.stdout || '').trim().slice(-600));
+      const errDetail = String(proc.stderr || proc.stdout || '').trim().slice(-600);
       return makeFailure(
         'BLENDER_EXEC_FAILED',
         `Headless Blender check exited with code ${proc.status} for "${shotId}"${errDetail ? `: ${errDetail}` : '.'}`
@@ -1479,9 +1462,10 @@ async function checkPrevizForShot(shot, sb = {}, options = {}) {
     }
 
     if (!rawReport || typeof rawReport !== 'object' || !Array.isArray(rawReport.issues)) {
+      const stderrTail = String(proc.stderr || '').trim().slice(-600);
       return makeFailure(
         'BLENDER_INVALID_REPORT',
-        `Headless Blender exited cleanly for "${shotId}" but produced no valid geometry check report.`
+        `Headless Blender exited cleanly for "${shotId}" but produced no valid geometry check report${stderrTail ? `: ${stderrTail}` : '.'}`
       );
     }
 
@@ -1539,7 +1523,6 @@ async function checkPrevizStoryboard(sb, options = {}) {
     checkSamples: rawCheckSamples = undefined,
     strict = false,
     timeoutMs = undefined,
-    thresholds = undefined,
     sbPath = '',
     storyboardDisplay = null,
     tempRoot = undefined
@@ -1548,7 +1531,7 @@ async function checkPrevizStoryboard(sb, options = {}) {
   const checkSamples = parseCheckSamples(rawCheckSamples);
   const shots = Array.isArray(sb && sb.shots) ? sb.shots : [];
   const { episodeName } = resolveEpisodeAndShot({}, sb, { sbPath });
-  const storyboardLabel = maskLocalUserPath(storyboardDisplay || (sbPath ? path.basename(sbPath) : episodeName));
+  const storyboardLabel = capabilities.maskPathValue(storyboardDisplay || (sbPath ? path.basename(sbPath) : episodeName));
 
   const selectedPrevizShots = [];
   let skipped = 0;
@@ -1658,7 +1641,6 @@ async function checkPrevizStoryboard(sb, options = {}) {
       checkSamples,
       strict: Boolean(strict),
       timeoutMs,
-      thresholds,
       blenderInfo,
       tempRoot
     });
@@ -1699,7 +1681,7 @@ async function checkPrevizStoryboard(sb, options = {}) {
     storyboard: storyboardLabel,
     episode: episodeName,
     blender: {
-      bin: maskLocalUserPath(blenderInfo.bin),
+      bin: capabilities.maskPathValue(blenderInfo.bin),
       version: blenderInfo.version || 'Blender'
     },
     summary: {

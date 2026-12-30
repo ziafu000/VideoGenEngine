@@ -565,8 +565,7 @@ def add_ground_plane(scene_cfg, style, environment="default"):
     if scene_cfg.get("ground", True) is False:
         return None
     ground_size = float(scene_cfg.get("ground_size", 40.0))
-    ground_z = float(scene_cfg.get("ground_z", 0.0))
-    bpy.ops.mesh.primitive_plane_add(size=ground_size, location=(0.0, 0.0, ground_z))
+    bpy.ops.mesh.primitive_plane_add(size=ground_size, location=(0.0, 0.0, 0.0))
     plane = bpy.context.active_object
     plane.name = "PrevizGround"
 
@@ -1315,7 +1314,6 @@ DEFAULT_CHECK_THRESHOLDS = {
     "ground_penetration_warn_m": 0.02,
     "ground_penetration_error_m": 0.05,
     "ground_float_warn_m": 0.05,
-    "ground_float_error_m": None,
     "overlap_warn_m": 0.01,
     "overlap_error_m": 0.05,
     "overlap_min_volume_ratio": 0.005,
@@ -1479,11 +1477,9 @@ def project_point_to_camera(scene, cam_obj, point):
     return (0.5 + 0.5 * ndc_x, 0.5 + 0.5 * ndc_y, depth)
 
 
-def check_framing_for_asset(scene, cam_obj, asset_name, aabb_min, aabb_max, frame, thresholds=None, projector=None):
+def check_framing_for_asset(scene, cam_obj, asset_name, aabb_min, aabb_max, frame, projector=None):
     """Evaluate camera frustum framing & near/far clipping for one asset AABB at one frame."""
-    th = dict(DEFAULT_CHECK_THRESHOLDS)
-    if isinstance(thresholds, dict):
-        th.update(thresholds)
+    th = DEFAULT_CHECK_THRESHOLDS
     proj_fn = projector if callable(projector) else (lambda pt: project_point_to_camera(scene, cam_obj, pt))
 
     x0, y0, z0 = aabb_min
@@ -1572,7 +1568,7 @@ def check_framing_for_asset(scene, cam_obj, asset_name, aabb_min, aabb_max, fram
     vis_u_max = min(1.0, u_max)
     vis_v_min = max(0.0, v_min)
     vis_v_max = min(1.0, v_max)
-    has_overlap = (vis_u_max > vis_u_min) and (vis_v_max > vis_v_min)
+    has_overlap = (vis_u_max >= vis_u_min) and (vis_v_max >= vis_v_min)
 
     corners_inside = sum(
         1
@@ -1642,11 +1638,9 @@ def check_framing_for_asset(scene, cam_obj, asset_name, aabb_min, aabb_max, fram
     }
 
 
-def check_ground_contact(asset_name, aabb_min, ground_z, frame, thresholds=None, check_floating=True):
+def check_ground_contact(asset_name, aabb_min, ground_z, frame):
     """Compare subject AABB min_z against the ground plane Z for penetration or floating."""
-    th = dict(DEFAULT_CHECK_THRESHOLDS)
-    if isinstance(thresholds, dict):
-        th.update(thresholds)
+    th = DEFAULT_CHECK_THRESHOLDS
 
     min_z = float(aabb_min[2])
     gz = float(ground_z)
@@ -1656,7 +1650,6 @@ def check_ground_contact(asset_name, aabb_min, ground_z, frame, thresholds=None,
     pen_warn = float(th["ground_penetration_warn_m"])
     pen_err = float(th["ground_penetration_error_m"])
     float_warn = float(th["ground_float_warn_m"])
-    float_err = th.get("ground_float_error_m")
 
     if clearance < -pen_err:
         issues.append(
@@ -1684,20 +1677,7 @@ def check_ground_contact(asset_name, aabb_min, ground_z, frame, thresholds=None,
                 ),
             }
         )
-    elif check_floating and float_err is not None and clearance > float(float_err):
-        issues.append(
-            {
-                "code": "GROUND_FLOATING",
-                "severity": "error",
-                "frame": int(frame),
-                "object": asset_name,
-                "detail": (
-                    f'Subject "{asset_name}" floats {clearance:.3f}m above ground plane '
-                    f"z={gz:.3f}m at frame {frame} (min_z={min_z:.3f}m, error threshold={float(float_err):.3f}m)."
-                ),
-            }
-        )
-    elif check_floating and clearance > float_warn:
+    elif clearance > float_warn:
         issues.append(
             {
                 "code": "GROUND_FLOATING",
@@ -1714,11 +1694,9 @@ def check_ground_contact(asset_name, aabb_min, ground_z, frame, thresholds=None,
     return issues, clearance
 
 
-def check_aabb_overlaps(frame_aabbs, frame, thresholds=None):
+def check_aabb_overlaps(frame_aabbs, frame):
     """Pairwise world-space AABB overlap check across distinct staged subject objects."""
-    th = dict(DEFAULT_CHECK_THRESHOLDS)
-    if isinstance(thresholds, dict):
-        th.update(thresholds)
+    th = DEFAULT_CHECK_THRESHOLDS
 
     warn_m = float(th["overlap_warn_m"])
     err_m = float(th["overlap_error_m"])
@@ -1784,11 +1762,9 @@ def _quat_angle_deg(q1, q2):
     return math.degrees(2.0 * math.acos(dot))
 
 
-def check_camera_motion(camera_samples, fps, thresholds=None):
+def check_camera_motion(camera_samples, fps):
     """Detect abrupt camera position or rotation jumps across consecutive frame poses."""
-    th = dict(DEFAULT_CHECK_THRESHOLDS)
-    if isinstance(thresholds, dict):
-        th.update(thresholds)
+    th = DEFAULT_CHECK_THRESHOLDS
 
     fps_val = float(max(1, int(fps or 24)))
     pos_warn_step = float(th["camera_pos_warn_step_m"])
@@ -1806,12 +1782,20 @@ def check_camera_motion(camera_samples, fps, thresholds=None):
     rot_hard_err = float(th["camera_rot_hard_error_step_deg"])
     max_issues = int(th["max_camera_jump_issues"])
 
-    issues = []
+    error_issues = []
+    warning_issues = []
     max_pos_delta = 0.0
     max_pos_speed = 0.0
     max_rot_delta = 0.0
     max_rot_speed = 0.0
     jump_count = 0
+
+    def record_issue(issue):
+        if issue["severity"] == "error":
+            if len(error_issues) < max_issues:
+                error_issues.append(issue)
+        elif len(warning_issues) < max_issues:
+            warning_issues.append(issue)
 
     for idx in range(1, len(camera_samples)):
         f1, p1, q1 = camera_samples[idx - 1]
@@ -1822,16 +1806,15 @@ def check_camera_motion(camera_samples, fps, thresholds=None):
         coords = list(p1) + list(p2) + list(q1) + list(q2)
         if any((not math.isfinite(float(c))) for c in coords):
             jump_count += 1
-            if len(issues) < max_issues:
-                issues.append(
-                    {
-                        "code": "CAMERA_INVALID_TRANSFORM",
-                        "severity": "error",
-                        "frame": int(f2),
-                        "object": "PrevizCamera",
-                        "detail": f"Camera transform contains non-finite values between frames {f1} and {f2}.",
-                    }
-                )
+            record_issue(
+                {
+                    "code": "CAMERA_INVALID_TRANSFORM",
+                    "severity": "error",
+                    "frame": int(f2),
+                    "object": "PrevizCamera",
+                    "detail": f"Camera transform contains non-finite values between frames {f1} and {f2}.",
+                }
+            )
             continue
 
         dx = float(p2[0]) - float(p1[0])
@@ -1862,19 +1845,18 @@ def check_camera_motion(camera_samples, fps, thresholds=None):
 
         if pos_sev:
             jump_count += 1
-            if len(issues) < max_issues:
-                issues.append(
-                    {
-                        "code": "CAMERA_POS_JUMP",
-                        "severity": pos_sev,
-                        "frame": int(f2),
-                        "object": "PrevizCamera",
-                        "detail": (
-                            f"Abrupt camera position jump from frame {f1} to {f2}: "
-                            f"delta={pos_delta:.3f}m ({pos_step:.3f}m/frame, {pos_speed:.2f}m/s)."
-                        ),
-                    }
-                )
+            record_issue(
+                {
+                    "code": "CAMERA_POS_JUMP",
+                    "severity": pos_sev,
+                    "frame": int(f2),
+                    "object": "PrevizCamera",
+                    "detail": (
+                        f"Abrupt camera position jump from frame {f1} to {f2}: "
+                        f"delta={pos_delta:.3f}m ({pos_step:.3f}m/frame, {pos_speed:.2f}m/s)."
+                    ),
+                }
+            )
 
         rot_sev = None
         if (rot_step >= rot_err_step and rot_speed >= rot_err_speed) or rot_step >= rot_hard_err:
@@ -1884,19 +1866,21 @@ def check_camera_motion(camera_samples, fps, thresholds=None):
 
         if rot_sev:
             jump_count += 1
-            if len(issues) < max_issues:
-                issues.append(
-                    {
-                        "code": "CAMERA_ROT_JUMP",
-                        "severity": rot_sev,
-                        "frame": int(f2),
-                        "object": "PrevizCamera",
-                        "detail": (
-                            f"Abrupt camera rotation jump from frame {f1} to {f2}: "
-                            f"delta={rot_delta:.2f}deg ({rot_step:.2f}deg/frame, {rot_speed:.1f}deg/s)."
-                        ),
-                    }
-                )
+            record_issue(
+                {
+                    "code": "CAMERA_ROT_JUMP",
+                    "severity": rot_sev,
+                    "frame": int(f2),
+                    "object": "PrevizCamera",
+                    "detail": (
+                        f"Abrupt camera rotation jump from frame {f1} to {f2}: "
+                        f"delta={rot_delta:.2f}deg ({rot_step:.2f}deg/frame, {rot_speed:.1f}deg/s)."
+                    ),
+                }
+            )
+
+    remaining = max(0, max_issues - len(error_issues))
+    issues = error_issues + warning_issues[:remaining]
 
     return issues, {
         "steps_checked": max(0, len(camera_samples) - 1),
@@ -1913,11 +1897,10 @@ def run_scene_check(scene, cam_obj, staged_assets, job, frame_start, frame_end, 
     t0 = started_at if started_at is not None else time.perf_counter()
     shot_id = str(job.get("shot_id") or "shot_01")
     num_samples = max(1, int(job.get("check_samples", 3) or 3))
-    thresholds = job.get("check_thresholds") if isinstance(job.get("check_thresholds"), dict) else None
     sampled_frames = compute_sampled_frames(frame_start, frame_end, num_samples)
 
     ground_enabled = job.get("ground", True) is not False
-    ground_z = float(job.get("ground_z", 0.0))
+    ground_z = 0.0
     if ground_enabled and ground_obj is not None:
         try:
             ground_z = float(ground_obj.matrix_world.translation.z)
@@ -1952,9 +1935,6 @@ def run_scene_check(scene, cam_obj, staged_assets, job, frame_start, frame_end, 
         frame_aabbs = []
 
         for entry in staged_assets:
-            spec = entry.get("spec") or {}
-            if spec.get("check_ignore") is True or str(spec.get("role") or "").strip().lower() in ("backdrop", "environment"):
-                continue
             name = entry["name"]
             aabb = get_object_world_aabb(entry["root"], depsgraph)
             if aabb is None:
@@ -1966,7 +1946,7 @@ def run_scene_check(scene, cam_obj, staged_assets, job, frame_start, frame_end, 
             frame_aabbs.append((name, aabb_min, aabb_max))
 
             # 1. Camera frustum / subject framing
-            f_issues, f_stats = check_framing_for_asset(scene, eval_cam, name, aabb_min, aabb_max, fr, thresholds=thresholds)
+            f_issues, f_stats = check_framing_for_asset(scene, eval_cam, name, aabb_min, aabb_max, fr)
             issues.extend(f_issues)
             vc = f_stats["visible_corners"]
             cov = f_stats["coverage_ratio"]
@@ -1979,10 +1959,7 @@ def run_scene_check(scene, cam_obj, staged_assets, job, frame_start, frame_end, 
 
             # 2. Ground / floor contact
             if ground_enabled:
-                check_floating = spec.get("ground_contact", True) is not False
-                g_issues, clearance = check_ground_contact(
-                    name, aabb_min, ground_z, fr, thresholds=thresholds, check_floating=check_floating
-                )
+                g_issues, clearance = check_ground_contact(name, aabb_min, ground_z, fr)
                 issues.extend(g_issues)
                 min_clearance = clearance if min_clearance is None else min(min_clearance, clearance)
                 max_clearance = clearance if max_clearance is None else max(max_clearance, clearance)
@@ -1991,7 +1968,7 @@ def run_scene_check(scene, cam_obj, staged_assets, job, frame_start, frame_end, 
 
         # 3. Pairwise AABB mesh overlap
         if len(frame_aabbs) >= 2:
-            o_issues, o_stats = check_aabb_overlaps(frame_aabbs, fr, thresholds=thresholds)
+            o_issues, o_stats = check_aabb_overlaps(frame_aabbs, fr)
             issues.extend(o_issues)
             total_pairs_checked += o_stats["pairs_checked"]
             total_overlap_count += o_stats["overlap_count"]
@@ -2017,7 +1994,7 @@ def run_scene_check(scene, cam_obj, staged_assets, job, frame_start, frame_end, 
             quat = mw.to_quaternion().normalized()
             camera_samples.append((fr, (float(pos.x), float(pos.y), float(pos.z)), (float(quat.w), float(quat.x), float(quat.y), float(quat.z))))
 
-    cam_issues, cam_stats = check_camera_motion(camera_samples, fps, thresholds=thresholds)
+    cam_issues, cam_stats = check_camera_motion(camera_samples, fps)
     issues.extend(cam_issues)
 
     # Tag every issue with shot id
@@ -2188,7 +2165,7 @@ def run_job(job_path, check_only_override=False):
         if not check_only and asset.get("build_z"):
             apply_build_z_reveal(root, name, asset.get("build_z"), frame_start, frame_end)
 
-        staged_assets.append({"name": name, "root": root, "spec": asset})
+        staged_assets.append({"name": name, "root": root})
 
     cam_obj, target_obj = setup_camera_rig(scene, job.get("camera") or {}, frame_start, frame_end)
 
