@@ -1024,7 +1024,7 @@ async function buildProvidersReport(options = {}) {
       id: 'blender',
       name: 'Blender 4.2+ LTS (3D Previz)',
       domain: 'previz_3d',
-      capabilities: ['previz_3d'],
+      capabilities: ['previz_3d', 'previz_check'],
       mode: hardware.gpu.available ? 'local-gpu' : 'local-cpu',
       hardware: 'CUDA/OPTIX or CPU',
       languages: ['multi'],
@@ -1032,7 +1032,7 @@ async function buildProvidersReport(options = {}) {
       recommended: 'optional_3d',
       status: blender ? 'ready' : 'missing_dep',
       version: blender ? blender.version : null,
-      setup_hint: 'Optional ./videogen previz (set BLENDER_BIN if outside PATH).',
+      setup_hint: 'Optional ./videogen previz (supports CPU-only --check --json geometry QA; set BLENDER_BIN if outside PATH).',
       fix_command: blender ? null : 'Install Blender 4.2+ LTS or set BLENDER_BIN',
       fallback_suggestion: 'Skip 3D previz'
     },

@@ -90,7 +90,7 @@ VideoGenEngine orchestrates pluggable media, voice, 3D, compositing, and publish
 | :--- | :--- | :--- |
 | **Visual & LLM (`engine/providers/`)** | `gemini` (Gemini Interactions+Files API: `gemini-omni-1.2-flash`, `gemini-nano-banana-3`, `gemini-helium`/`4-neon`/`4-carbon`), `gateway` (OpenAI-compatible HTTP: LiteLLM, Vercel AI Gateway, OpenRouter, local loopback), `open-media` ($0 keyless PD/CC0/CC-BY stock: NASA, Wikimedia Commons, Internet Archive), `google-flow` (optional CDP: Omni 1.2 Flash, Nano Banana 3, Veo 3.1), `offline`, custom `registerProvider()` | 5-level override chain (`CLI > Shot > Storyboard > .env > Default`), content-hash caching, automatic attribution sidecars for `open-media`, and zero-dep Node `fetch` |
 | **Local & Cloud TTS (`engine/tts_providers/`)** | `chatterbox` (MIT, EN GPU + 5s zero-shot + `[laugh]`/`[chuckle]` tags), `vieneu` (Apache-2.0, 48 kHz VI/EN CUDA or torch-free CPU ONNX), `omnivoice` (Apache-2.0, 600+ languages + Voice Design), `qwen3-tts` (Apache-2.0, CustomVoice / VoiceDesign / Base), `kokoro` (Apache-2.0, 82M 0-VRAM CPU fallback), `f5-tts` (MIT, zero-shot voice cloning + EQ), optional `elevenlabs` (CDP), `auto`, `none` | `provider: "auto"` routes by language & hardware (EN GPU → `chatterbox`, EN CPU → `kokoro`, VI → `vieneu`, multilingual → `omnivoice`); structured `TTS_MISSING_DEP` errors and MD5 anti-doubling guards |
-| **3D Previz & Parametric Assets** | Headless Blender 4.2+ (`./videogen previz`) & Forma 3D (`./videogen asset3d`) | Cycles GPU/OIDN `clay`/`lit`/`wireframe`/`lookdev` renders, declarative PBR materials, eased camera tracks, and cached watertight `.glb` meshes |
+| **3D Previz & Parametric Assets** | Headless Blender 4.2+ (`./videogen previz`) & Forma 3D (`./videogen asset3d`) | Cycles GPU/OIDN `clay`/`lit`/`wireframe`/`lookdev` renders, fast CPU-only `--check --json` pre-render geometry QA (framing, ground contact, AABB overlap, camera jumps), declarative PBR materials, eased camera tracks, and cached watertight `.glb` meshes |
 | **Reference Video Analyzer** | `./videogen analyze` (`engine/analyzer.js`) | 0-dep FFprobe/FFmpeg reference video analysis -> shot boundaries, keyframes, tiled `contact_sheet.jpg`, audio pacing summary, and valid `schema_v2.json` skeleton storyboard |
 | **Multi-Reference Sheets** | `./videogen refsheet` (`engine/refsheet.js`) | 0-dep FFmpeg contact sheets (2–9 plates -> `16:9` or `9:16` on `#808080` gray) with JSON slot coordinates and `prompt_binding_snippet` |
 | **Compositing, Subtitles & Overlays** | FFmpeg Concat Filter, `ffconcat`, `libass` ASS + SRT, HyperFrames | Anti-freeze single-pass video stitching, static image-cut explainers, silent-cinema `xfade` + Unicode/logo cards, Dual-Zone / Shorts ASS captions, 9:16 motion overlays, 3-bus audio mix, and opt-in 2-pass `loudnorm` |
@@ -115,7 +115,7 @@ VideoGenEngine orchestrates pluggable media, voice, 3D, compositing, and publish
 git clone https://github.com/ziafu000/VideoGenEngine.git && cd VideoGenEngine
 chmod +x ./videogen
 npm run prepare                                      # Enable Zero-Leak pre-commit hook
-npm test                                             # Run all 34 offline unit & FFmpeg suites
+npm test                                             # Run all offline unit & FFmpeg suites
 npm link                                             # Optional: expose `videogen` globally from this clone
 cp .env.example .env                                 # Configure API keys & channel aliases (gitignored)
 ./videogen providers --json                          # Inspect all 6 live domains & readiness
@@ -144,7 +144,7 @@ See [WORKFLOW.md §2.2](WORKFLOW.md#22-port-architecture--starting-the-bridge) f
 | `./videogen explainer <transcript.txt \| "text"> [--scenes=scenes.json] [--out=sb.json]` | **Clause Builder** | Segments a transcript into timed visual clauses with optional JSON scene overrides and outputs a static-cut storyboard. |
 | `./videogen character <sb> [--force] [--provider=...] [--image-model=...] [--max-paid-calls=<N>]` | **Character Assets** | Generates character identity sheets from `storyboard.characters` while skipping existing matches unless `--force` is set. |
 | `./videogen asset3d <spec.pipe \| "expr"> [--out=...] [--preview] [--view=quad] [--force]` | **3D Parametric Assets** | Compiles Forma-Pipe specs into watertight `.glb` meshes with optional preview PNG and MD5 cache. |
-| `./videogen previz <sb> [shots...] [--style=clay\|lit\|wireframe\|lookdev] [--fps=24] [--device=auto\|cuda\|optix\|cpu] [--still=<N>] [--frames=<s:e>] [--resume] [--force]` | **3D Previz & Lookdev** | Renders headless Blender 3D previz/lookdev clips (Cycles GPU/OIDN, PBR materials, eased camera tracks) into `renders/<ep>/previz/`. |
+| `./videogen previz <sb> [shots...] [--check [--json] [--check-samples=<N>] [--strict]] [--style=clay\|lit\|wireframe\|lookdev] [--fps=24] [--device=auto\|cuda\|optix\|cpu] [--still=<N>] [--frames=<s:e>] [--resume] [--force]` | **3D Previz & Lookdev** | Renders headless Blender 3D previz/lookdev clips into `renders/<ep>/previz/`, or runs fast CPU-only `--check --json` pre-render geometry QA (framing, ground contact, AABB overlap, camera jumps) without rendering pixels. |
 | `./videogen render <sb> [shots...] [--provider=...] [--model=...] [--image-model=...] [--max-paid-calls=<N>] [--with-previz] [--720p] [--force] [--allow-partial]` | **Render Visuals** | Renders image/video shots via `engine/providers/` with pre-render checks, `--max-paid-calls` enforcement, `@Character`/media references, and fail-closed error handling. |
 | `./videogen voice <sb> [shots...] [--force] [--write-back-durations]` | **Voiceover** | Synthesizes narration via `engine/tts_providers/` with SHA-256 caching, MD5 anti-doubling guards, and non-mutating `clause_timings.json` output. |
 | `./videogen subs <sb>` | **Subtitles** | Generates Dual-Zone Cinema ASS or Shorts ASS (`libass`) subtitles plus matching `.srt` softsubs (optional WebVTT). |
@@ -258,7 +258,7 @@ VideoGen/
 │   └── youtube*.js / facebook*.js / tiktok_uploader.js # Optional isolated CDP studio uploaders
 ├── requirements.txt          # Opt-in Python TTS dependency index (zero unconditional installs)
 ├── requirements/             # Per-engine opt-in requirements (`vieneu`, `vieneu-onnx`, `chatterbox`, `omnivoice`, `qwen3-tts`, `kokoro`, `f5-tts`)
-├── tests/                    # 34 offline unit & synthetic FFmpeg integration suites (`npm test`)
+├── tests/                    # Offline unit & synthetic FFmpeg integration suites (`npm test`)
 ├── examples/                 # Public placeholder-only templates & `storyboards/schema_v2.json`
 ├── skills/                   # 6 channel-agnostic agent onboarding, directing, refsheet & script playbooks
 ├── storyboards/              # [Gitignored] Private user storyboards & scripts
@@ -272,7 +272,7 @@ VideoGen/
 
 ## 🧪 Automated Testing
 
-Run the full offline unit and synthetic FFmpeg integration test suite (`34/34` suites, zero external API calls):
+Run the full offline unit and synthetic FFmpeg integration test suite (zero external API calls):
 
 ```bash
 npm test
@@ -282,12 +282,12 @@ npm test
 - **Core, Schema & Onboarding:** `schema_v2.json` validation, JSON-Pointer linter, `doctor`/`providers`/`init`/`plan --json`, external CWD workspace resolution, atomic lockfiles, and content-hash caching.
 - **Visual & Media Providers:** Unified Provider Registry 5-level override chain, headless `gemini` (Interactions + Files API mock), HTTP `gateway` (image/video/LLM + SSRF guards), keyless `open-media` license/attribution verification, and `google-flow` DOM/ingredient helpers.
 - **Local & Cloud TTS:** Modular TTS registry, `provider: "auto"` language/hardware routing, `chatterbox`/`vieneu`/`omnivoice`/`qwen3-tts`/`kokoro`/`f5-tts`/`elevenlabs` adapters, structured `TTS_MISSING_DEP` errors, and MD5 anti-doubling guards.
-- **3D Previz, Compositor & QC:** Forma `.glb` + Blender previz/lookdev, `./videogen analyze`, `./videogen refsheet`, single-pass FFmpeg assembly, 2-pass `loudnorm`, ASS/SRT subtitles, HyperFrames overlays, FFmpeg QC gate, and `--max-paid-calls` single-submit safety.
+- **3D Previz, Compositor & QC:** Forma `.glb` + Blender previz/lookdev & `--check`, `./videogen analyze`, `./videogen refsheet`, single-pass FFmpeg assembly, 2-pass `loudnorm`, ASS/SRT subtitles, HyperFrames overlays, FFmpeg QC gate, and `--max-paid-calls` single-submit safety.
 - **Publishing Bridges:** Isolated render/publish CDP preflight, fail-closed channel locks, YouTube/Facebook/TikTok upload helpers, pacing jitter, circuit breakers, `--stage-only`, and episode-scoped archival.
 - **Security, Packaging & Zero-Leak:** `.githooks/pre-commit` & `doctor` Zero-Leak parity, RCE/path-traversal/secret-redaction guards, zero-dep `package.json`, and `npm pack --dry-run` tarball allowlist checks.
 
 <details>
-<summary>View all 34 offline test suites</summary>
+<summary>View offline test suites</summary>
 
 - `tests/test_agent_onboarding_and_preflight.js` — `doctor`/`providers`/`init`/`validate`/`plan --json` and TTS Python resolution.
 - `tests/test_analyzer_cli.js` — Headless `videogen analyze` FFprobe metadata, scene cut detection, fallback slicing, contact sheet, audio pacing, `schema_v2.json` skeleton validation, and error handling.
@@ -310,6 +310,7 @@ npm test
 - `tests/test_pipeline_loop.js` — Storyboard discovery, end-to-end FFmpeg assembly, multi-platform accounting, and MD5 guards.
 - `tests/test_pr7_ux_polish_and_npx_cwd.js` — Subtitle style parity, `stage_only` defaults, paid-call caps, and external CWD workspace resolution.
 - `tests/test_previz_and_forma.js` — Forma `.glb` compilation/cache, Blender previz/lookdev config, camera tracks, and 3D `doctor` checks.
+- `tests/test_previz_check.js` — CPU-only headless Blender `./videogen previz --check --json` geometric sanity checks (framing, ground contact, AABB overlap, camera motion jumps, strict mode, and fail-closed errors).
 - `tests/test_provider_registry_and_models.js` — 5-level override chain, model catalog resolution, and local HTTP mock tests for `gateway`.
 - `tests/test_qc_and_paid_safety.js` — Mode-aware FFmpeg QC gate, `--max-paid-calls` budget caps, and single-submit paid video safety.
 - `tests/test_refsheet_and_director_skills.js` — 0-dep FFmpeg contact sheet builder (`./videogen refsheet`), anime template, and director skills.

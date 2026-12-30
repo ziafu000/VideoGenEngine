@@ -3,7 +3,8 @@
 VideoGenEngine — Universal 3D Base Reference & Lookdev Engine (Headless Blender 4.x)
 Reads a declarative JSON job spec after `--` and renders deterministic 3D clay / lit /
 wireframe / lookdev PNG sequences (or single stills / frame slices / resumable batches),
-plus optional start/end keyframes and depth pass frames.
+plus optional start/end keyframes and depth pass frames. Pass `--check` (or `check_only: true`)
+to run fast CPU-only pre-render geometric sanity checks without rendering pixels.
 """
 
 import json
@@ -12,6 +13,7 @@ import os
 import re
 import shutil
 import sys
+import time
 
 import bpy
 from mathutils import Vector
@@ -75,14 +77,28 @@ PBR_PRESETS = {
 }
 
 
-def parse_job_path():
+def parse_cli_args():
     argv = sys.argv
     if "--" not in argv:
         raise RuntimeError("Missing '-- <job.json>' argument for universal_previz.py")
-    idx = argv.index("--") + 1
-    if idx >= len(argv):
+    tail = argv[argv.index("--") + 1 :]
+    if not tail:
         raise RuntimeError("Missing job.json path after '--'")
-    return argv[idx]
+    check_flag = False
+    job_path = None
+    for tok in tail:
+        if tok == "--check":
+            check_flag = True
+        elif job_path is None:
+            job_path = tok
+    if not job_path:
+        raise RuntimeError("Missing job.json path after '--'")
+    return job_path, check_flag
+
+
+def parse_job_path():
+    job_path, _ = parse_cli_args()
+    return job_path
 
 
 def clear_scene():
@@ -832,8 +848,8 @@ def configure_cycles_denoising(scene, denoise=False, gpu_active=False):
 def setup_camera_rig(scene, cam_cfg, frame_start, frame_end):
     cam_data = bpy.data.cameras.new(name="PrevizCamera")
     cam_data.lens = float(cam_cfg.get("lens_mm", 35.0)) if not is_track(cam_cfg.get("lens_mm")) else float(eval_track(cam_cfg.get("lens_mm"), 0.0, 35.0))
-    cam_data.clip_start = 0.05
-    cam_data.clip_end = 500.0
+    cam_data.clip_start = max(1e-4, float(cam_cfg.get("clip_start", 0.05)))
+    cam_data.clip_end = max(cam_data.clip_start + 0.1, float(cam_cfg.get("clip_end", 500.0)))
     cam_obj = bpy.data.objects.new(name="PrevizCamera", object_data=cam_data)
     bpy.context.collection.objects.link(cam_obj)
     scene.camera = cam_obj
@@ -1292,10 +1308,752 @@ def render_depth_pass(scene, cam_obj, target_obj, depth_dir):
     bpy.ops.render.render(animation=True)
 
 
-def run_job(job_path):
+DEFAULT_CHECK_THRESHOLDS = {
+    "frame_edge_margin": 0.02,
+    "tiny_area_ratio": 0.0025,
+    "tiny_span_ratio": 0.05,
+    "ground_penetration_warn_m": 0.02,
+    "ground_penetration_error_m": 0.05,
+    "ground_float_warn_m": 0.05,
+    "overlap_warn_m": 0.01,
+    "overlap_error_m": 0.05,
+    "overlap_min_volume_ratio": 0.005,
+    "camera_pos_warn_step_m": 1.0,
+    "camera_pos_warn_speed_mps": 12.0,
+    "camera_pos_hard_warn_step_m": 2.0,
+    "camera_pos_error_step_m": 2.5,
+    "camera_pos_error_speed_mps": 25.0,
+    "camera_pos_hard_error_step_m": 5.0,
+    "camera_rot_warn_step_deg": 15.0,
+    "camera_rot_warn_speed_dps": 180.0,
+    "camera_rot_hard_warn_step_deg": 45.0,
+    "camera_rot_error_step_deg": 30.0,
+    "camera_rot_error_speed_dps": 360.0,
+    "camera_rot_hard_error_step_deg": 75.0,
+    "max_camera_jump_issues": 10,
+}
+
+
+def compute_sampled_frames(frame_start, frame_end, num_samples=3):
+    """Return deduplicated sorted list of evenly spaced 1-based frames spanning [frame_start, frame_end]."""
+    start = int(frame_start)
+    end = max(start, int(frame_end))
+    n = max(1, int(num_samples or 3))
+    if n == 1 or start == end:
+        return [start]
+    if n == 2:
+        return [start, end]
+    span = end - start
+    frames = []
+    seen = set()
+    for i in range(n):
+        fr = int(round(start + (span * i) / float(n - 1)))
+        fr = max(start, min(end, fr))
+        if fr not in seen:
+            seen.add(fr)
+            frames.append(fr)
+    return frames
+
+
+def get_object_world_aabb(root_obj, depsgraph=None):
+    """Compute world-space (min_xyz, max_xyz) AABB across visible evaluated meshes in root_obj hierarchy."""
+    if root_obj is None:
+        return None
+    children = list(getattr(root_obj, "children_recursive", []) or [])
+    targets = [root_obj] + children
+    min_x = min_y = min_z = float("inf")
+    max_x = max_y = max_z = float("-inf")
+    found = False
+
+    for obj in targets:
+        if getattr(obj, "type", None) != "MESH":
+            continue
+        eval_obj = obj.evaluated_get(depsgraph) if (depsgraph is not None and hasattr(obj, "evaluated_get")) else obj
+        if getattr(eval_obj, "hide_render", False) or getattr(obj, "hide_render", False):
+            continue
+        mw = getattr(eval_obj, "matrix_world", None)
+        if mw is not None and hasattr(mw, "to_scale"):
+            sc = mw.to_scale()
+            if max(abs(float(sc.x)), abs(float(sc.y)), abs(float(sc.z))) < 1e-6:
+                continue
+
+        box_min = None
+        box_max = None
+
+        if hasattr(eval_obj, "to_mesh"):
+            mesh = None
+            try:
+                mesh = eval_obj.to_mesh()
+                n_verts = len(mesh.vertices) if mesh is not None else 0
+                if n_verts == 0:
+                    continue
+                if n_verts <= 25000 and mw is not None:
+                    try:
+                        import numpy as np
+
+                        co = np.empty(n_verts * 3, dtype=np.float64)
+                        mesh.vertices.foreach_get("co", co)
+                        pts = co.reshape((n_verts, 3))
+                        mat = np.array(mw, dtype=np.float64)
+                        world_pts = pts @ mat[:3, :3].T + mat[:3, 3]
+                        lo = world_pts.min(axis=0)
+                        hi = world_pts.max(axis=0)
+                        box_min = (float(lo[0]), float(lo[1]), float(lo[2]))
+                        box_max = (float(hi[0]), float(hi[1]), float(hi[2]))
+                    except Exception:
+                        xs, ys, zs = [], [], []
+                        for v in mesh.vertices:
+                            w = mw @ v.co
+                            xs.append(float(w.x))
+                            ys.append(float(w.y))
+                            zs.append(float(w.z))
+                        box_min = (min(xs), min(ys), min(zs))
+                        box_max = (max(xs), max(ys), max(zs))
+            finally:
+                if hasattr(eval_obj, "to_mesh_clear"):
+                    try:
+                        eval_obj.to_mesh_clear()
+                    except Exception:
+                        pass
+
+        if box_min is None:
+            raw_bb = getattr(eval_obj, "bound_box", None)
+            if not raw_bb:
+                continue
+            xs, ys, zs = [], [], []
+            for corner in raw_bb:
+                pt = Vector(corner)
+                w = (mw @ pt) if (mw is not None and hasattr(mw, "__matmul__")) else pt
+                xs.append(float(w.x))
+                ys.append(float(w.y))
+                zs.append(float(w.z))
+            if not xs:
+                continue
+            box_min = (min(xs), min(ys), min(zs))
+            box_max = (max(xs), max(ys), max(zs))
+
+        min_x = min(min_x, box_min[0])
+        min_y = min(min_y, box_min[1])
+        min_z = min(min_z, box_min[2])
+        max_x = max(max_x, box_max[0])
+        max_y = max(max_y, box_max[1])
+        max_z = max(max_z, box_max[2])
+        found = True
+
+    if not found:
+        return None
+    return ((min_x, min_y, min_z), (max_x, max_y, max_z))
+
+
+def project_point_to_camera(scene, cam_obj, point):
+    """Project a world-space point into normalized camera viewport coordinates (u, v, depth)."""
+    vec = Vector(point)
+    try:
+        from bpy_extras.object_utils import world_to_camera_view
+
+        co = world_to_camera_view(scene, cam_obj, vec)
+        return (float(co.x), float(co.y), float(co.z))
+    except Exception:
+        pass
+
+    inv = cam_obj.matrix_world.inverted()
+    local = inv @ vec
+    depth = -float(local.z)
+    if abs(depth) < 1e-9:
+        return (0.5, 0.5, depth)
+    cam_data = cam_obj.data
+    lens = float(getattr(cam_data, "lens", 35.0))
+    sensor_w = float(getattr(cam_data, "sensor_width", 36.0))
+    res_x = max(1.0, float(scene.render.resolution_x))
+    res_y = max(1.0, float(scene.render.resolution_y))
+    aspect = res_x / res_y
+    if aspect >= 1.0:
+        half_w = sensor_w * 0.5
+        half_h = half_w / aspect
+    else:
+        half_h = sensor_w * 0.5
+        half_w = half_h * aspect
+    ndc_x = (float(local.x) / depth) * (lens / max(1e-6, half_w))
+    ndc_y = (float(local.y) / depth) * (lens / max(1e-6, half_h))
+    return (0.5 + 0.5 * ndc_x, 0.5 + 0.5 * ndc_y, depth)
+
+
+def check_framing_for_asset(scene, cam_obj, asset_name, aabb_min, aabb_max, frame, projector=None):
+    """Evaluate camera frustum framing & near/far clipping for one asset AABB at one frame."""
+    th = DEFAULT_CHECK_THRESHOLDS
+    proj_fn = projector if callable(projector) else (lambda pt: project_point_to_camera(scene, cam_obj, pt))
+
+    x0, y0, z0 = aabb_min
+    x1, y1, z1 = aabb_max
+    corners = [
+        (x, y, z)
+        for x in (x0, x1)
+        for y in (y0, y1)
+        for z in (z0, z1)
+    ]
+    projected = [proj_fn(c) for c in corners]
+
+    cam_data = getattr(cam_obj, "data", None)
+    clip_start = float(getattr(cam_data, "clip_start", 0.05))
+    clip_end = float(getattr(cam_data, "clip_end", 500.0))
+
+    issues = []
+    in_front = [p for p in projected if p[2] > 0.0]
+    min_depth = min(p[2] for p in projected)
+    max_depth = max(p[2] for p in projected)
+
+    if len(in_front) == 0:
+        issues.append(
+            {
+                "code": "SUBJECT_BEHIND_CAMERA",
+                "severity": "error",
+                "frame": int(frame),
+                "object": asset_name,
+                "detail": (
+                    f'Subject "{asset_name}" is completely behind the camera at frame {frame} '
+                    f"(max depth={max_depth:.3f}m)."
+                ),
+            }
+        )
+        return issues, {
+            "visible_corners": 0,
+            "coverage_ratio": 0.0,
+            "behind_camera": True,
+            "out_of_frame": True,
+            "near_far_clipped": False,
+        }
+
+    near_clipped = [p for p in projected if p[2] < clip_start]
+    far_clipped = [p for p in projected if p[2] > clip_end]
+    near_far_clipped = False
+
+    if near_clipped:
+        near_far_clipped = True
+        issues.append(
+            {
+                "code": "SUBJECT_NEAR_CLIP",
+                "severity": "error",
+                "frame": int(frame),
+                "object": asset_name,
+                "detail": (
+                    f'Subject "{asset_name}" is clipped by the camera near plane at frame {frame} '
+                    f"(min depth={min_depth:.3f}m < clip_start={clip_start:.3f}m, "
+                    f"{len(near_clipped)}/8 bbox corners clipped)."
+                ),
+            }
+        )
+
+    if far_clipped:
+        near_far_clipped = True
+        sev = "error" if len(far_clipped) == len(projected) else "warning"
+        issues.append(
+            {
+                "code": "SUBJECT_FAR_CLIP",
+                "severity": sev,
+                "frame": int(frame),
+                "object": asset_name,
+                "detail": (
+                    f'Subject "{asset_name}" exceeds the camera far clip plane at frame {frame} '
+                    f"(max depth={max_depth:.3f}m > clip_end={clip_end:.3f}m, "
+                    f"{len(far_clipped)}/8 bbox corners beyond far clip)."
+                ),
+            }
+        )
+
+    us = [p[0] for p in in_front]
+    vs = [p[1] for p in in_front]
+    u_min, u_max = min(us), max(us)
+    v_min, v_max = min(vs), max(vs)
+
+    vis_u_min = max(0.0, u_min)
+    vis_u_max = min(1.0, u_max)
+    vis_v_min = max(0.0, v_min)
+    vis_v_max = min(1.0, v_max)
+    has_overlap = (vis_u_max >= vis_u_min) and (vis_v_max >= vis_v_min)
+
+    corners_inside = sum(
+        1
+        for (u, v, d) in projected
+        if clip_start <= d <= clip_end and 0.0 <= u <= 1.0 and 0.0 <= v <= 1.0
+    )
+    coverage_ratio = (vis_u_max - vis_u_min) * (vis_v_max - vis_v_min) if has_overlap else 0.0
+    max_span = max(vis_u_max - vis_u_min, vis_v_max - vis_v_min) if has_overlap else 0.0
+
+    out_of_frame = not has_overlap
+    if out_of_frame:
+        issues.append(
+            {
+                "code": "SUBJECT_OUT_OF_FRAME",
+                "severity": "error",
+                "frame": int(frame),
+                "object": asset_name,
+                "detail": (
+                    f'Subject "{asset_name}" is completely outside the camera viewport at frame {frame} '
+                    f"(u=[{u_min:.2f}, {u_max:.2f}], v=[{v_min:.2f}, {v_max:.2f}])."
+                ),
+            }
+        )
+    else:
+        edge_margin = float(th["frame_edge_margin"])
+        if (
+            u_min < -edge_margin
+            or u_max > 1.0 + edge_margin
+            or v_min < -edge_margin
+            or v_max > 1.0 + edge_margin
+        ):
+            issues.append(
+                {
+                    "code": "SUBJECT_PARTIAL_FRAME",
+                    "severity": "warning",
+                    "frame": int(frame),
+                    "object": asset_name,
+                    "detail": (
+                        f'Subject "{asset_name}" is partially clipped by viewport edges at frame {frame} '
+                        f"({corners_inside}/8 bbox corners in frame, "
+                        f"u=[{u_min:.2f}, {u_max:.2f}], v=[{v_min:.2f}, {v_max:.2f}])."
+                    ),
+                }
+            )
+        tiny_area = float(th["tiny_area_ratio"])
+        tiny_span = float(th["tiny_span_ratio"])
+        if coverage_ratio < tiny_area and max_span < tiny_span:
+            issues.append(
+                {
+                    "code": "SUBJECT_TINY_IN_FRAME",
+                    "severity": "warning",
+                    "frame": int(frame),
+                    "object": asset_name,
+                    "detail": (
+                        f'Subject "{asset_name}" is very small in frame at frame {frame} '
+                        f"(viewport coverage={coverage_ratio * 100.0:.2f}%, max span={max_span * 100.0:.1f}%)."
+                    ),
+                }
+            )
+
+    return issues, {
+        "visible_corners": int(corners_inside),
+        "coverage_ratio": round(float(coverage_ratio), 6),
+        "behind_camera": False,
+        "out_of_frame": bool(out_of_frame),
+        "near_far_clipped": bool(near_far_clipped),
+    }
+
+
+def check_ground_contact(asset_name, aabb_min, ground_z, frame):
+    """Compare subject AABB min_z against the ground plane Z for penetration or floating."""
+    th = DEFAULT_CHECK_THRESHOLDS
+
+    min_z = float(aabb_min[2])
+    gz = float(ground_z)
+    clearance = min_z - gz
+    issues = []
+
+    pen_warn = float(th["ground_penetration_warn_m"])
+    pen_err = float(th["ground_penetration_error_m"])
+    float_warn = float(th["ground_float_warn_m"])
+
+    if clearance < -pen_err:
+        issues.append(
+            {
+                "code": "GROUND_PENETRATION",
+                "severity": "error",
+                "frame": int(frame),
+                "object": asset_name,
+                "detail": (
+                    f'Subject "{asset_name}" penetrates {abs(clearance):.3f}m below ground plane '
+                    f"z={gz:.3f}m at frame {frame} (min_z={min_z:.3f}m, error threshold={pen_err:.3f}m)."
+                ),
+            }
+        )
+    elif clearance < -pen_warn:
+        issues.append(
+            {
+                "code": "GROUND_PENETRATION",
+                "severity": "warning",
+                "frame": int(frame),
+                "object": asset_name,
+                "detail": (
+                    f'Subject "{asset_name}" slightly penetrates {abs(clearance):.3f}m below ground plane '
+                    f"z={gz:.3f}m at frame {frame} (min_z={min_z:.3f}m, tolerance={pen_warn:.3f}m)."
+                ),
+            }
+        )
+    elif clearance > float_warn:
+        issues.append(
+            {
+                "code": "GROUND_FLOATING",
+                "severity": "warning",
+                "frame": int(frame),
+                "object": asset_name,
+                "detail": (
+                    f'Subject "{asset_name}" floats {clearance:.3f}m above ground plane '
+                    f"z={gz:.3f}m at frame {frame} (min_z={min_z:.3f}m, tolerance={float_warn:.3f}m)."
+                ),
+            }
+        )
+
+    return issues, clearance
+
+
+def check_aabb_overlaps(frame_aabbs, frame):
+    """Pairwise world-space AABB overlap check across distinct staged subject objects."""
+    th = DEFAULT_CHECK_THRESHOLDS
+
+    warn_m = float(th["overlap_warn_m"])
+    err_m = float(th["overlap_error_m"])
+    min_vol_ratio = float(th["overlap_min_volume_ratio"])
+
+    issues = []
+    pairs_checked = 0
+    overlap_count = 0
+    max_penetration = 0.0
+
+    n = len(frame_aabbs)
+    for i in range(n):
+        name_a, min_a, max_a = frame_aabbs[i]
+        vol_a = max(0.0, (max_a[0] - min_a[0]) * (max_a[1] - min_a[1]) * (max_a[2] - min_a[2]))
+        for j in range(i + 1, n):
+            pairs_checked += 1
+            name_b, min_b, max_b = frame_aabbs[j]
+            ox = min(max_a[0], max_b[0]) - max(min_a[0], min_b[0])
+            oy = min(max_a[1], max_b[1]) - max(min_a[1], min_b[1])
+            oz = min(max_a[2], max_b[2]) - max(min_a[2], min_b[2])
+            if ox <= 0.0 or oy <= 0.0 or oz <= 0.0:
+                continue
+
+            min_pen = min(ox, oy, oz)
+            vol_b = max(0.0, (max_b[0] - min_b[0]) * (max_b[1] - min_b[1]) * (max_b[2] - min_b[2]))
+            smaller_vol = min(vol_a, vol_b)
+            overlap_vol = ox * oy * oz
+            vol_ratio = (overlap_vol / smaller_vol) if smaller_vol > 1e-9 else 0.0
+
+            if min_pen <= warn_m or (vol_ratio < min_vol_ratio and min_pen <= err_m):
+                continue
+
+            overlap_count += 1
+            if min_pen > max_penetration:
+                max_penetration = min_pen
+
+            sev = "error" if min_pen > err_m else "warning"
+            issues.append(
+                {
+                    "code": "MESH_OVERLAP",
+                    "severity": sev,
+                    "frame": int(frame),
+                    "object": f"{name_a} <-> {name_b}",
+                    "detail": (
+                        f'Objects "{name_a}" and "{name_b}" AABBs overlap at frame {frame} '
+                        f"(min axis penetration={min_pen:.3f}m, overlap={ox:.3f}x{oy:.3f}x{oz:.3f}m, "
+                        f"smaller-volume overlap={vol_ratio * 100.0:.1f}%)."
+                    ),
+                }
+            )
+
+    return issues, {
+        "pairs_checked": pairs_checked,
+        "overlap_count": overlap_count,
+        "max_penetration_m": round(float(max_penetration), 4),
+    }
+
+
+def _quat_angle_deg(q1, q2):
+    """Shortest-arc angular difference in degrees between two unit quaternions (w, x, y, z)."""
+    dot = abs(q1[0] * q2[0] + q1[1] * q2[1] + q1[2] * q2[2] + q1[3] * q2[3])
+    dot = max(0.0, min(1.0, float(dot)))
+    return math.degrees(2.0 * math.acos(dot))
+
+
+def check_camera_motion(camera_samples, fps):
+    """Detect abrupt camera position or rotation jumps across consecutive frame poses."""
+    th = DEFAULT_CHECK_THRESHOLDS
+
+    fps_val = float(max(1, int(fps or 24)))
+    pos_warn_step = float(th["camera_pos_warn_step_m"])
+    pos_warn_speed = float(th["camera_pos_warn_speed_mps"])
+    pos_hard_warn = float(th["camera_pos_hard_warn_step_m"])
+    pos_err_step = float(th["camera_pos_error_step_m"])
+    pos_err_speed = float(th["camera_pos_error_speed_mps"])
+    pos_hard_err = float(th["camera_pos_hard_error_step_m"])
+
+    rot_warn_step = float(th["camera_rot_warn_step_deg"])
+    rot_warn_speed = float(th["camera_rot_warn_speed_dps"])
+    rot_hard_warn = float(th["camera_rot_hard_warn_step_deg"])
+    rot_err_step = float(th["camera_rot_error_step_deg"])
+    rot_err_speed = float(th["camera_rot_error_speed_dps"])
+    rot_hard_err = float(th["camera_rot_hard_error_step_deg"])
+    max_issues = int(th["max_camera_jump_issues"])
+
+    error_issues = []
+    warning_issues = []
+    max_pos_delta = 0.0
+    max_pos_speed = 0.0
+    max_rot_delta = 0.0
+    max_rot_speed = 0.0
+    jump_count = 0
+
+    def record_issue(issue):
+        if issue["severity"] == "error":
+            if len(error_issues) < max_issues:
+                error_issues.append(issue)
+        elif len(warning_issues) < max_issues:
+            warning_issues.append(issue)
+
+    for idx in range(1, len(camera_samples)):
+        f1, p1, q1 = camera_samples[idx - 1]
+        f2, p2, q2 = camera_samples[idx]
+        dt_frames = max(1, int(f2) - int(f1))
+        dt_sec = dt_frames / fps_val
+
+        coords = list(p1) + list(p2) + list(q1) + list(q2)
+        if any((not math.isfinite(float(c))) for c in coords):
+            jump_count += 1
+            record_issue(
+                {
+                    "code": "CAMERA_INVALID_TRANSFORM",
+                    "severity": "error",
+                    "frame": int(f2),
+                    "object": "PrevizCamera",
+                    "detail": f"Camera transform contains non-finite values between frames {f1} and {f2}.",
+                }
+            )
+            continue
+
+        dx = float(p2[0]) - float(p1[0])
+        dy = float(p2[1]) - float(p1[1])
+        dz = float(p2[2]) - float(p1[2])
+        pos_delta = math.sqrt(dx * dx + dy * dy + dz * dz)
+        pos_step = pos_delta / float(dt_frames)
+        pos_speed = pos_delta / dt_sec
+
+        rot_delta = _quat_angle_deg(q1, q2)
+        rot_step = rot_delta / float(dt_frames)
+        rot_speed = rot_delta / dt_sec
+
+        if pos_delta > max_pos_delta:
+            max_pos_delta = pos_delta
+        if pos_speed > max_pos_speed:
+            max_pos_speed = pos_speed
+        if rot_delta > max_rot_delta:
+            max_rot_delta = rot_delta
+        if rot_speed > max_rot_speed:
+            max_rot_speed = rot_speed
+
+        pos_sev = None
+        if (pos_step >= pos_err_step and pos_speed >= pos_err_speed) or pos_step >= pos_hard_err:
+            pos_sev = "error"
+        elif (pos_step >= pos_warn_step and pos_speed >= pos_warn_speed) or pos_step >= pos_hard_warn:
+            pos_sev = "warning"
+
+        if pos_sev:
+            jump_count += 1
+            record_issue(
+                {
+                    "code": "CAMERA_POS_JUMP",
+                    "severity": pos_sev,
+                    "frame": int(f2),
+                    "object": "PrevizCamera",
+                    "detail": (
+                        f"Abrupt camera position jump from frame {f1} to {f2}: "
+                        f"delta={pos_delta:.3f}m ({pos_step:.3f}m/frame, {pos_speed:.2f}m/s)."
+                    ),
+                }
+            )
+
+        rot_sev = None
+        if (rot_step >= rot_err_step and rot_speed >= rot_err_speed) or rot_step >= rot_hard_err:
+            rot_sev = "error"
+        elif (rot_step >= rot_warn_step and rot_speed >= rot_warn_speed) or rot_step >= rot_hard_warn:
+            rot_sev = "warning"
+
+        if rot_sev:
+            jump_count += 1
+            record_issue(
+                {
+                    "code": "CAMERA_ROT_JUMP",
+                    "severity": rot_sev,
+                    "frame": int(f2),
+                    "object": "PrevizCamera",
+                    "detail": (
+                        f"Abrupt camera rotation jump from frame {f1} to {f2}: "
+                        f"delta={rot_delta:.2f}deg ({rot_step:.2f}deg/frame, {rot_speed:.1f}deg/s)."
+                    ),
+                }
+            )
+
+    remaining = max(0, max_issues - len(error_issues))
+    issues = error_issues + warning_issues[:remaining]
+
+    return issues, {
+        "steps_checked": max(0, len(camera_samples) - 1),
+        "jump_count": jump_count,
+        "max_pos_delta_m": round(float(max_pos_delta), 4),
+        "max_pos_speed_m_per_sec": round(float(max_pos_speed), 4),
+        "max_rot_delta_deg": round(float(max_rot_delta), 4),
+        "max_rot_speed_deg_per_sec": round(float(max_rot_speed), 4),
+    }
+
+
+def run_scene_check(scene, cam_obj, staged_assets, job, frame_start, frame_end, fps, ground_obj=None, started_at=None):
+    """Run CPU-only geometric sanity checks across sampled frames without rendering pixels."""
+    t0 = started_at if started_at is not None else time.perf_counter()
+    shot_id = str(job.get("shot_id") or "shot_01")
+    num_samples = max(1, int(job.get("check_samples", 3) or 3))
+    sampled_frames = compute_sampled_frames(frame_start, frame_end, num_samples)
+
+    ground_enabled = job.get("ground", True) is not False
+    ground_z = 0.0
+    if ground_enabled and ground_obj is not None:
+        try:
+            ground_z = float(ground_obj.matrix_world.translation.z)
+        except Exception:
+            pass
+
+    issues = []
+    objects_checked = []
+
+    min_visible_corners = None
+    min_coverage_ratio = None
+    max_coverage_ratio = None
+    any_behind_camera = False
+    any_out_of_frame = False
+    any_near_far_clipped = False
+
+    min_clearance = None
+    max_clearance = None
+    worst_penetration = 0.0
+
+    total_pairs_checked = 0
+    total_overlap_count = 0
+    max_overlap_pen = 0.0
+
+    for fr in sampled_frames:
+        scene.frame_set(fr)
+        depsgraph = bpy.context.evaluated_depsgraph_get() if hasattr(bpy.context, "evaluated_depsgraph_get") else None
+        if depsgraph is not None and hasattr(depsgraph, "update"):
+            depsgraph.update()
+
+        eval_cam = cam_obj.evaluated_get(depsgraph) if (depsgraph is not None and hasattr(cam_obj, "evaluated_get")) else cam_obj
+        frame_aabbs = []
+
+        for entry in staged_assets:
+            name = entry["name"]
+            aabb = get_object_world_aabb(entry["root"], depsgraph)
+            if aabb is None:
+                continue
+            if name not in objects_checked:
+                objects_checked.append(name)
+
+            aabb_min, aabb_max = aabb
+            frame_aabbs.append((name, aabb_min, aabb_max))
+
+            # 1. Camera frustum / subject framing
+            f_issues, f_stats = check_framing_for_asset(scene, eval_cam, name, aabb_min, aabb_max, fr)
+            issues.extend(f_issues)
+            vc = f_stats["visible_corners"]
+            cov = f_stats["coverage_ratio"]
+            min_visible_corners = vc if min_visible_corners is None else min(min_visible_corners, vc)
+            min_coverage_ratio = cov if min_coverage_ratio is None else min(min_coverage_ratio, cov)
+            max_coverage_ratio = cov if max_coverage_ratio is None else max(max_coverage_ratio, cov)
+            any_behind_camera = any_behind_camera or f_stats["behind_camera"]
+            any_out_of_frame = any_out_of_frame or f_stats["out_of_frame"]
+            any_near_far_clipped = any_near_far_clipped or f_stats["near_far_clipped"]
+
+            # 2. Ground / floor contact
+            if ground_enabled:
+                g_issues, clearance = check_ground_contact(name, aabb_min, ground_z, fr)
+                issues.extend(g_issues)
+                min_clearance = clearance if min_clearance is None else min(min_clearance, clearance)
+                max_clearance = clearance if max_clearance is None else max(max_clearance, clearance)
+                if clearance < 0.0 and abs(clearance) > worst_penetration:
+                    worst_penetration = abs(clearance)
+
+        # 3. Pairwise AABB mesh overlap
+        if len(frame_aabbs) >= 2:
+            o_issues, o_stats = check_aabb_overlaps(frame_aabbs, fr)
+            issues.extend(o_issues)
+            total_pairs_checked += o_stats["pairs_checked"]
+            total_overlap_count += o_stats["overlap_count"]
+            if o_stats["max_penetration_m"] > max_overlap_pen:
+                max_overlap_pen = o_stats["max_penetration_m"]
+
+    # 4. Camera motion discontinuity check across dense frames (when >= 2 frames & >= 2 samples)
+    camera_samples = []
+    if len(sampled_frames) >= 2 and frame_end > frame_start:
+        total_span = frame_end - frame_start + 1
+        if total_span <= 300:
+            cam_frames = list(range(frame_start, frame_end + 1))
+        else:
+            cam_frames = sorted(set(compute_sampled_frames(frame_start, frame_end, 300) + sampled_frames))
+        for fr in cam_frames:
+            scene.frame_set(fr)
+            depsgraph = bpy.context.evaluated_depsgraph_get() if hasattr(bpy.context, "evaluated_depsgraph_get") else None
+            if depsgraph is not None and hasattr(depsgraph, "update"):
+                depsgraph.update()
+            eval_cam = cam_obj.evaluated_get(depsgraph) if (depsgraph is not None and hasattr(cam_obj, "evaluated_get")) else cam_obj
+            mw = eval_cam.matrix_world
+            pos = mw.translation
+            quat = mw.to_quaternion().normalized()
+            camera_samples.append((fr, (float(pos.x), float(pos.y), float(pos.z)), (float(quat.w), float(quat.x), float(quat.y), float(quat.z))))
+
+    cam_issues, cam_stats = check_camera_motion(camera_samples, fps)
+    issues.extend(cam_issues)
+
+    # Tag every issue with shot id
+    for issue in issues:
+        issue["shot"] = shot_id
+
+    error_count = sum(1 for it in issues if it.get("severity") == "error")
+    warning_count = sum(1 for it in issues if it.get("severity") == "warning")
+    elapsed_ms = int(round((time.perf_counter() - t0) * 1000.0))
+
+    return {
+        "ok": error_count == 0,
+        "shot": shot_id,
+        "issues": issues,
+        "summary": {
+            "error_count": error_count,
+            "warning_count": warning_count,
+            "issue_count": len(issues),
+        },
+        "metrics": {
+            "shot": shot_id,
+            "ok": error_count == 0,
+            "elapsed_ms": elapsed_ms,
+            "total_frames": int(frame_end - frame_start + 1),
+            "fps": int(fps),
+            "sampled_frames": sampled_frames,
+            "ground_enabled": bool(ground_enabled),
+            "ground_z": round(float(ground_z), 4),
+            "objects_checked": objects_checked,
+            "framing": {
+                "min_visible_corners": 0 if min_visible_corners is None else int(min_visible_corners),
+                "min_coverage_ratio": 0.0 if min_coverage_ratio is None else round(float(min_coverage_ratio), 6),
+                "max_coverage_ratio": 0.0 if max_coverage_ratio is None else round(float(max_coverage_ratio), 6),
+                "any_behind_camera": bool(any_behind_camera),
+                "any_out_of_frame": bool(any_out_of_frame),
+                "any_near_far_clipped": bool(any_near_far_clipped),
+            },
+            "ground_contact": {
+                "min_clearance_m": None if min_clearance is None else round(float(min_clearance), 4),
+                "max_clearance_m": None if max_clearance is None else round(float(max_clearance), 4),
+                "worst_penetration_m": round(float(worst_penetration), 4),
+            },
+            "overlap": {
+                "pairs_checked": int(total_pairs_checked),
+                "overlap_count": int(total_overlap_count),
+                "max_penetration_m": round(float(max_overlap_pen), 4),
+            },
+            "camera_motion": cam_stats,
+        },
+    }
+
+
+def run_job(job_path, check_only_override=False):
+    started_at = time.perf_counter()
     with open(job_path, "r", encoding="utf-8") as f:
         job = json.load(f)
 
+    check_only = bool(check_only_override or job.get("check_only", False))
     scene = clear_scene()
     shot_id = str(job.get("shot_id") or "shot_01")
     width = int(job.get("width", 1280))
@@ -1304,8 +2062,11 @@ def run_job(job_path):
     duration = float(job.get("duration_seconds", 4.0))
     style = str(job.get("style", "clay")).strip().lower()
     environment = str(job.get("environment") or ("dark_lookdev" if style == "lookdev" else "default")).strip().lower()
-    frames_dir = job["frames_dir"]
-    os.makedirs(frames_dir, exist_ok=True)
+    frames_dir = job.get("frames_dir")
+    if not check_only:
+        if not frames_dir:
+            raise RuntimeError("Missing 'frames_dir' in previz job spec")
+        os.makedirs(frames_dir, exist_ok=True)
 
     raw_total_frames = job.get("total_frames")
     if raw_total_frames is not None:
@@ -1322,7 +2083,7 @@ def run_job(job_path):
     scene.frame_start = frame_start
     scene.frame_end = frame_end
 
-    add_ground_plane(job, style, environment=environment)
+    ground_obj = add_ground_plane(job, style, environment=environment)
 
     clay_palette = [
         (0.76, 0.73, 0.69, 1.0),
@@ -1330,12 +2091,13 @@ def run_job(job_path):
         (0.78, 0.69, 0.60, 1.0),
         (0.64, 0.72, 0.65, 1.0),
     ]
-    wire_mat = make_matte_material("PrevizWireEdge", (0.95, 0.68, 0.22, 1.0), roughness=0.4)
+    wire_mat = None if check_only else make_matte_material("PrevizWireEdge", (0.95, 0.68, 0.22, 1.0), roughness=0.4)
 
     assets = job.get("assets") or []
     if len(assets) == 0:
         assets = [{"primitive": "cube", "name": "DefaultBlock", "pos": [0, 0, 0.5], "scale": 1.0}]
 
+    staged_assets = []
     for idx, asset in enumerate(assets):
         name = str(asset.get("name") or f"Asset_{idx + 1}")
         is_imported = bool(asset.get("path"))
@@ -1349,34 +2111,35 @@ def run_job(job_path):
         root.rotation_euler = to_rot_rad(asset.get("rot"), (0.0, 0.0, 0.0))
         root.scale = to_scale3(asset.get("scale"), (1.0, 1.0, 1.0))
 
-        # Apply declarative PBR materials, color, or legacy clay/wireframe look
-        material_spec = asset.get("material")
-        part_materials = asset.get("part_materials")
-        custom_color = asset.get("color")
+        if not check_only:
+            # Apply declarative PBR materials, color, or legacy clay/wireframe look
+            material_spec = asset.get("material")
+            part_materials = asset.get("part_materials")
+            custom_color = asset.get("color")
 
-        if material_spec is not None:
-            apply_material_to_hierarchy(root, make_pbr_material(f"{name}_PBRMat", material_spec))
-        elif isinstance(custom_color, (list, tuple)) and len(custom_color) >= 3:
-            rgba = parse_rgba(custom_color)
-            apply_material_to_hierarchy(root, make_matte_material(f"{name}_Mat", rgba))
-        elif style == "lookdev":
-            # In lookdev mode, preserve imported materials unless mesh has none or keep_materials is explicitly False
-            if not is_imported or asset.get("keep_materials") is False:
-                apply_material_to_hierarchy(root, make_pbr_material(f"{name}_LookdevMat", "matte"))
-            else:
-                default_ld = make_pbr_material(f"{name}_LookdevFallback", "matte")
-                for obj in [root] + list(root.children_recursive):
-                    if obj.type == "MESH" and len(obj.data.materials) == 0:
-                        obj.data.materials.append(default_ld)
-        elif style == "clay" or not asset.get("keep_materials", False):
-            rgba = clay_palette[idx % len(clay_palette)] if style != "wireframe" else (0.18, 0.19, 0.21, 1.0)
-            apply_material_to_hierarchy(root, make_matte_material(f"{name}_ClayMat", rgba))
+            if material_spec is not None:
+                apply_material_to_hierarchy(root, make_pbr_material(f"{name}_PBRMat", material_spec))
+            elif isinstance(custom_color, (list, tuple)) and len(custom_color) >= 3:
+                rgba = parse_rgba(custom_color)
+                apply_material_to_hierarchy(root, make_matte_material(f"{name}_Mat", rgba))
+            elif style == "lookdev":
+                # In lookdev mode, preserve imported materials unless mesh has none or keep_materials is explicitly False
+                if not is_imported or asset.get("keep_materials") is False:
+                    apply_material_to_hierarchy(root, make_pbr_material(f"{name}_LookdevMat", "matte"))
+                else:
+                    default_ld = make_pbr_material(f"{name}_LookdevFallback", "matte")
+                    for obj in [root] + list(root.children_recursive):
+                        if obj.type == "MESH" and len(obj.data.materials) == 0:
+                            obj.data.materials.append(default_ld)
+            elif style == "clay" or not asset.get("keep_materials", False):
+                rgba = clay_palette[idx % len(clay_palette)] if style != "wireframe" else (0.18, 0.19, 0.21, 1.0)
+                apply_material_to_hierarchy(root, make_matte_material(f"{name}_ClayMat", rgba))
 
-        if isinstance(part_materials, dict) and part_materials:
-            apply_part_materials(root, name, part_materials)
+            if isinstance(part_materials, dict) and part_materials:
+                apply_part_materials(root, name, part_materials)
 
-        if style == "wireframe":
-            add_wireframe_overlay(root, wire_mat)
+            if style == "wireframe":
+                add_wireframe_overlay(root, wire_mat)
 
         motion = asset.get("motion")
         if isinstance(motion, dict):
@@ -1400,10 +2163,36 @@ def run_job(job_path):
         if asset.get("part_in"):
             apply_part_in_reveals(root, asset.get("part_in"), frame_start, frame_end)
 
-        if asset.get("build_z"):
+        if not check_only and asset.get("build_z"):
             apply_build_z_reveal(root, name, asset.get("build_z"), frame_start, frame_end)
 
+        staged_assets.append({"name": name, "root": root})
+
     cam_obj, target_obj = setup_camera_rig(scene, job.get("camera") or {}, frame_start, frame_end)
+
+    if check_only:
+        report = run_scene_check(
+            scene,
+            cam_obj,
+            staged_assets,
+            job,
+            frame_start,
+            frame_end,
+            fps,
+            ground_obj=ground_obj,
+            started_at=started_at,
+        )
+        report_path = job.get("check_report_path")
+        if report_path:
+            out_dir = os.path.dirname(report_path)
+            if out_dir:
+                os.makedirs(out_dir, exist_ok=True)
+            tmp_report = f"{report_path}.tmp.{os.getpid()}"
+            with open(tmp_report, "w", encoding="utf-8") as rf:
+                json.dump(report, rf, indent=2)
+            os.replace(tmp_report, report_path)
+        print(json.dumps(report), flush=True)
+        return report
 
     engine_used, device_backend, gpu_active = configure_render_engine(scene, style, job)
 
@@ -1510,4 +2299,5 @@ def run_job(job_path):
 
 
 if __name__ == "__main__":
-    run_job(parse_job_path())
+    _job_path, _cli_check = parse_cli_args()
+    run_job(_job_path, check_only_override=_cli_check)
