@@ -3,7 +3,8 @@
 VideoGenEngine — Universal 3D Base Reference & Lookdev Engine (Headless Blender 4.x)
 Reads a declarative JSON job spec after `--` and renders deterministic 3D clay / lit /
 wireframe / lookdev PNG sequences (or single stills / frame slices / resumable batches),
-plus optional start/end keyframes and depth pass frames.
+plus optional start/end keyframes and depth pass frames. Pass `--check` (or `check_only: true`)
+to run fast CPU-only pre-render geometric sanity checks without rendering pixels.
 """
 
 import json

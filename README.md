@@ -115,7 +115,7 @@ VideoGenEngine orchestrates pluggable media, voice, 3D, compositing, and publish
 git clone https://github.com/ziafu000/VideoGenEngine.git && cd VideoGenEngine
 chmod +x ./videogen
 npm run prepare                                      # Enable Zero-Leak pre-commit hook
-npm test                                             # Run all 34 offline unit & FFmpeg suites
+npm test                                             # Run all offline unit & FFmpeg suites
 npm link                                             # Optional: expose `videogen` globally from this clone
 cp .env.example .env                                 # Configure API keys & channel aliases (gitignored)
 ./videogen providers --json                          # Inspect all 6 live domains & readiness
@@ -258,7 +258,7 @@ VideoGen/
 │   └── youtube*.js / facebook*.js / tiktok_uploader.js # Optional isolated CDP studio uploaders
 ├── requirements.txt          # Opt-in Python TTS dependency index (zero unconditional installs)
 ├── requirements/             # Per-engine opt-in requirements (`vieneu`, `vieneu-onnx`, `chatterbox`, `omnivoice`, `qwen3-tts`, `kokoro`, `f5-tts`)
-├── tests/                    # 34 offline unit & synthetic FFmpeg integration suites (`npm test`)
+├── tests/                    # Offline unit & synthetic FFmpeg integration suites (`npm test`)
 ├── examples/                 # Public placeholder-only templates & `storyboards/schema_v2.json`
 ├── skills/                   # 6 channel-agnostic agent onboarding, directing, refsheet & script playbooks
 ├── storyboards/              # [Gitignored] Private user storyboards & scripts
@@ -272,7 +272,7 @@ VideoGen/
 
 ## 🧪 Automated Testing
 
-Run the full offline unit and synthetic FFmpeg integration test suite (`34/34` suites, zero external API calls):
+Run the full offline unit and synthetic FFmpeg integration test suite (zero external API calls):
 
 ```bash
 npm test
@@ -282,12 +282,12 @@ npm test
 - **Core, Schema & Onboarding:** `schema_v2.json` validation, JSON-Pointer linter, `doctor`/`providers`/`init`/`plan --json`, external CWD workspace resolution, atomic lockfiles, and content-hash caching.
 - **Visual & Media Providers:** Unified Provider Registry 5-level override chain, headless `gemini` (Interactions + Files API mock), HTTP `gateway` (image/video/LLM + SSRF guards), keyless `open-media` license/attribution verification, and `google-flow` DOM/ingredient helpers.
 - **Local & Cloud TTS:** Modular TTS registry, `provider: "auto"` language/hardware routing, `chatterbox`/`vieneu`/`omnivoice`/`qwen3-tts`/`kokoro`/`f5-tts`/`elevenlabs` adapters, structured `TTS_MISSING_DEP` errors, and MD5 anti-doubling guards.
-- **3D Previz, Compositor & QC:** Forma `.glb` + Blender previz/lookdev, `./videogen analyze`, `./videogen refsheet`, single-pass FFmpeg assembly, 2-pass `loudnorm`, ASS/SRT subtitles, HyperFrames overlays, FFmpeg QC gate, and `--max-paid-calls` single-submit safety.
+- **3D Previz, Compositor & QC:** Forma `.glb` + Blender previz/lookdev & `--check`, `./videogen analyze`, `./videogen refsheet`, single-pass FFmpeg assembly, 2-pass `loudnorm`, ASS/SRT subtitles, HyperFrames overlays, FFmpeg QC gate, and `--max-paid-calls` single-submit safety.
 - **Publishing Bridges:** Isolated render/publish CDP preflight, fail-closed channel locks, YouTube/Facebook/TikTok upload helpers, pacing jitter, circuit breakers, `--stage-only`, and episode-scoped archival.
 - **Security, Packaging & Zero-Leak:** `.githooks/pre-commit` & `doctor` Zero-Leak parity, RCE/path-traversal/secret-redaction guards, zero-dep `package.json`, and `npm pack --dry-run` tarball allowlist checks.
 
 <details>
-<summary>View all 34 offline test suites</summary>
+<summary>View offline test suites</summary>
 
 - `tests/test_agent_onboarding_and_preflight.js` — `doctor`/`providers`/`init`/`validate`/`plan --json` and TTS Python resolution.
 - `tests/test_analyzer_cli.js` — Headless `videogen analyze` FFprobe metadata, scene cut detection, fallback slicing, contact sheet, audio pacing, `schema_v2.json` skeleton validation, and error handling.
