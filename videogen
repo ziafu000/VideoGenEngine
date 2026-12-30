@@ -220,11 +220,14 @@ Commands:
       Compile parametric 3D models from Forma-Pipe syntax (forma-3d / sculta-3d)
       into watertight .glb meshes with optional preview PNG and MD5 cache.
 
-  ./videogen previz <storyboard.json> [shot_01 shot_02...] [--style=clay|lit|wireframe|lookdev] [--fps=24] [--gpu | --device=auto|cuda|optix|cpu] [--denoise | --no-denoise] [--still=<N>] [--frames=<start:end>] [--resume] [--force]
+  ./videogen previz <storyboard.json> [shot_01 shot_02...] [--check [--json] [--check-samples=<N>] [--strict]] [--style=clay|lit|wireframe|lookdev] [--fps=24] [--gpu | --device=auto|cuda|optix|cpu] [--denoise | --no-denoise] [--still=<N>] [--frames=<start:end>] [--resume] [--force]
       Render 3D Base Reference / Lookdev clips (clay, lit, wireframe, lookdev)
       via headless Blender from storyboard "previz" blocks (Cycles GPU CUDA/OPTIX
       + OIDN, PBR materials, studio environments, eased camera tracks, reveals,
       backdrop composite & color grading). Saves to renders/<episode>/previz/.
+      Pass --check [--json] [--check-samples=<N>] [--strict] to run fast CPU-only
+      pre-render 3D geometric sanity checks (frustum framing, ground contact,
+      AABB mesh overlap, and camera motion jumps) without rendering pixels.
 
   ./videogen render <storyboard.json> [shot_01 shot_02...] [--provider=<name>] [--model=<id>] [--image-model=<id>] [--max-paid-calls=<N>] [--with-previz] [--720p] [--force] [--allow-partial]
       Render image or video shots through the Unified Provider Registry
@@ -783,13 +786,75 @@ async function main() {
 
       case 'previz': {
         const parsed = parseAndValidateFlags('previz', args.slice(1), {
-          boolFlags: ['--force', '--gpu', '--denoise', '--no-denoise', '--resume'],
-          valueFlags: ['--style', '--fps', '--device', '--still', '--frames']
+          boolFlags: ['--force', '--gpu', '--denoise', '--no-denoise', '--resume', '--check', '--json', '--strict'],
+          valueFlags: ['--style', '--fps', '--device', '--still', '--frames', '--check-samples'],
+          jsonErrorCode: 'PREVIZ_CLI_ERROR'
         });
+        const isCheck = parsed.flags.has('--check');
+        const asJson = parsed.flags.has('--json');
+        const strict = parsed.flags.has('--strict');
+        const checkSamplesRaw = parsed.values['--check-samples'];
         const sbArg = parsed.positional[0];
+
+        const emitCheckError = (code, message) => {
+          const safeMsg = capabilities.maskPathValue(message);
+          const safeSb = sbArg ? capabilities.maskPathValue(sbArg) : null;
+          if (asJson) {
+            process.stdout.write(JSON.stringify({
+              ok: false,
+              code,
+              strict,
+              skipped: 0,
+              storyboard: safeSb,
+              episode: null,
+              blender: null,
+              summary: {
+                shots_checked: 0,
+                shots_passed: 0,
+                shots_failed: 0,
+                skipped: 0,
+                error_count: 1,
+                warning_count: 0,
+                issue_count: 1,
+                strict,
+                message: safeMsg
+              },
+              issues: [{
+                shot: null,
+                code,
+                severity: 'error',
+                frame: null,
+                object: null,
+                detail: safeMsg
+              }],
+              metrics: {
+                elapsed_ms: 0,
+                total_sampled_frames: 0,
+                shots: []
+              }
+            }) + '\n');
+          } else {
+            console.error(`[!] ${safeMsg}`);
+          }
+          process.exit(1);
+        };
+
+        if (!isCheck && (asJson || strict || checkSamplesRaw !== undefined)) {
+          emitCheckError(
+            'INVALID_FLAG_COMBINATION',
+            'Flags --json, --strict, and --check-samples require --check on "previz".'
+          );
+        }
+
         if (!sbArg) {
+          if (isCheck) {
+            emitCheckError(
+              'MISSING_ARGUMENT',
+              'Missing required <storyboard.json> argument. Usage: ./videogen previz <storyboard.json> [shot_01 ...] --check [--json] [--check-samples=<N>] [--strict]'
+            );
+          }
           console.error('[!] Please provide a storyboard path:');
-          console.error('    ./videogen previz <storyboard.json> [shot_01 ...] [--style=clay|lit|wireframe|lookdev] [--fps=24] [--gpu|--device=auto|cuda|optix|cpu] [--denoise|--no-denoise] [--still=<N>] [--frames=<start:end>] [--resume] [--force]');
+          console.error('    ./videogen previz <storyboard.json> [shot_01 ...] [--check [--json] [--check-samples=<N>] [--strict]] [--style=clay|lit|wireframe|lookdev] [--fps=24] [--gpu|--device=auto|cuda|optix|cpu] [--denoise|--no-denoise] [--still=<N>] [--frames=<start:end>] [--resume] [--force]');
           process.exit(1);
         }
 
@@ -798,11 +863,72 @@ async function main() {
         if (parsed.values['--fps'] !== undefined) {
           const vFps = parsed.values['--fps'];
           if (!/^\d+$/.test(vFps) || parseInt(vFps, 10) < 1) {
+            if (isCheck) {
+              emitCheckError('INVALID_ARGUMENT', `Invalid value for flag --fps: "${vFps}"`);
+            }
             console.error(`[!] Invalid value for flag --fps: "${vFps}"`);
             process.exit(1);
           }
           fps = parseInt(vFps, 10);
         }
+        const targetShots = parsed.positional.slice(1);
+
+        if (isCheck) {
+          let checkSamples;
+          try {
+            checkSamples = previz.parseCheckSamples(checkSamplesRaw);
+          } catch (err) {
+            emitCheckError('INVALID_ARGUMENT', err.message);
+          }
+
+          const resolvedSbPath = config.resolveStoryboardFile(sbArg);
+          if (!resolvedSbPath) {
+            emitCheckError('FILE_NOT_FOUND', `Storyboard file not found: "${sbArg}"`);
+          }
+
+          let sbData;
+          try {
+            sbData = JSON.parse(fs.readFileSync(resolvedSbPath, 'utf8'));
+          } catch (err) {
+            emitCheckError('INVALID_JSON', `Invalid JSON in storyboard "${sbArg}": ${err.message}`);
+          }
+
+          try {
+            assertValidStoryboard(sbData, resolvedSbPath);
+          } catch (err) {
+            emitCheckError('INVALID_STORYBOARD', err.message);
+          }
+
+          const report = await previz.checkPrevizStoryboard(sbData, {
+            sbPath: resolvedSbPath,
+            storyboardDisplay: sbArg,
+            targetShots,
+            style,
+            fps,
+            checkSamples,
+            strict
+          });
+
+          if (asJson) {
+            process.stdout.write(JSON.stringify(report) + '\n');
+          } else {
+            const icon = report.ok ? '✓' : '✗';
+            console.log(`[${icon}] ${report.summary.message} (${report.metrics.elapsed_ms}ms)`);
+            for (const issue of report.issues) {
+              const sevTag = issue.severity === 'error' ? 'ERROR' : 'WARN ';
+              const shotPart = issue.shot ? `${issue.shot} ` : '';
+              const framePart = issue.frame !== null && issue.frame !== undefined ? `frame ${issue.frame} ` : '';
+              const objPart = issue.object ? `[${issue.object}] ` : '';
+              console.log(`  [${sevTag}] ${shotPart}${framePart}${objPart}(${issue.code}): ${issue.detail}`);
+            }
+          }
+
+          if (!report.ok) {
+            process.exit(1);
+          }
+          break;
+        }
+
         const device = parsed.values['--device'];
         const gpu = parsed.flags.has('--gpu') ? true : undefined;
         const denoise = parsed.flags.has('--no-denoise')
@@ -812,7 +938,6 @@ async function main() {
         const frames = parsed.values['--frames'];
         const resume = parsed.flags.has('--resume') ? true : undefined;
         const force = parsed.flags.has('--force');
-        const targetShots = parsed.positional.slice(1);
 
         const { path: sbPath, data: sb } = loadStoryboard(sbArg);
         await previz.renderPrevizStoryboard(sb, {

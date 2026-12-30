@@ -1,4 +1,5 @@
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const { spawn, spawnSync } = require('child_process');
@@ -8,6 +9,10 @@ const forma = require('./forma');
 const providerHelpers = require('./providers/helpers');
 
 const TEMPLATE_SCRIPT = path.join(__dirname, 'blender_templates', 'universal_previz.py');
+
+const DEFAULT_CHECK_SAMPLES = 3;
+const MAX_CHECK_SAMPLES = 120;
+const DEFAULT_CHECK_TIMEOUT_MS = 60000;
 
 const VALID_STYLES = ['clay', 'lit', 'wireframe', 'lookdev'];
 const VALID_DEVICES = ['auto', 'cuda', 'optix', 'cpu'];
@@ -762,7 +767,8 @@ function postProcessStillPng(inputPng, outputPng, opts = {}) {
 /**
  * Spawn Blender asynchronously so [previz] per-frame progress and device logs stream live while honoring timeout_ms.
  */
-function runBlenderProcess(bin, args, timeoutMs) {
+function runBlenderProcess(bin, args, timeoutMs, options = {}) {
+  const silent = Boolean(options && options.silent);
   return new Promise((resolve) => {
     let stdout = '';
     let stderr = '';
@@ -785,12 +791,14 @@ function runBlenderProcess(bin, args, timeoutMs) {
     child.stdout.on('data', (chunk) => {
       const text = chunk.toString('utf8');
       stdout += text;
-      stdoutBuf += text;
-      const lines = stdoutBuf.split(/\r?\n/);
-      stdoutBuf = lines.pop() || '';
-      for (const line of lines) {
-        if (line.trim().startsWith('[previz]')) {
-          console.log(`  ${line.trim()}`);
+      if (!silent) {
+        stdoutBuf += text;
+        const lines = stdoutBuf.split(/\r?\n/);
+        stdoutBuf = lines.pop() || '';
+        for (const line of lines) {
+          if (line.trim().startsWith('[previz]')) {
+            console.log(`  ${line.trim()}`);
+          }
         }
       }
     });
@@ -810,7 +818,7 @@ function runBlenderProcess(bin, args, timeoutMs) {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
-      if (stdoutBuf.trim().startsWith('[previz]')) {
+      if (!silent && stdoutBuf.trim().startsWith('[previz]')) {
         console.log(`  ${stdoutBuf.trim()}`);
       }
       resolve({
@@ -1218,7 +1226,506 @@ async function renderPrevizStoryboard(sb, options = {}) {
   };
 }
 
+/**
+ * Validate optional --check-samples count (integer 1..120, default 3).
+ */
+function parseCheckSamples(raw) {
+  if (raw === null || raw === undefined || raw === '') return DEFAULT_CHECK_SAMPLES;
+  if (typeof raw === 'boolean') {
+    throw new Error('Invalid --check-samples: must be a positive integer');
+  }
+  const str = String(raw).trim();
+  if (!/^\d+$/.test(str)) {
+    throw new Error(`Invalid --check-samples "${raw}": must be an integer between 1 and ${MAX_CHECK_SAMPLES}`);
+  }
+  const n = parseInt(str, 10);
+  if (!Number.isInteger(n) || n < 1 || n > MAX_CHECK_SAMPLES) {
+    throw new Error(`Invalid --check-samples "${raw}": must be an integer between 1 and ${MAX_CHECK_SAMPLES}`);
+  }
+  return n;
+}
+
+function maskLocalUserPath(rawPath) {
+  const str = String(rawPath || '');
+  if (!str) return str;
+  return str.replace(
+    /((?:\/(?:home|Users)\/|\/mnt\/[a-zA-Z]\/Users\/|[a-zA-Z]:(?:\\{1,2}|\/)Users(?:\\{1,2}|\/)))([^\\/\s"'`]+)/gi,
+    '$1<user>'
+  );
+}
+
+function normalizeCheckIssue(issue, fallbackShot = null) {
+  const obj = (issue && typeof issue === 'object') ? issue : {};
+  const sev = String(obj.severity || 'error').trim().toLowerCase() === 'warning' ? 'warning' : 'error';
+  const rawFrame = obj.frame;
+  const frame = (rawFrame !== null && rawFrame !== undefined && Number.isFinite(Number(rawFrame)))
+    ? Math.round(Number(rawFrame))
+    : null;
+  return {
+    shot: obj.shot !== undefined ? obj.shot : fallbackShot,
+    code: String(obj.code || 'PREVIZ_CHECK_ISSUE'),
+    severity: sev,
+    frame,
+    object: obj.object !== undefined && obj.object !== null ? String(obj.object) : null,
+    detail: String(obj.detail || '')
+  };
+}
+
+function evaluateIssuesPass(issues, strict = false) {
+  let errorCount = 0;
+  let warningCount = 0;
+  for (const it of issues) {
+    if (it.severity === 'error') errorCount++;
+    else warningCount++;
+  }
+  const ok = errorCount === 0 && (!strict || warningCount === 0);
+  return { ok, errorCount, warningCount };
+}
+
+/**
+ * Run fast CPU-only headless Blender geometric sanity checks for a single shot (zero pixel rendering).
+ */
+async function checkPrevizForShot(shot, sb = {}, options = {}) {
+  const startedAt = Date.now();
+  const strict = Boolean(options.strict);
+  const checkSamples = parseCheckSamples(options.checkSamples !== undefined ? options.checkSamples : options.check_samples);
+  const sbPath = options.sbPath || '';
+  const sbDir = options.sbDir || (sbPath ? path.dirname(path.resolve(sbPath)) : config.PROJECT_DIR);
+  const { episodeName, shotId } = resolveEpisodeAndShot(shot, sb, options);
+
+  const makeFailure = (code, detail, extraMetrics = {}) => {
+    const elapsedMs = Date.now() - startedAt;
+    const issue = normalizeCheckIssue({
+      shot: shotId,
+      code,
+      severity: 'error',
+      frame: null,
+      object: null,
+      detail
+    }, shotId);
+    return {
+      ok: false,
+      code,
+      fatal: true,
+      shot: shotId,
+      strict,
+      summary: {
+        error_count: 1,
+        warning_count: 0,
+        issue_count: 1,
+        message: detail
+      },
+      issues: [issue],
+      metrics: {
+        shot: shotId,
+        ok: false,
+        elapsed_ms: elapsedMs,
+        sampled_frames: [],
+        ...extraMetrics
+      }
+    };
+  };
+
+  let resolvedConfig;
+  try {
+    resolvedConfig = resolvePrevizConfig(shot, sb, options);
+  } catch (err) {
+    return makeFailure('PREVIZ_CONFIG_ERROR', `Invalid previz config for "${shotId}": ${err.message}`);
+  }
+
+  let resolvedAssets;
+  try {
+    resolvedAssets = resolvedConfig.assets.map((asset, idx) => {
+      if (!asset || typeof asset !== 'object') return asset;
+      if (asset.forma_pipe || asset.forma_file) {
+        return forma.ensureAssetFromSpec(
+          { name: asset.name || `${shotId}_asset_${idx + 1}`, ...asset },
+          sbDir
+        );
+      }
+      if (asset.path) {
+        return { ...asset, path: resolveMeshPath(asset.path, sbDir) };
+      }
+      return { ...asset };
+    });
+  } catch (err) {
+    return makeFailure('PREVIZ_ASSET_ERROR', `Failed to resolve 3D asset for "${shotId}": ${err.message}`);
+  }
+
+  const blenderInfo = options.blenderInfo !== undefined ? options.blenderInfo : findBlenderBinary();
+  if (!blenderInfo) {
+    return makeFailure(
+      'BLENDER_NOT_FOUND',
+      'Blender binary not found (checked BLENDER_BIN, PATH, and default install directories). Install Blender 4.2+ LTS or set BLENDER_BIN.'
+    );
+  }
+
+  if (!fs.existsSync(TEMPLATE_SCRIPT)) {
+    return makeFailure('TEMPLATE_NOT_FOUND', `Previz template script not found: ${maskLocalUserPath(TEMPLATE_SCRIPT)}`);
+  }
+
+  const tempParent = options.tempRoot ? path.resolve(options.tempRoot) : os.tmpdir();
+  fs.mkdirSync(tempParent, { recursive: true });
+  const tempWorkDir = fs.mkdtempSync(path.join(tempParent, `vg-previz-check-${shotId}-`));
+  lifecycle.registerTempDir(tempWorkDir);
+
+  const jobJsonPath = path.join(tempWorkDir, 'check_job.json');
+  const reportJsonPath = path.join(tempWorkDir, 'check_report.json');
+  const toBlenderPath = (p) => (p && blenderInfo.isWinExe ? config.toWinPath(p, { forceWin: true }) : p);
+
+  const rawTimeout = options.timeoutMs ?? options.timeout_ms ?? DEFAULT_CHECK_TIMEOUT_MS;
+  const parsedTimeout = parseInt(rawTimeout, 10);
+  const timeoutMs = Math.max(1000, Math.min(600000, Number.isFinite(parsedTimeout) ? parsedTimeout : DEFAULT_CHECK_TIMEOUT_MS));
+
+  try {
+    const blenderAssets = resolvedAssets.map((a) => {
+      if (!a || typeof a !== 'object') return a;
+      const out = { ...a };
+      if (out.path) out.path = toBlenderPath(out.path);
+      return out;
+    });
+
+    const shotPreviz = (shot && typeof shot.previz === 'object' && shot.previz) ? shot.previz : {};
+    const sbPreviz = (sb && typeof sb.previz === 'object' && sb.previz) ? sb.previz : {};
+    const checkThresholds = (options.thresholds && typeof options.thresholds === 'object')
+      ? options.thresholds
+      : (shotPreviz.check_thresholds || sbPreviz.check_thresholds || undefined);
+    const rawGroundZ = shotPreviz.ground_z ?? sbPreviz.ground_z;
+    const groundZ = (rawGroundZ !== undefined && rawGroundZ !== null && Number.isFinite(Number(rawGroundZ)))
+      ? Number(rawGroundZ)
+      : undefined;
+
+    const jobSpec = {
+      check_only: true,
+      check_samples: checkSamples,
+      check_report_path: toBlenderPath(reportJsonPath),
+      ...(checkThresholds ? { check_thresholds: checkThresholds } : {}),
+      ...(groundZ !== undefined ? { ground_z: groundZ } : {}),
+      shot_id: shotId,
+      episode: episodeName,
+      width: resolvedConfig.width,
+      height: resolvedConfig.height,
+      fps: resolvedConfig.fps,
+      duration_seconds: resolvedConfig.duration_seconds,
+      total_frames: resolvedConfig.total_frames,
+      style: resolvedConfig.style,
+      environment: resolvedConfig.environment,
+      ground: resolvedConfig.ground,
+      ground_size: resolvedConfig.ground_size,
+      camera: resolvedConfig.camera,
+      assets: blenderAssets
+    };
+
+    fs.writeFileSync(jobJsonPath, JSON.stringify(jobSpec, null, 2), 'utf8');
+
+    const blenderArgs = [
+      ...(Array.isArray(blenderInfo.prefixArgs) ? blenderInfo.prefixArgs : []),
+      '--background',
+      '--factory-startup',
+      '--python', toBlenderPath(TEMPLATE_SCRIPT),
+      '--',
+      toBlenderPath(jobJsonPath),
+      '--check'
+    ];
+
+    const proc = await runBlenderProcess(blenderInfo.bin, blenderArgs, timeoutMs, { silent: true });
+
+    if (proc.timedOut) {
+      return makeFailure(
+        'BLENDER_TIMEOUT',
+        `Headless Blender geometry check timed out after ${timeoutMs}ms for "${shotId}".`
+      );
+    }
+
+    if (proc.error) {
+      return makeFailure(
+        'BLENDER_EXEC_FAILED',
+        `Failed to launch Blender (${maskLocalUserPath(blenderInfo.bin)}) for "${shotId}": ${proc.error.message}`
+      );
+    }
+
+    if (proc.status !== 0) {
+      const errDetail = maskLocalUserPath(String(proc.stderr || proc.stdout || '').trim().slice(-600));
+      return makeFailure(
+        'BLENDER_EXEC_FAILED',
+        `Headless Blender check exited with code ${proc.status} for "${shotId}"${errDetail ? `: ${errDetail}` : '.'}`
+      );
+    }
+
+    let rawReport = null;
+    if (fs.existsSync(reportJsonPath)) {
+      try {
+        rawReport = JSON.parse(fs.readFileSync(reportJsonPath, 'utf8'));
+      } catch (err) {
+        return makeFailure(
+          'BLENDER_INVALID_REPORT',
+          `Headless Blender produced malformed JSON report for "${shotId}": ${err.message}`
+        );
+      }
+    } else {
+      const outLines = String(proc.stdout || '').trim().split(/\r?\n/);
+      for (let i = outLines.length - 1; i >= 0; i--) {
+        const line = outLines[i].trim();
+        if (line.startsWith('{') && line.endsWith('}')) {
+          try {
+            const parsed = JSON.parse(line);
+            if (parsed && typeof parsed === 'object' && Array.isArray(parsed.issues)) {
+              rawReport = parsed;
+              break;
+            }
+          } catch {}
+        }
+      }
+    }
+
+    if (!rawReport || typeof rawReport !== 'object' || !Array.isArray(rawReport.issues)) {
+      return makeFailure(
+        'BLENDER_INVALID_REPORT',
+        `Headless Blender exited cleanly for "${shotId}" but produced no valid geometry check report.`
+      );
+    }
+
+    const issues = rawReport.issues.map((it) => normalizeCheckIssue(it, shotId));
+    const { ok, errorCount, warningCount } = evaluateIssuesPass(issues, strict);
+    const elapsedMs = Date.now() - startedAt;
+    const rawMetrics = (rawReport.metrics && typeof rawReport.metrics === 'object') ? rawReport.metrics : {};
+    const metrics = {
+      ...rawMetrics,
+      shot: shotId,
+      ok,
+      elapsed_ms: elapsedMs
+    };
+
+    const code = !ok
+      ? 'PREVIZ_CHECK_FAILED'
+      : (warningCount > 0 ? 'PREVIZ_CHECK_WARNINGS' : 'PREVIZ_CHECK_OK');
+
+    return {
+      ok,
+      code,
+      fatal: false,
+      shot: shotId,
+      strict,
+      summary: {
+        error_count: errorCount,
+        warning_count: warningCount,
+        issue_count: issues.length,
+        message: ok
+          ? `Shot "${shotId}" passed previz check (${errorCount} error(s), ${warningCount} warning(s)).`
+          : `Shot "${shotId}" failed previz check (${errorCount} error(s), ${warningCount} warning(s)).`
+      },
+      issues,
+      metrics
+    };
+  } finally {
+    try {
+      if (fs.existsSync(tempWorkDir)) {
+        fs.rmSync(tempWorkDir, { recursive: true, force: true });
+      }
+    } catch {}
+    lifecycle.unregisterTempDir(tempWorkDir);
+  }
+}
+
+/**
+ * Run fast CPU-only headless Blender geometric sanity checks across all matching previz shots in a storyboard.
+ */
+async function checkPrevizStoryboard(sb, options = {}) {
+  const startedAt = Date.now();
+  const {
+    targetShots = [],
+    style = null,
+    fps = null,
+    checkSamples: rawCheckSamples = undefined,
+    strict = false,
+    timeoutMs = undefined,
+    thresholds = undefined,
+    sbPath = '',
+    storyboardDisplay = null,
+    tempRoot = undefined
+  } = options;
+
+  const checkSamples = parseCheckSamples(rawCheckSamples);
+  const shots = Array.isArray(sb && sb.shots) ? sb.shots : [];
+  const { episodeName } = resolveEpisodeAndShot({}, sb, { sbPath });
+  const storyboardLabel = maskLocalUserPath(storyboardDisplay || (sbPath ? path.basename(sbPath) : episodeName));
+
+  const selectedPrevizShots = [];
+  let skipped = 0;
+
+  for (let i = 0; i < shots.length; i++) {
+    const s = shots[i];
+    const rawShotId = (s && s.id) || `shot_${String(i + 1).padStart(2, '0')}`;
+    const shotId = config.sanitizeIdentifier(rawShotId, `shot_${i + 1}`);
+
+    if (targetShots.length > 0 && !targetShots.includes(shotId) && !targetShots.includes(rawShotId)) {
+      continue;
+    }
+
+    if (!s || !s.previz) {
+      skipped++;
+      continue;
+    }
+
+    selectedPrevizShots.push({ shot: s, shotId });
+  }
+
+  if (selectedPrevizShots.length === 0) {
+    const elapsedMs = Date.now() - startedAt;
+    return {
+      ok: true,
+      code: 'PREVIZ_CHECK_NO_SHOTS',
+      strict: Boolean(strict),
+      skipped,
+      storyboard: storyboardLabel,
+      episode: episodeName,
+      blender: null,
+      summary: {
+        shots_checked: 0,
+        shots_passed: 0,
+        shots_failed: 0,
+        skipped,
+        error_count: 0,
+        warning_count: 0,
+        issue_count: 0,
+        strict: Boolean(strict),
+        message: `No previz shots to check (${skipped} shot(s) skipped without a previz block).`
+      },
+      issues: [],
+      metrics: {
+        elapsed_ms: elapsedMs,
+        total_sampled_frames: 0,
+        shots: []
+      }
+    };
+  }
+
+  const blenderInfo = options.blenderInfo !== undefined ? options.blenderInfo : findBlenderBinary();
+  if (!blenderInfo) {
+    const elapsedMs = Date.now() - startedAt;
+    const detail = 'Blender binary not found (checked BLENDER_BIN, PATH, and default install directories). Install Blender 4.2+ LTS or set BLENDER_BIN.';
+    return {
+      ok: false,
+      code: 'BLENDER_NOT_FOUND',
+      strict: Boolean(strict),
+      skipped,
+      storyboard: storyboardLabel,
+      episode: episodeName,
+      blender: null,
+      summary: {
+        shots_checked: 0,
+        shots_passed: 0,
+        shots_failed: selectedPrevizShots.length,
+        skipped,
+        error_count: 1,
+        warning_count: 0,
+        issue_count: 1,
+        strict: Boolean(strict),
+        message: detail
+      },
+      issues: [
+        normalizeCheckIssue({
+          shot: null,
+          code: 'BLENDER_NOT_FOUND',
+          severity: 'error',
+          frame: null,
+          object: null,
+          detail
+        }, null)
+      ],
+      metrics: {
+        elapsed_ms: elapsedMs,
+        total_sampled_frames: 0,
+        shots: []
+      }
+    };
+  }
+
+  const allIssues = [];
+  const shotMetrics = [];
+  let shotsPassed = 0;
+  let shotsFailed = 0;
+  let totalSampledFrames = 0;
+  let fatalCode = null;
+
+  for (const { shot, shotId } of selectedPrevizShots) {
+    const shotRes = await checkPrevizForShot(shot, sb, {
+      sbPath,
+      shotId,
+      episodeName,
+      style: style || undefined,
+      fps: fps || undefined,
+      checkSamples,
+      strict: Boolean(strict),
+      timeoutMs,
+      thresholds,
+      blenderInfo,
+      tempRoot
+    });
+
+    if (shotRes.fatal && !fatalCode) {
+      fatalCode = shotRes.code;
+    }
+    if (shotRes.ok) shotsPassed++;
+    else shotsFailed++;
+
+    for (const issue of shotRes.issues) {
+      allIssues.push(issue);
+    }
+    const sampledArr = Array.isArray(shotRes.metrics && shotRes.metrics.sampled_frames)
+      ? shotRes.metrics.sampled_frames
+      : [];
+    totalSampledFrames += sampledArr.length;
+    shotMetrics.push(shotRes.metrics);
+  }
+
+  const { ok: issuesOk, errorCount, warningCount } = evaluateIssuesPass(allIssues, Boolean(strict));
+  const ok = !fatalCode && issuesOk && shotsFailed === 0;
+  const elapsedMs = Date.now() - startedAt;
+
+  let code = 'PREVIZ_CHECK_OK';
+  if (fatalCode) code = fatalCode;
+  else if (!ok) code = 'PREVIZ_CHECK_FAILED';
+  else if (warningCount > 0) code = 'PREVIZ_CHECK_WARNINGS';
+
+  const statusWord = ok ? 'passed' : 'failed';
+  const summaryMessage = `Previz check ${statusWord}: ${selectedPrevizShots.length} shot(s) checked (${shotsPassed} passed, ${shotsFailed} failed, ${skipped} skipped), ${errorCount} error(s), ${warningCount} warning(s).`;
+
+  return {
+    ok,
+    code,
+    strict: Boolean(strict),
+    skipped,
+    storyboard: storyboardLabel,
+    episode: episodeName,
+    blender: {
+      bin: maskLocalUserPath(blenderInfo.bin),
+      version: blenderInfo.version || 'Blender'
+    },
+    summary: {
+      shots_checked: selectedPrevizShots.length,
+      shots_passed: shotsPassed,
+      shots_failed: shotsFailed,
+      skipped,
+      error_count: errorCount,
+      warning_count: warningCount,
+      issue_count: allIssues.length,
+      strict: Boolean(strict),
+      message: summaryMessage
+    },
+    issues: allIssues,
+    metrics: {
+      elapsed_ms: elapsedMs,
+      total_sampled_frames: totalSampledFrames,
+      shots: shotMetrics
+    }
+  };
+}
+
 module.exports = {
+  DEFAULT_CHECK_SAMPLES,
+  MAX_CHECK_SAMPLES,
+  DEFAULT_CHECK_TIMEOUT_MS,
   VALID_STYLES,
   VALID_DEVICES,
   VALID_ENVIRONMENTS,
@@ -1231,10 +1738,13 @@ module.exports = {
   normalizeMaterialSpec,
   parseStillFrame,
   parseFramesSlice,
+  parseCheckSamples,
   buildPrevizEncodeArgs,
   buildStillPostProcessArgs,
   resolvePrevizConfig,
   computePrevizHash,
   renderPrevizForShot,
-  renderPrevizStoryboard
+  renderPrevizStoryboard,
+  checkPrevizForShot,
+  checkPrevizStoryboard
 };
