@@ -191,6 +191,8 @@
       "properties": {
         "shots_count": { "type": "integer", "minimum": 0 },
         "duration_per_shot_sec": { "type": "number", "exclusiveMinimum": 0 },
+        "probe_audio": { "type": "boolean", "default": false },
+        "drift_tolerance_sec": { "type": "number", "minimum": 0, "default": 1.5 },
         "total_duration_sec": { "type": "number", "exclusiveMinimum": 0 }
       }
     },
