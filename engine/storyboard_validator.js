@@ -344,6 +344,8 @@ function validateStoryboard(sb, options = {}) {
   if (isPlainObject(sb.timeline)) {
     checkNumberRange(sb.timeline.shots_count, '$.timeline.shots_count', { min: 0, integer: true });
     checkNumberRange(sb.timeline.duration_per_shot_sec, '$.timeline.duration_per_shot_sec', { min: 0, exclusiveMin: true });
+    checkBoolean(sb.timeline.probe_audio, '$.timeline.probe_audio');
+    checkNumberRange(sb.timeline.drift_tolerance_sec, '$.timeline.drift_tolerance_sec', { min: 0 });
     checkNumberRange(sb.timeline.total_duration_sec, '$.timeline.total_duration_sec', { min: 0, exclusiveMin: true });
   }
 
@@ -793,6 +795,65 @@ function extractShotNarration(shot) {
   return { text: '', pointerSuffix: '/voice/text' };
 }
 
+// Only probe regular local audio files. Disable nested network protocols and playlists.
+function audioSeconds(file, projectDir, sbDir) {
+  const asset = resolveSafeLocalAsset(file, projectDir, sbDir);
+  if (!asset.ok || !asset.resolved) return null;
+  try {
+    if (!fs.statSync(asset.resolved).isFile()) return null;
+    const result = require('node:child_process').spawnSync('ffprobe', [
+      '-v', 'error', '-protocol_whitelist', 'file', '-format_whitelist',
+      'wav,mp3,flac,ogg,aac,mov,mp4,m4a,3gp,3g2,mj2,matroska,webm',
+      '-show_entries', 'format=duration', '-of', 'csv=p=0', asset.resolved
+    ], { encoding: 'utf8', timeout: 2000, killSignal: 'SIGKILL', maxBuffer: 8192 });
+    const seconds = Number(result.stdout);
+    return result.status === 0 && Number.isFinite(seconds) && seconds > 0 ? seconds : null;
+  } catch {
+    return null; // Missing probe or asset removed during validation.
+  }
+}
+
+function checkTimeline(sb, shots, durations, warnings, projectDir, sbDir, checkAssets) {
+  const timeline = sb.timeline || {};
+  const probe = checkAssets && timeline.probe_audio === true;
+  if (!shots.length || (!probe && !timeline.total_duration_sec)) return;
+  if (durations.some(d => !Number.isFinite(d) || d <= 0)) return;
+  const tolerance = timeline.drift_tolerance_sec ?? 1.5;
+  // Mirror the compositor's short-clip overlap cap for explicit crossfades.
+  const shortest = durations.reduce((a, b) => Math.min(a, b));
+  const overlap = Math.min(Math.max(0, sb.xfade_duration || 0), Math.max(0.05, shortest / 2 - 0.05));
+  let total = 0;
+  const ends = durations.map((duration, i) => {
+    total += duration - (i ? overlap : 0);
+    return total;
+  });
+
+  function compare(actual, target, source, index) {
+    if (!Number.isFinite(target) || target <= 0) return;
+    const delta = Number((actual - target).toFixed(6));
+    if (Math.abs(delta) <= tolerance) return;
+    const crossing = ends.findIndex(end => end > target);
+    const i = index ?? (crossing < 0 ? shots.length - 1 : crossing);
+    const pointer = '/shots/' + i;
+    warnings.push({
+      code: source === 'timeline.total_duration_sec' ? 'TIMELINE_DRIFT' : 'AUDIO_DRIFT',
+      severity: 'warning', path: pointer, jsonPath: '$.shots[' + i + ']',
+      shot_index: i, scene_id: shots[i].scene_id ?? shots[i].id ?? i,
+      delta_sec: delta, actual_sec: Number(actual.toFixed(6)), target_sec: target,
+      message: 'Visual duration differs from ' + source + ' by ' + delta + 's.',
+      fix_hint: (delta > 0 ? 'Trim ' : 'Extend ') + Math.abs(delta) +
+        's of visual duration starting at ' + pointer + ' to match ' + source + '.'
+    });
+  }
+
+  compare(total, timeline.total_duration_sec, 'timeline.total_duration_sec');
+  if (!probe) return;
+  compare(total, audioSeconds(sb.audio_master, projectDir, sbDir), 'audio_master');
+  shots.forEach((shot, i) => {
+    compare(durations[i], audioSeconds(shot.audio?.file, projectDir, sbDir), 'shot.audio.file', i);
+  });
+}
+
 function countWords(text) {
   const cleaned = String(text || '')
     .replace(/\{\\[^}]+\}/g, ' ')
@@ -979,6 +1040,10 @@ function lintStoryboard(sb, options = {}) {
     (sb.project && sb.project.duration_per_clip) ||
     10
   ) || 10;
+  const durations = shots.map(shot => isPlainObject(shot)
+    ? Number(shot.duration_sec || shot.duration_seconds || shot.duration || defaultShotDur)
+    : NaN);
+  checkTimeline(sb, shots, durations, warnings, projectDir, sbDir, checkAssets);
   const targetWpsRaw = sb.voice && typeof sb.voice.target_density_wps === 'number'
     ? sb.voice.target_density_wps
     : null;
@@ -1077,7 +1142,7 @@ function lintStoryboard(sb, options = {}) {
     }
 
     // 3b. Narration WPS density overflow check
-    const shotDur = Number(shot.duration_sec || shot.duration_seconds || shot.duration || defaultShotDur);
+    const shotDur = durations[i];
     if (!isSilent && Number.isFinite(shotDur) && shotDur > 0) {
       const { text, pointerSuffix } = extractShotNarration(shot);
       if (text && !PLACEHOLDER_REGEX.test(text)) {
