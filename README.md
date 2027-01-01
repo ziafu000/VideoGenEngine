@@ -88,7 +88,7 @@ VideoGenEngine orchestrates pluggable media, voice, 3D, compositing, and publish
 
 | Domain | Built-In Engines & Adapters | Highlights |
 | :--- | :--- | :--- |
-| **Visual & LLM (`engine/providers/`)** | `gemini` (Gemini Interactions+Files API: `gemini-omni-1.2-flash`, `gemini-nano-banana-3`, `gemini-helium`/`4-neon`/`4-carbon`), `gateway` (OpenAI-compatible HTTP: LiteLLM, Vercel AI Gateway, OpenRouter, local loopback), `open-media` ($0 keyless PD/CC0/CC-BY stock: NASA, Wikimedia Commons, Internet Archive), `google-flow` (optional CDP: Omni 1.2 Flash, Nano Banana 3, Veo 3.1), `offline`, custom `registerProvider()` | 5-level override chain (`CLI > Shot > Storyboard > .env > Default`), content-hash caching, automatic attribution sidecars for `open-media`, and zero-dep Node `fetch` |
+| **Visual & LLM (`engine/providers/`)** | `gemini` (Gemini Interactions+Files API: `gemini-omni-1.2-flash`, `gemini-nano-banana-3`, `gemini-helium`/`4-neon`/`4-carbon`), `gateway` (OpenAI-compatible HTTP: LiteLLM, Vercel AI Gateway, OpenRouter, local loopback), `comfyui` (local API workflow templates, no paid calls), `open-media` ($0 keyless PD/CC0/CC-BY stock: NASA, Wikimedia Commons, Internet Archive), `google-flow` (optional CDP: Omni 1.2 Flash, Nano Banana 3, Veo 3.1), `offline`, custom `registerProvider()` | 5-level override chain (`CLI > Shot > Storyboard > .env > Default`), content-hash caching, automatic attribution sidecars for `open-media`, and zero-dep Node `fetch` |
 | **Local & Cloud TTS (`engine/tts_providers/`)** | `chatterbox` (MIT, EN GPU + 5s zero-shot + `[laugh]`/`[chuckle]` tags), `vieneu` (Apache-2.0, 48 kHz VI/EN CUDA or torch-free CPU ONNX), `omnivoice` (Apache-2.0, 600+ languages + Voice Design), `qwen3-tts` (Apache-2.0, CustomVoice / VoiceDesign / Base), `kokoro` (Apache-2.0, 82M 0-VRAM CPU fallback), `f5-tts` (MIT, zero-shot voice cloning + EQ), optional `elevenlabs` (CDP), `auto`, `none` | `provider: "auto"` routes by language & hardware (EN GPU → `chatterbox`, EN CPU → `kokoro`, VI → `vieneu`, multilingual → `omnivoice`); structured `TTS_MISSING_DEP` errors and MD5 anti-doubling guards |
 | **3D Previz & Parametric Assets** | Headless Blender 4.2+ (`./videogen previz`) & Forma 3D (`./videogen asset3d`) | Cycles GPU/OIDN `clay`/`lit`/`wireframe`/`lookdev` renders, fast CPU-only `--check --json` pre-render geometry QA (framing, ground contact, AABB overlap, camera jumps), declarative PBR materials, eased camera tracks, and cached watertight `.glb` meshes |
 | **Reference Video Analyzer** | `./videogen analyze` (`engine/analyzer.js`) | 0-dep FFprobe/FFmpeg reference video analysis -> shot boundaries, keyframes, tiled `contact_sheet.jpg`, audio pacing summary, and valid `schema_v2.json` skeleton storyboard |
@@ -99,6 +99,26 @@ VideoGenEngine orchestrates pluggable media, voice, 3D, compositing, and publish
 * **TypeSafe Jev & Axi Ecosystem:** Optional `engine/jev.js` (`TYPESAFE_API_KEY`) evaluates pre-flight prompt risk, detects Flow policy refusals in 5–10s, and classifies 1080p upscale errors (~70ms fallback to 720p); optional `quota-axi` and `chrome-devtools-axi` provide quota preflight and diagnostic screenshots (see [WORKFLOW.md §1.4](WORKFLOW.md#14-system-one-ai-decider-typesafe-jev)).
 
 ---
+
+### Local ComfyUI
+
+Use an already running ComfyUI server and export your own workflow **in API format**. In the JSON graph, put the string `"{{prompt}}"` in the node input that receives the shot prompt (it may also be embedded within a text input). Numeric inputs can use the exact string `"{{seed}}"` (an explicit shot `seed` or a deterministic default) and `"{{duration_sec}}"`; optional strings `"{{ratio}}"` and `"{{resolution}}"` use storyboard settings. Other workflow values and model configuration remain unchanged.
+
+Set `COMFYUI_URL` (default `http://127.0.0.1:8188`) and either `COMFYUI_WORKFLOW` in your environment or `visuals.comfyui_workflow` (or `comfyui_workflow` on an individual shot). Storyboard paths are relative to the storyboard or workspace and must remain inside one of those directories. Use a separate shot-level path for image/video graphs if needed.
+
+```json
+{
+  "visuals": {
+    "provider": "comfyui",
+    "mode": "image",
+    "comfyui_workflow": "workflows/image-api.json"
+  }
+}
+```
+
+This example selects image mode; use a video workflow for video shots. Media inputs, model-specific dimensions and other node settings are controlled by the workflow; storyboard conditioning fields and `strip_audio` are not supported by this adapter yet. Your graph must save a single PNG for image shots or MP4 for video shots; use `comfyui_output_node` on the shot/visuals if more than one node saves matching media. Models, custom nodes and workflow setup are managed by your local ComfyUI instance. The adapter uses only loopback HTTP(S), forbids redirects, verifies downloaded output before writing, submits each prompt just once (no blind retries), and includes the prepared workflow graph in the render cache key. No API key or Chrome CDP is needed. ComfyUI still uses your own hardware, and a graph that invokes external paid nodes is outside VideoGenEngine's paid-call counter.
+
+Check setup with `videogen providers --json` and `videogen plan <storyboard> --stage-only --max-paid-calls 0 --json`, then `videogen render <storyboard> --max-paid-calls 0`. A configurable overall deadline (`COMFYUI_TIMEOUT_MS`, default 600000) and media size limit (`COMFYUI_MAX_MEDIA_BYTES`, default 262144000) apply.
 
 ## 🛠️ Full Local Setup & Optional Engines (Windows, macOS, Linux & WSL2)
 

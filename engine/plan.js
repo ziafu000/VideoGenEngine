@@ -215,6 +215,16 @@ async function planStoryboard(input, options = {}) {
 
     usedVisualProviders.add(target.provider);
     const providerObj = providersMod.getProvider(target.provider);
+    if (providerObj && typeof providerObj.prepareRenderRequest === 'function') {
+      try {
+        providerObj.prepareRenderRequest({ shot: s, storyboard: sb, sbPath, projectDir, env, clipDuration: dur,
+          ratio: s.aspect_ratio || s.ratio || sb.ratio || sb.aspect_ratio || sb.geometry?.aspect_ratio || sb.project?.aspect_ratio,
+          resolution: s.resolution || sb.resolution || sb.project?.resolution || sb.geometry?.resolution });
+      } catch (err) {
+        configErrors.push({ path: `/shots/${i}`, message: err.message,
+          fix_hint: 'Check the exported API workflow and provider configuration.' });
+      }
+    }
     if (providerObj && providerObj.requiresBridge) {
       requiresCdpRender = true;
     }
@@ -395,7 +405,7 @@ async function planStoryboard(input, options = {}) {
         ok: false,
         status: 'invalid_config',
         detail: `Visual provider "${pid}" is not registered (known: ${knownList}, offline).`,
-        fix_command: 'Set visuals.provider to "gemini", "gateway", "open-media", "google-flow", or "offline"',
+        fix_command: 'Set visuals.provider to "gemini", "gateway", "open-media", "comfyui", "google-flow", or "offline"',
         fallback_suggestion: 'Pass --provider gemini, --provider gateway, --provider open-media, or set visuals.provider to "offline" (or scaffold via ./videogen init --visual offline).'
       });
       continue;
@@ -449,6 +459,13 @@ async function planStoryboard(input, options = {}) {
         detail: 'Zero-config keyless open media ready (NASA / Wikimedia Commons / Internet Archive; $0, 0 paid calls)',
         fix_command: null,
         fallback_suggestion: 'Use --provider offline for local stills or --provider gemini for AI generation.'
+      });
+    } else if (pid === 'comfyui') {
+      pushReq({
+        id: 'visual:comfyui', domain: 'video', ok: status === 'ready', status,
+        detail: h.detail || 'Local ComfyUI (no paid calls)',
+        fix_command: status === 'ready' ? null : 'Start ComfyUI on loopback and check COMFYUI_URL.',
+        fallback_suggestion: 'Set visuals.provider to offline for a model-free smoke test.'
       });
     } else if (pid === 'google-flow') {
       pushReq({

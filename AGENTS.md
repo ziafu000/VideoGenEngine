@@ -212,6 +212,11 @@ Configured via `voice.provider` (`auto`, `vieneu`, `chatterbox`, `omnivoice`, `q
 
 ---
 
+### Local ComfyUI provider
+- Use `comfyui` for user-installed ComfyUI workflows; prefer loopback `COMFYUI_URL`, never install models or custom nodes automatically. See README Local ComfyUI for the API-format template paths and placeholders.
+- Keep it headless and free of API keys/Chrome. `providers --json` checks reachability and `plan --json` validates template configuration before rendering. Never blindly repeat a `POST /prompt`; respect timeouts and verify a single saved PNG/MP4 before atomic write.
+- Keep the prepared workflow snapshot in the content hash so template or seed edits never silently reuse a stale shot. Use the offline `tests/test_comfyui_provider.js` suite; no live generation is necessary for testing.
+
 ## 4. Security, Git Discipline & Automated Zero-Leak Guard
 1. **Command Injection & Path Safety:**
    - Never use shell-interpolated `execSync()` in `engine/*.js`; always use `execFileSync()` / `spawnSync()` with explicit argument arrays.

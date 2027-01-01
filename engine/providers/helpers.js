@@ -327,6 +327,8 @@ function computeShotContentHash(shot = {}, options = {}) {
   const ingFp = computeIngredientFingerprint(options.ingredients || []);
   const parts = [promptText, modeKey, `provider=${providerKey}`, `model=${modelKey}`, `ratio=${ratioKey}`];
 
+  if (options.providerCacheKey) parts.push(`provider_config=${options.providerCacheKey}`);
+
   const fpCtx = {
     projectDir: options.projectDir || config.PROJECT_DIR,
     sbDir: options.sbDir || null,

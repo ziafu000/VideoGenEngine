@@ -16,7 +16,7 @@ const lifecycle = require('./lifecycle');
 const { lintStoryboard } = require('./storyboard_validator');
 
 const ALLOWED_LANGS = Object.freeze(['en', 'vi', 'multi']);
-const ALLOWED_VISUALS = Object.freeze(['gemini', 'gateway', 'open-media', 'google-flow', 'offline']);
+const ALLOWED_VISUALS = Object.freeze(['gemini', 'gateway', 'open-media', 'comfyui', 'google-flow', 'offline']);
 const ALLOWED_TTS = Object.freeze([
   'auto', 'chatterbox', 'vieneu', 'omnivoice', 'qwen3-tts', 'kokoro', 'f5-tts', 'elevenlabs', 'none'
 ]);
@@ -151,6 +151,12 @@ function buildVisualsBlock(visual, presetVisuals = {}) {
       pacing: 'motion_video',
       style: baseStyle
     };
+  }
+  if (visual === 'comfyui') {
+    const cfg = { provider: 'comfyui', model: 'workflow', image_model: 'workflow', pacing: 'motion_video', style: baseStyle };
+    if (presetVisuals.comfyui_workflow) cfg.comfyui_workflow = presetVisuals.comfyui_workflow;
+    if (presetVisuals.comfyui_output_node != null) cfg.comfyui_output_node = presetVisuals.comfyui_output_node;
+    return cfg;
   }
   if (visual === 'google-flow') {
     return {
