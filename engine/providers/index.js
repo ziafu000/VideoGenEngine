@@ -22,6 +22,7 @@ const googleFlowProvider = require('./google_flow');
 const gatewayProvider = require('./gateway');
 const geminiProvider = require('./gemini');
 const openMediaProvider = require('./open_media');
+const comfyuiProvider = require('./comfyui');
 
 const registry = new Map();
 
@@ -264,6 +265,7 @@ registerProvider(googleFlowProvider);
 registerProvider(gatewayProvider);
 registerProvider(geminiProvider);
 registerProvider(openMediaProvider);
+registerProvider(comfyuiProvider);
 
 function cleanupStaleAttributionSidecars(outFile, providerId) {
   if (!outFile) return;
@@ -706,6 +708,11 @@ async function renderStoryboard(sb, options = {}) {
     const promptText = s.image_prompt || s.flow_prompt || s.prompt || '';
     const hasLocalMediaIngredients = resolvedIngredients.some(ing => Boolean(ing.path))
       || Boolean(s.first_frame || s.last_frame || s.extend_from || s.source_video || s.video);
+    // Snapshot provider-dependent configuration before evaluating the cache.
+    const preparedRequest = typeof provider.prepareRenderRequest === 'function'
+      ? provider.prepareRenderRequest({ shot: s, storyboard: sb, sbPath, env, prompt: promptText,
+        ratio: effectiveRatio, resolution: effectiveResolution, clipDuration: shotDuration })
+      : null;
     const contentHash = helpers.computeShotContentHash(s, {
       isShotImage,
       resolution: effectiveResolution,
@@ -715,6 +722,7 @@ async function renderStoryboard(sb, options = {}) {
       ingredients: resolvedIngredients,
       provider: target.provider,
       model: target.modelId || target.model || '',
+      providerCacheKey: preparedRequest?.cacheKey,
       sbPath
     });
     const hashFile = path.join(epRenderDir, `.${shotId}.hash`);
@@ -735,6 +743,7 @@ async function renderStoryboard(sb, options = {}) {
       outFile,
       hashFile,
       contentHash,
+      preparedRequest,
       promptText
     });
   }
@@ -791,6 +800,8 @@ async function renderStoryboard(sb, options = {}) {
         model: item.target.model,
         modelSpec: item.target.spec,
         shot: item.shot,
+        storyboard: sb,
+        preparedRequest: item.preparedRequest,
         ingredients: item.resolvedIngredients,
         ratio: item.effectiveRatio,
         resolution: item.effectiveResolution,
@@ -922,6 +933,8 @@ async function renderStoryboard(sb, options = {}) {
             modelId: target.modelId,
             modelSpec: target.spec,
             shot,
+            storyboard: sb,
+            preparedRequest: item.preparedRequest,
             sbPath,
             flowProjectUrl,
             seenHashes,
@@ -975,6 +988,8 @@ async function renderStoryboard(sb, options = {}) {
             modelId: target.modelId,
             modelSpec: target.spec,
             shot,
+            storyboard: sb,
+            preparedRequest: item.preparedRequest,
             sbPath,
             firstFrame: shot.first_frame,
             lastFrame: shot.last_frame,

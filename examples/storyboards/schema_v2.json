@@ -121,6 +121,8 @@
       "type": "string",
       "minLength": 1
     },
+    "comfyui_workflow": { "type": "string", "minLength": 1 },
+    "comfyui_output_node": { "type": ["string", "integer"] },
     "voice_profile": {
       "type": "string"
     },
@@ -272,6 +274,8 @@
         "model": { "type": "string", "minLength": 1 },
         "image_model": { "type": "string", "minLength": 1 },
         "video_model": { "type": "string", "minLength": 1 },
+        "comfyui_workflow": { "type": "string", "minLength": 1 },
+        "comfyui_output_node": { "type": ["string", "integer"] },
         "engine": { "type": "string" },
         "pacing": { "type": "string" },
         "style": { "type": "string" }
@@ -547,6 +551,8 @@
         "aspect_ratio": { "$ref": "#/$defs/aspectRatio" },
         "ratio": { "$ref": "#/$defs/aspectRatio" },
         "resolution": { "$ref": "#/$defs/resolution" },
+        "comfyui_workflow": { "type": "string", "minLength": 1 },
+        "comfyui_output_node": { "type": ["string", "integer"] },
         "first_frame": { "type": ["string", "null"] },
         "last_frame": { "type": ["string", "null"] },
         "strip_audio": { "type": "boolean" },

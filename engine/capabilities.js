@@ -915,6 +915,19 @@ async function buildProvidersReport(options = {}) {
       };
     }
 
+    if (p.id === 'comfyui') {
+      const status = normalizeProviderHealthStatus('comfyui', h, false);
+      return {
+        id: 'comfyui', name: p.name, domain, capabilities: capsList,
+        mode: 'headless-api', hardware: 'Local ComfyUI (workflow dependent)',
+        languages: ['multi'], license: 'User-installed ComfyUI and models',
+        recommended: 'local', status, models: ['workflow'],
+        setup_hint: h.detail || 'Start local ComfyUI and configure COMFYUI_WORKFLOW or visuals.comfyui_workflow.',
+        fix_command: status === 'ready' ? null : 'Start ComfyUI on loopback and set COMFYUI_URL.',
+        fallback_suggestion: 'Use --visual offline for a model-free smoke test.'
+      };
+    }
+
     if (p.id === 'google-flow') {
       const status = normalizeProviderHealthStatus('google-flow', h, true);
       return {

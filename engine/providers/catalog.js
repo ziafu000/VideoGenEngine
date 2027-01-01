@@ -22,7 +22,8 @@ const PROVIDER_ALIASES = {
   'google-flow': 'google-flow',
   'gateway': 'gateway',
   'gemini': 'gemini',
-  'open-media': 'open-media'
+  'open-media': 'open-media',
+  'comfyui': 'comfyui'
 };
 
 /**
@@ -670,6 +671,9 @@ function resolveGenerationTarget(shot = {}, sb = {}, cliOptions = {}, env = proc
       if (modality === 'image') resolvedModelRaw = 'gemini-nano-banana-3';
       else if (modality === 'video') resolvedModelRaw = 'gemini-omni-1.2-flash';
       else if (modality === 'llm') resolvedModelRaw = 'gemini-helium';
+      else resolvedModelRaw = null;
+    } else if (resolvedProvider === 'comfyui') {
+      if (modality === 'image' || modality === 'video') resolvedModelRaw = 'workflow';
       else resolvedModelRaw = null;
     } else if (resolvedProvider === 'open-media') {
       if (modality === 'image' || modality === 'video') resolvedModelRaw = 'auto';

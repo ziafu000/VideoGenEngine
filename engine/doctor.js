@@ -1107,6 +1107,10 @@ async function checkOptionalProviders(options = {}) {
     if (omH) {
       log(`  [✓] Provider open-media (Keyless Stock): ${redactDoctorText(omH.detail)}`);
     }
+    const comfyH = health['comfyui'];
+    if (comfyH) {
+      log(`  [${comfyH.ready ? '✓' : 'i'}] Provider comfyui (Local): ${redactDoctorText(comfyH.detail)}`);
+    }
     const flowH = health['google-flow'];
     if (flowH) {
       const icon = flowH.ready ? '✓' : 'i';
